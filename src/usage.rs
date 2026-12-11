@@ -1,0 +1,306 @@
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Seek, SeekFrom},
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{accounts, diagnostics};
+
+const LIMIT_FILE: &str = "angelos-rate-limits.json";
+const TOKEN_FILE: &str = "angelos-token-usage.json";
+const REFRESH_SECONDS: u64 = 60;
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LimitWindow {
+    pub(crate) used_percent: i32,
+    pub(crate) window_duration_mins: Option<u64>,
+    pub(crate) resets_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+struct LimitPair {
+    primary: Option<LimitWindow>,
+    secondary: Option<LimitWindow>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Limits {
+    pair: LimitPair,
+    pub(crate) observed_at: u64,
+}
+
+impl Limits {
+    pub(crate) fn windows(&self) -> impl Iterator<Item = &LimitWindow> {
+        self.pair.primary.iter().chain(self.pair.secondary.iter())
+    }
+
+    pub(crate) fn stale(&self, now: u64) -> bool {
+        now.saturating_sub(self.observed_at) >= 2 * REFRESH_SECONDS
+            || self
+                .windows()
+                .any(|window| window.resets_at.is_some_and(|reset| reset <= now))
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct ProfileUsage {
+    pub(crate) limits: Option<Limits>,
+    pub(crate) tokens: Option<TokenUsage>,
+    pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TokenCounts {
+    #[serde(alias = "input_tokens")]
+    pub(crate) input_tokens: u64,
+    #[serde(alias = "cached_input_tokens")]
+    pub(crate) cached_input_tokens: u64,
+    #[serde(alias = "output_tokens")]
+    pub(crate) output_tokens: u64,
+    #[serde(alias = "reasoning_output_tokens")]
+    pub(crate) reasoning_output_tokens: u64,
+    #[serde(alias = "total_tokens")]
+    pub(crate) total_tokens: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TokenUsage {
+    #[serde(alias = "total_token_usage")]
+    pub(crate) total: TokenCounts,
+    #[serde(alias = "last_token_usage")]
+    pub(crate) last: TokenCounts,
+    #[serde(alias = "model_context_window")]
+    pub(crate) model_context_window: Option<u64>,
+}
+
+pub(crate) fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub(crate) fn read(home: &Path, thread: Option<&str>) -> ProfileUsage {
+    ProfileUsage {
+        limits: read_file(home, LIMIT_FILE),
+        tokens: thread
+            .and_then(|id| read_file::<BTreeMap<String, TokenUsage>>(home, TOKEN_FILE)?.remove(id)),
+        error: None,
+    }
+}
+
+fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> Option<T> {
+    fs::read(home.join(file))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+pub(crate) fn refresh(home: &Path, manual: bool) -> io::Result<()> {
+    if !manual
+        && read_file::<Limits>(home, LIMIT_FILE)
+            .is_some_and(|value| now().saturating_sub(value.observed_at) < REFRESH_SECONDS)
+    {
+        return Ok(());
+    }
+    let started = std::time::Instant::now();
+    let result = crate::live::read_rate_limits(home).and_then(|response| {
+        let snapshot = response["rateLimitsByLimitId"]
+            .get("codex")
+            .unwrap_or(&response["rateLimits"]);
+        save_limits(home, snapshot, false)
+    });
+    diagnostics::event(
+        "usage.refresh",
+        serde_json::json!({
+            "profile": diagnostics::profile(home), "manual": manual, "ok": result.is_ok(),
+            "elapsed_ms": started.elapsed().as_millis(),
+            "error_kind": result.as_ref().err().map(|err| format!("{:?}", err.kind())),
+        }),
+    );
+    result
+}
+
+fn save_limits(home: &Path, snapshot: &Value, sparse: bool) -> io::Result<()> {
+    static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SAVE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut pair: LimitPair = serde_json::from_value(snapshot.clone())?;
+    // Keep a sparse notification from clearing fields or marking an old full
+    // snapshot fresh. The periodic read remains authoritative for replacements.
+    let observed_at = if sparse {
+        let previous = read_file::<Limits>(home, LIMIT_FILE).unwrap_or_default();
+        merge_window(&mut pair.primary, previous.pair.primary);
+        merge_window(&mut pair.secondary, previous.pair.secondary);
+        previous.observed_at
+    } else {
+        now()
+    };
+    if pair.primary.is_none() && pair.secondary.is_none() {
+        return Err(io::Error::other(
+            "O Codex não informou limites para este perfil.",
+        ));
+    }
+    accounts::write_atomic(
+        &home.join(LIMIT_FILE),
+        &serde_json::to_vec(&Limits { pair, observed_at })?,
+    )
+}
+
+fn merge_window(current: &mut Option<LimitWindow>, previous: Option<LimitWindow>) {
+    if let Some(previous) = previous {
+        if let Some(current) = current {
+            current.window_duration_mins = current
+                .window_duration_mins
+                .or(previous.window_duration_mins);
+            current.resets_at = current.resets_at.or(previous.resets_at);
+        } else {
+            *current = Some(previous);
+        }
+    }
+}
+
+pub(crate) fn observe(home: &Path, packet: &Value) {
+    let params = &packet["params"];
+    let result = match packet["method"].as_str() {
+        Some("account/rateLimits/updated") => {
+            let snapshot = &params["rateLimits"];
+            if snapshot["limitId"].as_str().is_some_and(|id| id != "codex") {
+                return;
+            }
+            save_limits(home, snapshot, true)
+        }
+        Some("thread/tokenUsage/updated") => (|| {
+            let Some(id) = params["threadId"].as_str() else {
+                return Ok(());
+            };
+            let tokens: TokenUsage = serde_json::from_value(params["tokenUsage"].clone())?;
+            save_tokens(home, id, tokens)
+        })(),
+        _ => return,
+    };
+    if let Err(error) = result {
+        diagnostics::event(
+            "usage.notification_failed",
+            serde_json::json!({
+                "profile": diagnostics::profile(home), "method": packet["method"], "kind": format!("{:?}", error.kind())
+            }),
+        );
+    }
+}
+
+fn save_tokens(home: &Path, id: &str, tokens: TokenUsage) -> io::Result<()> {
+    let mut entries: BTreeMap<String, TokenUsage> = read_file(home, TOKEN_FILE).unwrap_or_default();
+    entries.insert(id.to_owned(), tokens);
+    accounts::write_atomic(&home.join(TOKEN_FILE), &serde_json::to_vec(&entries)?)
+}
+
+pub(crate) fn seed_tokens(home: &Path, id: &str, rollout: &Path) -> io::Result<()> {
+    let mut file = fs::File::open(rollout)?;
+    let size = file.metadata()?.len();
+    let offset = size.saturating_sub(512 * 1024);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(size - offset).read_to_end(&mut bytes)?;
+    let snapshot = bytes.rsplit(|byte| *byte == b'\n').find_map(|line| {
+        if !line.windows(11).any(|window| window == b"token_count") {
+            return None;
+        }
+        let entry: Value = serde_json::from_slice(line).ok()?;
+        if entry["type"] != "event_msg" || entry["payload"]["type"] != "token_count" {
+            return None;
+        }
+        serde_json::from_value::<TokenUsage>(entry["payload"]["info"].clone()).ok()
+    });
+    if let Some(snapshot) = snapshot {
+        save_tokens(home, id, snapshot)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rate_limits_stay_with_the_profile_and_sparse_updates_keep_other_windows() -> io::Result<()> {
+        let first = tempfile::tempdir()?;
+        let second = tempfile::tempdir()?;
+        save_limits(
+            first.path(),
+            &json!({
+                "primary": {"usedPercent": 21, "windowDurationMins": 300, "resetsAt": now() + 600},
+                "secondary": {"usedPercent": 82, "windowDurationMins": 10080}
+            }),
+            false,
+        )?;
+        save_limits(
+            second.path(),
+            &json!({"primary": {"usedPercent": 4}}),
+            false,
+        )?;
+        observe(
+            first.path(),
+            &json!({
+                "method": "account/rateLimits/updated",
+                "params": {"rateLimits":{"limitId":"codex","primary":{"usedPercent": 24}}}
+            }),
+        );
+        let first_limits = read(first.path(), None).limits.unwrap();
+        assert_eq!(
+            first_limits
+                .windows()
+                .map(|window| window.used_percent)
+                .collect::<Vec<_>>(),
+            [24, 82]
+        );
+        assert_eq!(
+            first_limits.windows().next().unwrap().window_duration_mins,
+            Some(300)
+        );
+        assert_eq!(
+            read(second.path(), None)
+                .limits
+                .unwrap()
+                .windows()
+                .next()
+                .unwrap()
+                .used_percent,
+            4
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn token_snapshot_is_selected_by_conversation() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let counts = json!({
+            "inputTokens": 150, "cachedInputTokens": 100, "outputTokens": 30,
+            "reasoningOutputTokens": 10, "totalTokens": 180
+        });
+        observe(
+            profile.path(),
+            &json!({
+                "method":"thread/tokenUsage/updated",
+                "params":{"threadId":"actual","turnId":"turn","tokenUsage":{"last":counts,"total":counts,"modelContextWindow":1000}}
+            }),
+        );
+        assert!(read(profile.path(), Some("other")).tokens.is_none());
+        assert_eq!(
+            read(profile.path(), Some("actual"))
+                .tokens
+                .unwrap()
+                .total
+                .total_tokens,
+            180
+        );
+        Ok(())
+    }
+}

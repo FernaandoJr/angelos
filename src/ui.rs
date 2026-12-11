@@ -28,6 +28,17 @@ impl Render for SidebarDrag {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(page) = self.settings_page {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(rgb(CHROME))
+                .text_color(rgb(TEXT))
+                .child(self.title_bar(cx))
+                .child(div().flex_1().min_h_0().child(self.settings_view(page, cx)))
+                .into_any_element();
+        }
         let compact = if window.viewport_size().width < px(720.) {
             !self.narrow_sidebar_open
         } else {
@@ -104,6 +115,10 @@ impl Render for Workspace {
             .text_color(rgb(TEXT))
             .child(self.title_bar(cx))
             .child(div().flex_1().min_h_0().child(workspace))
+            .when(!self.layout.hide_usage_bar, |root| {
+                root.child(self.usage_bar(cx))
+            })
+            .into_any_element()
     }
 }
 
@@ -203,10 +218,9 @@ impl Workspace {
             )
             .child(
                 div().p_2().border_t_1().border_color(rgb(BORDER)).child(
-                    icon_control("accounts", LucideIcon::Settings, "Contas")
-                        .when(!compact, |button| button.label("Contas"))
-                        .tooltip("Contas e login")
-                        .selected(self.active.is_none())
+                    icon_control("accounts", LucideIcon::Settings, "Configurações")
+                        .when(!compact, |button| button.label("Configurações"))
+                        .tooltip("Configurações")
                         .on_click(cx.listener(|this, _, window, cx| this.settings(window, cx))),
                 ),
             )
@@ -263,9 +277,17 @@ impl Workspace {
                             ElementId::from("open-agent"),
                             SharedString::from(id.clone()),
                         ),
-                        label,
+                        "",
                     )
+                    .accessibility_label(account.name.clone())
                     .w_full()
+                    .child(
+                        div()
+                            .w_full()
+                            .truncate()
+                            .when(compact, |row| row.text_center())
+                            .child(label),
+                    )
                     .overflow_hidden()
                     .tooltip(format!("{} · {status}", account.name))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -424,7 +446,7 @@ impl Workspace {
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
         let Some(tab) = &self.active else {
-            return self.accounts_view(cx).into_any_element();
+            return message("Selecione um agente para abrir a conversa.").into_any_element();
         };
         match tab {
             Tab::Terminal(id) => self.terminals.iter().find(|row| row.0 == *id).map_or_else(
@@ -632,6 +654,11 @@ impl Workspace {
                         )),
                     ),
             )
+            .when(pane == Inspector::History, |panel| {
+                panel.child(crate::usage_ui::conversation_tokens(
+                    self.usage.get(id).and_then(|value| value.tokens.as_ref()),
+                ))
+            })
             .child(
                 div()
                     .id((
@@ -674,102 +701,121 @@ impl Workspace {
             )
     }
 
-    fn accounts_view(&self, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .id("accounts-view")
-            .size_full()
-            .overflow_y_scroll()
-            .p_6()
-            .child(
-                div()
-                    .max_w(px(660.))
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Contas"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(MUTED))
-                            .child("Cada agente usa o próprio login do Codex."),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .py_2()
-                            .child(div().w(px(230.)).child(Input::new(&self.account_name)))
-                            .child(
-                                control(
-                                    "save-account",
-                                    if self.editing.is_some() {
-                                        "Salvar nome"
-                                    } else {
-                                        "Adicionar conta"
-                                    },
-                                )
-                                .primary()
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.save_account(window, cx)
-                                    }),
-                                ),
+    pub(crate) fn accounts_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        div().id("accounts-view").w_full().child(
+            div()
+                .max_w(px(660.))
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_xl()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Codex"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child("Cada agente usa o próprio login do Codex."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .py_2()
+                        .child(div().w(px(230.)).child(Input::new(&self.account_name)))
+                        .child(
+                            control(
+                                "save-account",
+                                if self.editing.is_some() {
+                                    "Salvar nome"
+                                } else {
+                                    "Adicionar conta"
+                                },
                             )
-                            .when(self.editing.is_some(), |row| {
-                                row.child(control("cancel-edit", "Cancelar").on_click(
-                                    cx.listener(|this, _, window, cx| this.settings(window, cx)),
-                                ))
-                            }),
-                    )
-                    .children(self.accounts.iter().map(|account| {
-                        let id = account.id.clone();
-                        let menu = self.agent_menu(account, cx);
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .p_2()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .child(div().flex_1().min_w_0().px_2().child(account.name.clone()))
-                            .child(
-                                control(
-                                    (ElementId::from("login"), SharedString::from(id.clone())),
-                                    "Entrar pelo navegador",
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| this.login(&id, window, cx),
-                                )),
-                            )
-                            .child(
-                                icon_control(
-                                    (
-                                        ElementId::from("account-menu"),
-                                        SharedString::from(account.id.clone()),
-                                    ),
-                                    LucideIcon::Ellipsis,
-                                    "Ações da conta",
-                                )
-                                .tooltip("Ações da conta")
-                                .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
-                                    menu(popup)
+                            .primary()
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.save_account(window, cx)),
+                            ),
+                        )
+                        .when(self.editing.is_some(), |row| {
+                            row.child(control("cancel-edit", "Cancelar").on_click(cx.listener(
+                                |this, _, window, cx| this.clear_account_edit(window, cx),
+                            )))
+                        }),
+                )
+                .children(self.accounts.iter().map(|account| {
+                    let id = account.id.clone();
+                    let menu = self.agent_menu(account, cx);
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .p_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(BORDER))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .px_2()
+                                .child(account.name.clone())
+                                .when_some(self.profile_checks.get(&id), |row, result| {
+                                    row.child(div().text_xs().text_color(rgb(MUTED)).child(
+                                        result.as_deref().unwrap_or("Verificando…").to_owned(),
+                                    ))
                                 }),
+                        )
+                        .child(
+                            action_button((
+                                ElementId::from("check-profile"),
+                                SharedString::from(id.clone()),
+                            ))
+                            .label("Testar perfil")
+                            .small()
+                            .ghost()
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, window, cx| {
+                                    this.check_profile(id.clone(), window, cx)
+                                }
+                            })),
+                        )
+                        .child(
+                            control(
+                                (ElementId::from("login"), SharedString::from(id.clone())),
+                                "Entrar pelo navegador",
                             )
-                    })),
-            )
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.login(&id, window, cx)),
+                            ),
+                        )
+                        .child(
+                            icon_control(
+                                (
+                                    ElementId::from("account-menu"),
+                                    SharedString::from(account.id.clone()),
+                                ),
+                                LucideIcon::Ellipsis,
+                                "Ações da conta",
+                            )
+                            .tooltip("Ações da conta")
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
+                                menu(popup)
+                            }),
+                        )
+                })),
+        )
     }
 }
 
 fn control(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id).label(label).ghost().small()
+    action_button(id).label(label).ghost().small()
 }
 
 fn message(text: impl Into<SharedString>) -> Div {
@@ -783,10 +829,18 @@ fn message(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn icon_control(id: impl Into<ElementId>, icon: LucideIcon, label: &'static str) -> Button {
-    Button::new(id)
+pub(crate) fn icon_control(
+    id: impl Into<ElementId>,
+    icon: LucideIcon,
+    label: &'static str,
+) -> Button {
+    action_button(id)
         .icon(Icon::default().path(icon.asset_path()))
         .accessibility_label(label)
         .ghost()
         .small()
+}
+
+pub(crate) fn action_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id).cursor_pointer()
 }

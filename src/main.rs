@@ -1,11 +1,15 @@
 mod accounts;
 mod assets;
 mod chat;
+mod delegations;
 mod diagnostics;
 mod live;
 mod mcp;
+mod settings;
 mod theme;
 mod ui;
+mod usage;
+mod usage_ui;
 mod workspace;
 
 use std::{env, io, path::PathBuf};

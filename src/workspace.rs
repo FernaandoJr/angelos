@@ -11,6 +11,7 @@ use crate::{
     accounts::{self, Account, AccountId, WorkspaceState},
     chat::{self, Timeline},
     live::{self, Conversation, LiveSession},
+    usage::{self, ProfileUsage},
 };
 
 type Terminal = TerminalView<PtyTransport>;
@@ -53,6 +54,17 @@ pub(crate) struct SessionDetails {
 }
 
 pub(crate) struct Workspace {
+    pub(crate) history_search: Entity<InputState>,
+    pub(crate) history_loading: bool,
+    pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, String>)>,
+    history_switch_pending: bool,
+    pub(crate) settings_page: Option<crate::settings::SettingsPage>,
+    pub(crate) settings_search: Entity<InputState>,
+    pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
+    pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
+    pub(crate) usage_refreshing: bool,
+    usage_manual: bool,
+    pub(crate) usage_now: u64,
     pub(crate) inspector: Option<Inspector>,
     inspector_watch: Option<Task<()>>,
     pub(crate) details: std::collections::HashMap<AccountId, SessionDetails>,
@@ -77,11 +89,12 @@ impl Workspace {
             KeyBinding::new("ctrl-k", SearchAgents, Some("Angelos")),
             KeyBinding::new("ctrl-b", ToggleSidebar, Some("Angelos")),
             KeyBinding::new("ctrl-,", ShowAccounts, Some("Angelos")),
+            KeyBinding::new("ctrl-,", ShowAccounts, Some("AngelosSettings")),
         ]);
     }
 
     pub(crate) fn new(homes: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        let (accounts, layout, error) = match accounts::accounts() {
+        let (accounts, mut layout, error) = match accounts::accounts() {
             Ok(accounts) => match accounts::load_workspace(&accounts) {
                 Ok(layout) => (accounts, layout, None),
                 Err(error) => (accounts, WorkspaceState::default(), Some(error.to_string())),
@@ -94,6 +107,18 @@ impl Workspace {
         };
         let account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar agentes"));
+        let history_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
+        let settings_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Buscar configurações"));
+        if layout.start_without_unpinned_tabs {
+            layout.tabs.retain(|id| {
+                accounts
+                    .iter()
+                    .any(|account| &account.id == id && account.pinned)
+            });
+            layout.active = layout.active.filter(|id| layout.tabs.contains(id));
+        }
         let tabs: Vec<_> = layout.tabs.iter().cloned().map(Tab::Agent).collect();
         let active = layout
             .active
@@ -101,9 +126,23 @@ impl Workspace {
             .map(Tab::Agent)
             .or_else(|| tabs.first().cloned());
         let entity = cx.new(|cx| {
+            cx.observe(&history_search, |_, _, cx| cx.notify()).detach();
+            cx.observe(&settings_search, |_, _, cx| cx.notify())
+                .detach();
             cx.observe(&search, |_, _, cx| cx.notify()).detach();
             Self {
                 focus: cx.focus_handle(),
+                settings_page: None,
+                settings_search,
+                history_search,
+                history_loading: false,
+                history_rows: Vec::new(),
+                history_switch_pending: false,
+                profile_checks: Default::default(),
+                usage: Default::default(),
+                usage_refreshing: false,
+                usage_manual: false,
+                usage_now: usage::now(),
                 inspector: None,
                 inspector_watch: None,
                 narrow_sidebar_open: false,
@@ -121,6 +160,8 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
+            Self::watch_usage(window, cx).detach();
+            Self::watch_notifications(window, cx).detach();
             for id in this.layout.tabs.clone() {
                 this.start_agent(&id, window, cx);
             }
@@ -137,6 +178,167 @@ impl Workspace {
             }
         });
         entity
+    }
+
+    fn watch_notifications(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        use gpui_kit::component::{WindowExt, notification::Notification};
+        cx.spawn_in(window, async move |this, cx| {
+            let mut cursor = crate::delegations::NotificationCursor::default();
+            loop {
+                let Ok(enabled) = this.update_in(cx, |this, _, _| {
+                    this.layout.notify_delegation_success || this.layout.notify_delegation_failure
+                }) else {
+                    break;
+                };
+                let (next, result) = cx
+                    .background_spawn(async move {
+                        let result = cursor.poll(enabled, std::time::SystemTime::now());
+                        (cursor, result)
+                    })
+                    .await;
+                cursor = next;
+                if let Ok(rows) = result {
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        for row in rows {
+                            let name = row.recipient.as_deref().unwrap_or("agente");
+                            let note = match row.outcome {
+                                Some(true) if this.layout.notify_delegation_success => {
+                                    Notification::success(format!(
+                                        "Delegação para {name} concluída"
+                                    ))
+                                }
+                                Some(false) if this.layout.notify_delegation_failure => {
+                                    Notification::error(format!("Delegação para {name} falhou"))
+                                }
+                                _ => continue,
+                            };
+                            window.push_notification(note, cx);
+                            diagnostics::event(
+                                "workspace.delegation.notification",
+                                json!({"call": row.trace, "ok": row.outcome}),
+                            );
+                        }
+                    });
+                }
+                let _ = this.update_in(cx, |this, window, cx| {
+                    for (id, state) in &this.agents {
+                        let AgentState::Ready { live, .. } = state else {
+                            continue;
+                        };
+                        let approvals = live.take_new_approvals();
+                        if !this.layout.notify_approval_pending {
+                            continue;
+                        }
+                        for kind in approvals {
+                            let name = this
+                                .agent(id)
+                                .map_or("Codex", |account| account.name.as_str());
+                            window.push_notification(
+                                Notification::warning(format!(
+                                    "{name} aguarda aprovação de {kind}"
+                                )),
+                                cx,
+                            );
+                            diagnostics::event(
+                                "workspace.approval.notification",
+                                json!({"profile": id, "kind": kind}),
+                            );
+                        }
+                    }
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3))
+                    .await;
+            }
+        })
+    }
+
+    fn watch_usage(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut attempted = std::collections::HashMap::new();
+            let mut failures = std::collections::HashMap::new();
+            loop {
+                let now = usage::now();
+                let Ok((profiles, manual)) = this.update_in(cx, |this, _, _| {
+                    let profiles = this
+                        .accounts
+                        .iter()
+                        .map(|account| {
+                            let ready = matches!(
+                                this.agents.get(&account.id),
+                                Some(AgentState::Ready { .. })
+                            );
+                            (account.id.clone(), account.home.clone(), ready)
+                        })
+                        .collect::<Vec<_>>();
+                    (profiles, std::mem::take(&mut this.usage_manual))
+                }) else {
+                    break;
+                };
+                let (latest, attempts, errors) = cx
+                    .background_spawn(async move {
+                        let mut latest = std::collections::HashMap::new();
+                        for (id, home, ready) in profiles {
+                            if ready {
+                                let due = attempted
+                                    .get(&id)
+                                    .is_none_or(|at: &u64| now.saturating_sub(*at) >= 60);
+                                if manual || due {
+                                    attempted.insert(id.clone(), now);
+                                    match usage::refresh(&home, manual) {
+                                        Ok(()) => {
+                                            failures.remove(&id);
+                                        }
+                                        Err(error) => {
+                                            failures.insert(id.clone(), error.to_string());
+                                        }
+                                    }
+                                }
+                            } else {
+                                attempted.remove(&id);
+                                failures.remove(&id);
+                            }
+                            let thread = ready.then(|| live::usage_thread(&home)).flatten();
+                            let mut value = usage::read(&home, thread.as_deref());
+                            value.error = failures.get(&id).cloned();
+                            latest.insert(id, value);
+                        }
+                        (latest, attempted, failures)
+                    })
+                    .await;
+                attempted = attempts;
+                failures = errors;
+                if this
+                    .update_in(cx, |this, _, cx| {
+                        let minute_changed = this.usage_now / 60 != now / 60;
+                        if manual {
+                            this.usage_refreshing = false;
+                        }
+                        if this.usage != latest || minute_changed || manual {
+                            this.usage = latest;
+                            this.usage_now = now;
+                            cx.notify();
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+            }
+        })
+    }
+
+    pub(crate) fn request_usage_refresh(&mut self, cx: &mut Context<Self>) {
+        if self.usage_refreshing {
+            return;
+        }
+        diagnostics::event("workspace.usage.refresh", json!({}));
+        self.usage_refreshing = true;
+        self.usage_manual = true;
+        cx.notify();
     }
 
     pub(crate) fn agent(&self, id: &AccountId) -> Option<&Account> {
@@ -168,6 +370,7 @@ impl Workspace {
         if !self.tabs.contains(&tab) {
             return;
         }
+        self.settings_page = None;
         self.active = Some(tab.clone());
         let terminal = match &tab {
             Tab::Agent(id) => match self.agents.get(id) {
@@ -207,7 +410,7 @@ impl Workspace {
         if !self.tabs.contains(&tab) {
             self.tabs.push(tab.clone());
         }
-        if !self.agents.contains_key(&id) {
+        if !self.agents.contains_key(&id) && !self.history_switch_pending {
             self.start_agent(&id, window, cx);
         }
         self.activate(tab, window, cx);
@@ -252,9 +455,9 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
                     let state = match result {
-                        Ok(live) => match terminal(live.terminal(), cx) {
+                        Ok(live) => match terminal(live.terminal(), this.layout.terminal_font_size, cx) {
                             Ok(terminal) => {
-                                if this.active == Some(Tab::Agent(id.clone())) {
+                                if this.settings_page.is_none() && this.active == Some(Tab::Agent(id.clone())) {
                                     terminal.focus_handle(cx).focus(window, cx);
                                 }
                                 let session_id = id.clone();
@@ -352,19 +555,75 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let id = Uuid::new_v4();
-        self.terminals.push((id, name, terminal(command, cx)));
+        self.terminals.push((
+            id,
+            name,
+            terminal(command, self.layout.terminal_font_size, cx),
+        ));
         self.tabs.push(Tab::Terminal(id));
         self.activate(Tab::Terminal(id), window, cx);
     }
 
+    pub(crate) fn set_terminal_size(&mut self, size: Option<u16>, cx: &mut Context<Self>) {
+        self.layout.terminal_font_size = size;
+        let style = crate::theme::terminal_style(size, cx);
+        for terminal in self
+            .agents
+            .values()
+            .filter_map(|state| match state {
+                AgentState::Ready { terminal, .. } => Some(terminal),
+                _ => None,
+            })
+            .chain(
+                self.terminals
+                    .iter()
+                    .filter_map(|(_, _, result)| result.as_ref().ok()),
+            )
+        {
+            terminal.update(cx, |terminal, cx| terminal.set_style(style.clone(), cx));
+        }
+        self.persist(cx);
+    }
+
     pub(crate) fn terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.terminal_tab", json!({}));
+        let (label, program, argument) = if self.layout.terminal_cmd {
+            ("Prompt de Comando", "cmd.exe", "/Q")
+        } else {
+            ("PowerShell", "powershell.exe", "-NoLogo")
+        };
         self.open_terminal(
-            "PowerShell".into(),
-            PtyCommand::new("powershell.exe").arg("-NoLogo"),
+            label.into(),
+            PtyCommand::new(program).arg(argument),
             window,
             cx,
         );
+    }
+
+    pub(crate) fn check_profile(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
+        if self.profile_checks.get(&id).is_some_and(Option::is_none) {
+            return;
+        }
+        let Some(home) = self.agent(&id).map(|account| account.home.clone()) else {
+            return;
+        };
+        self.profile_checks.insert(id.clone(), None);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { profile_health(&home) })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                diagnostics::event(
+                    "workspace.profile.check",
+                    json!({"profile": id, "ok": result.is_ok()}),
+                );
+                this.profile_checks
+                    .insert(id, Some(result.unwrap_or_else(|error| error.to_string())));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn login(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
@@ -381,11 +640,27 @@ impl Workspace {
 
     pub(crate) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.settings", json!({}));
-        self.active = None;
+        if self.settings_page.take().is_some() {
+            if let Some(tab) = self.active.clone() {
+                self.activate(tab, window, cx);
+            } else {
+                self.focus.focus(window, cx);
+                cx.notify();
+            }
+        } else {
+            self.settings_page = Some(crate::settings::SettingsPage::General);
+            self.settings_search.update(cx, |input, cx| {
+                input.set_value("", window, cx);
+                input.focus_handle(cx).focus(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_account_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
         self.account_name
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.focus.focus(window, cx);
         cx.notify();
     }
 
@@ -394,7 +669,9 @@ impl Workspace {
         let Some(name) = self.agent(&id).map(|account| account.name.clone()) else {
             return;
         };
-        self.settings(window, cx);
+        self.settings_page = Some(crate::settings::SettingsPage::Providers);
+        self.settings_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.editing = Some(id);
         self.account_name.update(cx, |input, cx| {
             input.set_value(name, window, cx);
@@ -419,7 +696,7 @@ impl Workspace {
             Ok((account, list)) => {
                 self.accounts = list;
                 self.error = None;
-                self.settings(window, cx);
+                self.clear_account_edit(window, cx);
                 if !renaming {
                     self.login(&account.id, window, cx);
                 }
@@ -606,6 +883,119 @@ impl Workspace {
         }));
     }
 
+    pub(crate) fn load_history(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.history_loading {
+            return;
+        }
+        self.history_loading = true;
+        let profiles: Vec<_> = self
+            .accounts
+            .iter()
+            .map(|account| (account.id.clone(), account.home.clone()))
+            .collect();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let rows = cx
+                .background_spawn(async move {
+                    profiles
+                        .into_iter()
+                        .map(|(id, home)| {
+                            (
+                                id,
+                                live::list_conversations(&home).map_err(|error| error.to_string()),
+                            )
+                        })
+                        .collect()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.history_rows = rows;
+                this.history_loading = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_history(
+        &mut self,
+        id: AccountId,
+        thread: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.history_switch_pending {
+            return;
+        }
+        let Some(account) = self.agent(&id) else {
+            return;
+        };
+        let tab = Tab::Agent(id.clone());
+        match self.agents.get(&id) {
+            Some(AgentState::Starting { .. }) => {
+                self.error = Some("Aguarde a sessão iniciar.".into());
+                cx.notify();
+            }
+            Some(AgentState::Ready { .. }) => {
+                let home = account.home.clone();
+                self.history_switch_pending = true;
+                self.error = None;
+                cx.spawn_in(window, async move |this, cx| {
+                    let target = thread.clone();
+                    let result = cx
+                        .background_spawn(
+                            async move { live::prepare_history_switch(&home, &target) },
+                        )
+                        .await;
+                    let Ok(previous) = this.update_in(cx, |this, window, cx| match result {
+                        Ok(true) => this.agents.remove(&id),
+                        Ok(false) => {
+                            this.history_switch_pending = false;
+                            this.open_agent(id.clone(), window, cx);
+                            None
+                        }
+                        Err(error) => {
+                            this.history_switch_pending = false;
+                            this.error = Some(error.to_string());
+                            cx.notify();
+                            None
+                        }
+                    }) else {
+                        return;
+                    };
+                    let Some(AgentState::Ready { live, .. }) = previous else {
+                        let _ = this.update_in(cx, |this, _, cx| {
+                            this.history_switch_pending = false;
+                            cx.notify();
+                        });
+                        return;
+                    };
+                    cx.background_spawn(async move { drop(live) }).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.history_switch_pending = false;
+                        this.details.remove(&id);
+                        this.start_conversation(&id, Some(thread), window, cx);
+                        if !this.tabs.contains(&tab) {
+                            this.tabs.push(tab.clone());
+                        }
+                        this.activate(tab, window, cx);
+                    });
+                })
+                .detach();
+                cx.notify();
+            }
+            _ => {
+                self.error = None;
+                self.details.remove(&id);
+                self.start_conversation(&id, Some(thread), window, cx);
+                if !self.tabs.contains(&tab) {
+                    self.tabs.push(tab.clone());
+                }
+                self.activate(tab, window, cx);
+            }
+        }
+    }
+
     pub(crate) fn find_conversations(
         &mut self,
         id: &AccountId,
@@ -637,7 +1027,7 @@ fn interactive_codex(home: &std::path::Path) -> PtyCommand {
 }
 
 fn start_agent(account: &Account, thread: Option<&str>) -> io::Result<LiveSession> {
-    let instructions = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, chame diretamente as ferramentas angelos.list_agents e angelos.send_to_agent. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
+    let instructions = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
     let executable = env::current_exe()?;
     let config = [
         format!(
@@ -668,11 +1058,55 @@ fn codex_terminal(home: &std::path::Path) -> PtyCommand {
         .env("CODEX_ACCESS_TOKEN", "")
 }
 
-fn terminal(command: PtyCommand, cx: &mut App) -> Result<Entity<Terminal>, String> {
+fn terminal(
+    command: PtyCommand,
+    size: Option<u16>,
+    cx: &mut App,
+) -> Result<Entity<Terminal>, String> {
     TerminalBuilder::new()
         .connect(|sink| PtyTransport::spawn(&command, sink))
         .map(|terminal| {
-            cx.new(|cx| TerminalView::new(terminal, crate::theme::terminal_style(cx), cx))
+            cx.new(|cx| TerminalView::new(terminal, crate::theme::terminal_style(size, cx), cx))
         })
         .map_err(|error| format!("Falha ao abrir terminal: {error}"))
+}
+
+fn profile_health(home: &std::path::Path) -> io::Result<String> {
+    let mut version = accounts::codex(home);
+    let mut login = accounts::codex(home);
+    let mut list = std::process::Command::new(env::current_exe()?);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        for command in [&mut version, &mut login, &mut list] {
+            command.creation_flags(0x08000000);
+        }
+    }
+    let version = version.arg("--version").output()?;
+    if !version.status.success() {
+        return Err(io::Error::other(
+            "Não foi possível identificar a versão do Codex.",
+        ));
+    }
+    let logged_in = login.args(["login", "status"]).output()?.status.success();
+    let output = list
+        .args(["agent", "list"])
+        .env("ANGELOS_AGENT", home)
+        .output()?;
+    let list_ok =
+        output.status.success() && serde_json::from_slice::<Vec<String>>(&output.stdout).is_ok();
+    Ok(format!(
+        "{} · {} · {}",
+        String::from_utf8_lossy(&version.stdout).trim(),
+        if logged_in {
+            "Login ativo"
+        } else {
+            "Login indisponível"
+        },
+        if list_ok {
+            "Listagem de agentes disponível"
+        } else {
+            "Falha na listagem de agentes"
+        }
+    ))
 }

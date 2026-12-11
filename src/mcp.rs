@@ -1,13 +1,16 @@
 use std::{
+    collections::HashMap,
     env,
     io::{self, BufRead, Write},
     process::Command,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use crate::diagnostics;
 use serde_json::{Value, json};
 
 pub fn serve() -> io::Result<()> {
+    let mut jobs = HashMap::new();
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
     for line in stdin.lock().lines() {
@@ -27,13 +30,16 @@ pub fn serve() -> io::Result<()> {
             Some("ping") => json!({}),
             Some("tools/list") => json!({"tools": [
                 {"name":"list_agents","description":"List other Angelos agents by profile name.","inputSchema":{"type":"object","properties":{}}},
+                {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"message":{"type":"string"}},"required":["agent","message"]}},
+                {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
+                {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"send_to_agent","description":"Send a task to another Angelos agent using its configured Codex account and wait for its response.","inputSchema":{
                     "type":"object",
                     "properties":{"agent":{"type":"string"},"message":{"type":"string"}},
                     "required":["agent","message"]
                 }}
             ]}),
-            Some("tools/call") => match audited_invoke(id, &request["params"]) {
+            Some("tools/call") => match call_tool(id, &request["params"], &mut jobs) {
                 Ok(text) => json!({"content":[{"type":"text","text":text}]}),
                 Err(error) => {
                     json!({"isError":true,"content":[{"type":"text","text":error.to_string()}]})
@@ -57,6 +63,217 @@ pub fn serve() -> io::Result<()> {
         stdout.flush()?;
     }
     Ok(())
+}
+
+enum State {
+    Pending,
+    Queued,
+    Sending,
+    Running(String),
+    Cancelled,
+    Completed(Vec<String>),
+    Failed(String),
+}
+
+pub(crate) struct DelegationControl(Mutex<State>);
+
+impl DelegationControl {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(crate) fn cancelled(&self) -> bool {
+        matches!(*self.state(), State::Cancelled)
+    }
+
+    pub(crate) fn mark_queued(&self) {
+        let mut state = self.state();
+        if matches!(*state, State::Pending) {
+            *state = State::Queued;
+        }
+    }
+
+    pub(crate) fn begin_send(&self) -> io::Result<()> {
+        let mut state = self.state();
+        if matches!(*state, State::Cancelled) {
+            return Err(io::Error::other("Delegação cancelada antes do envio."));
+        }
+        *state = State::Sending;
+        Ok(())
+    }
+
+    pub(crate) fn mark_running(&self, turn: &str) {
+        *self.state() = State::Running(turn.into());
+    }
+
+    fn cancel(&self) -> io::Result<()> {
+        let mut state = self.state();
+        match *state {
+            State::Pending | State::Queued => {
+                *state = State::Cancelled;
+                Ok(())
+            }
+            State::Cancelled => Ok(()),
+            _ => Err(io::Error::other("A delegação já saiu da fila.")),
+        }
+    }
+
+    fn complete(&self, result: io::Result<Vec<String>>) {
+        let mut state = self.state();
+        if matches!(*state, State::Cancelled) {
+            return;
+        }
+        *state = match result {
+            Ok(messages) => State::Completed(messages),
+            Err(error) => State::Failed(error.to_string()),
+        };
+    }
+}
+
+struct Job {
+    control: Arc<DelegationControl>,
+    agent: String,
+    thread: String,
+    created: std::time::Instant,
+}
+
+impl Job {
+    fn describe(&self, id: &str) -> String {
+        let mut value = match &*self.control.state() {
+            State::Pending => json!({"status":"pending"}),
+            State::Queued => json!({"status":"queued"}),
+            State::Sending => json!({"status":"sending"}),
+            State::Running(turn) => json!({"status":"running","turn_id":turn}),
+            State::Cancelled => json!({"status":"cancelled"}),
+            State::Completed(messages) => json!({"status":"completed","messages":messages}),
+            State::Failed(error) => json!({"status":"failed","error":error}),
+        };
+        value["delegation_id"] = json!(id);
+        value["agent"] = json!(self.agent);
+        value["thread_id"] = json!(self.thread);
+        value.to_string()
+    }
+}
+
+fn call_tool(id: &Value, params: &Value, jobs: &mut HashMap<String, Job>) -> io::Result<String> {
+    match params["name"].as_str() {
+        Some("queue_delegation") => queue_delegation(id, params, jobs),
+        Some(tool @ ("delegation_status" | "cancel_delegation")) => {
+            let id = argument(params, "delegation_id")?;
+            let job = jobs
+                .get(id)
+                .ok_or_else(|| io::Error::other("Delegação desconhecida nesta sessão MCP."))?;
+            if tool == "cancel_delegation" {
+                job.control.cancel()?;
+                diagnostics::event("mcp.delegation.cancel", json!({"call":id}));
+            }
+            Ok(job.describe(id))
+        }
+        _ => audited_invoke(id, params),
+    }
+}
+
+fn argument<'a>(params: &'a Value, name: &str) -> io::Result<&'a str> {
+    params["arguments"][name]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| io::Error::other(format!("Argumento obrigatório: {name}")))
+}
+
+fn queue_delegation(
+    id: &Value,
+    params: &Value,
+    jobs: &mut HashMap<String, Job>,
+) -> io::Result<String> {
+    if jobs.len() >= 64 {
+        let oldest = jobs
+            .iter()
+            .filter(|(_, job)| {
+                matches!(
+                    *job.control.state(),
+                    State::Cancelled | State::Completed(_) | State::Failed(_)
+                )
+            })
+            .min_by_key(|(_, job)| job.created)
+            .map(|(id, _)| id.clone());
+        if let Some(oldest) = oldest {
+            jobs.remove(&oldest);
+        } else {
+            return Err(io::Error::other(
+                "Limite de delegações simultâneas atingido.",
+            ));
+        }
+    }
+
+    let agent = argument(params, "agent")?.to_owned();
+    let body = argument(params, "message")?.to_owned();
+    let source = env::var_os("ANGELOS_AGENT")
+        .ok_or_else(|| io::Error::other("Execute pela sessão Codex aberta no Angelos."))?;
+    let accounts = crate::accounts::accounts()?;
+    let source = accounts
+        .iter()
+        .find(|account| account.home.as_os_str() == source)
+        .ok_or_else(|| io::Error::other("Perfil de origem não encontrado."))?;
+    let target = accounts
+        .iter()
+        .find(|account| account.id != source.id && account.name == agent)
+        .ok_or_else(|| io::Error::other("Destino inexistente ou igual à conta atual."))?;
+    let destination = crate::live::Destination::capture(&target.home)?;
+    let thread = destination.thread.clone();
+    let trace = uuid::Uuid::new_v4().to_string();
+    let control = Arc::new(DelegationControl(Mutex::new(State::Pending)));
+    let sender = source.name.clone();
+    let source_id = source.id.clone();
+    let request_id = id.clone();
+    std::thread::Builder::new().name("angelos-delegation".into()).spawn({
+        let control = control.clone();
+        let trace = trace.clone();
+        let recipient = agent.clone();
+        move || diagnostics::correlated(trace, || {
+            let started = std::time::Instant::now();
+            diagnostics::event("mcp.request", json!({
+                "rpc_id": request_id, "tool": "queue_delegation", "sender": source_id,
+                "recipient": recipient, "message_bytes": body.len()
+            }));
+            let result = crate::live::send_to(destination, &sender, &body, Some(&control));
+            diagnostics::event("mcp.result", json!({
+                "rpc_id": request_id, "ok": result.is_ok(), "elapsed_ms": started.elapsed().as_millis(),
+                "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))
+            }));
+            control.complete(result);
+        })
+    })?;
+    let job = Job {
+        control,
+        agent,
+        thread,
+        created: std::time::Instant::now(),
+    };
+    let reply = job.describe(&trace);
+    jobs.insert(trace, job);
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DelegationControl, State};
+    use std::sync::Mutex;
+
+    #[test]
+    fn cancel_is_only_allowed_before_send() {
+        let pending = DelegationControl(Mutex::new(State::Pending));
+        pending.mark_queued();
+        pending.cancel().unwrap();
+        assert!(pending.begin_send().is_err());
+        pending.complete(Ok(vec!["late".into()]));
+        assert!(pending.cancelled());
+
+        let sending = DelegationControl(Mutex::new(State::Pending));
+        sending.begin_send().unwrap();
+        assert!(sending.cancel().is_err());
+        sending.mark_running("turn-1");
+        assert!(matches!(&*sending.state(), State::Running(id) if id == "turn-1"));
+    }
 }
 
 fn audited_invoke(id: &Value, params: &Value) -> io::Result<String> {

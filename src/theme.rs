@@ -55,15 +55,18 @@ pub(crate) fn install(cx: &mut App) {
     Theme::sync_base(cx);
 }
 
-pub(crate) fn terminal_style(cx: &App) -> TerminalStyle {
+pub(crate) fn terminal_style(size: Option<u16>, cx: &App) -> TerminalStyle {
     let theme = Theme::global(cx);
-    TerminalStyle::new(theme.mono_font_family.clone(), theme.mono_font_size).palette(
-        TerminalPalette {
-            foreground: TEXT,
-            background: CANVAS,
-            cursor: Some(0xb4cbff),
-            selection: Some(0x2d3340),
-            ..TerminalPalette::default()
-        },
+    TerminalStyle::new(
+        theme.mono_font_family.clone(),
+        size.map(|size| gpui_kit::px(size.clamp(10, 24) as f32))
+            .unwrap_or(theme.mono_font_size),
     )
+    .palette(TerminalPalette {
+        foreground: TEXT,
+        background: CANVAS,
+        cursor: Some(0xb4cbff),
+        selection: Some(0x2d3340),
+        ..TerminalPalette::default()
+    })
 }

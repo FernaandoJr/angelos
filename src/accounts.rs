@@ -22,6 +22,14 @@ pub struct Account {
     pub pinned: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum UsageDisplay {
+    #[default]
+    Remaining,
+    Used,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
@@ -30,6 +38,14 @@ pub struct WorkspaceState {
     pub tabs: Vec<AccountId>,
     pub sidebar_width: Option<f32>,
     pub sidebar_collapsed: bool,
+    pub(crate) usage_display: UsageDisplay,
+    pub(crate) hide_usage_bar: bool,
+    pub(crate) terminal_cmd: bool,
+    pub(crate) notify_delegation_success: bool,
+    pub(crate) notify_delegation_failure: bool,
+    pub(crate) notify_approval_pending: bool,
+    pub(crate) terminal_font_size: Option<u16>,
+    pub(crate) start_without_unpinned_tabs: bool,
 }
 
 pub fn root() -> io::Result<PathBuf> {
@@ -351,6 +367,14 @@ mod tests {
             ],
             sidebar_width: Some(290.0),
             sidebar_collapsed: true,
+            usage_display: UsageDisplay::Used,
+            hide_usage_bar: true,
+            terminal_cmd: true,
+            notify_delegation_success: true,
+            notify_delegation_failure: false,
+            notify_approval_pending: true,
+            terminal_font_size: Some(16),
+            start_without_unpinned_tabs: true,
         };
         write_atomic(
             &root.path().join("workspace.json"),
@@ -366,6 +390,13 @@ mod tests {
         assert_eq!(restored.tabs, ["second", "first"]);
         assert_eq!(restored.sidebar_width, Some(290.0));
         assert!(restored.sidebar_collapsed);
+        assert_eq!(restored.usage_display, UsageDisplay::Used);
+        assert!(restored.hide_usage_bar);
+        assert!(restored.terminal_cmd);
+        assert!(restored.notify_delegation_success);
+        assert!(restored.notify_approval_pending);
+        assert_eq!(restored.terminal_font_size, Some(16));
+        assert!(restored.start_without_unpinned_tabs);
         Ok(())
     }
 
