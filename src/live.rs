@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::JoinHandle,
@@ -24,6 +24,8 @@ use tungstenite::{
 use uuid::Uuid;
 
 use crate::{accounts, diagnostics};
+
+static SERVER_START: Mutex<()> = Mutex::new(());
 
 const TOKEN_ENV: &str = "ANGELOS_SESSION_TOKEN";
 const LAST_THREAD: &str = "angelos-last-thread";
@@ -87,6 +89,11 @@ impl LiveSession {
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let token_file = directory.path().join("token");
         fs::write(&token_file, &token)?;
+        // Codex binds its own socket. Keep other Angelos launches from reserving
+        // the same port between releasing the probe socket and the child binding.
+        let startup = SERVER_START
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let relay_listener = TcpListener::bind("127.0.0.1:0")?;
         relay_listener.set_nonblocking(true)?;
         let terminal_address = format!("ws://{}", relay_listener.local_addr()?);
@@ -153,6 +160,14 @@ impl LiveSession {
                 Err(error) if Instant::now() >= deadline || live.server.try_wait()?.is_some() => {
                     let log = fs::read_to_string(live.directory.path().join("server.log"))
                         .unwrap_or_default();
+                    diagnostics::event(
+                        "codex.server.start_failed",
+                        json!({
+                            "profile": diagnostics::profile(home),
+                            "reason": if log.contains("10048") { "port_in_use" } else { "handshake_failed" },
+                            "error_kind": format!("{:?}", error.kind()),
+                        }),
+                    );
                     return Err(io::Error::other(format!(
                         "Falha ao iniciar Codex: {error}. {log}"
                     )));
@@ -160,6 +175,7 @@ impl LiveSession {
                 Err(_) => std::thread::sleep(Duration::from_millis(60)),
             }
         };
+        drop(startup);
         let saved = match thread {
             Some(id) => Some(id.trim().to_owned()),
             None => read_thread_id(&home.join(LAST_THREAD))?,
