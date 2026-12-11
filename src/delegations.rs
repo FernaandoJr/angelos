@@ -31,7 +31,7 @@ struct Event {
 }
 
 fn load_since(since: Option<std::time::SystemTime>) -> io::Result<Vec<Delegation>> {
-    let directory = crate::accounts::root()?.with_file_name("logs");
+    let directory = crate::diagnostics::directory()?;
     let files = match fs::read_dir(&directory) {
         Ok(files) => files,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),

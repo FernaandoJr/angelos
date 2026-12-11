@@ -5,6 +5,7 @@ mod delegations;
 mod diagnostics;
 mod live;
 mod mcp;
+mod platform;
 mod settings;
 mod theme;
 mod ui;

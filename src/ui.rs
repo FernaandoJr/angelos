@@ -438,8 +438,8 @@ impl Workspace {
                 )
             }))
             .child(
-                icon_control("add-terminal", LucideIcon::Plus, "Abrir PowerShell")
-                    .tooltip("Abrir PowerShell")
+                icon_control("add-terminal", LucideIcon::Plus, "Abrir terminal")
+                    .tooltip("Abrir terminal")
                     .on_click(cx.listener(|this, _, window, cx| this.terminal_tab(window, cx))),
             )
     }

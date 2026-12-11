@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 
 pub(crate) const TRACE_ENV: &str = "ANGELOS_DIAGNOSTIC_TRACE";
 
+pub(crate) fn directory() -> std::io::Result<std::path::PathBuf> {
+    Ok(crate::platform::data_dir()?.join("logs"))
+}
+
 thread_local! {
     static TRACE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -28,10 +32,8 @@ pub(crate) fn event(name: &str, fields: Value) {
         .unwrap_or_default();
     let file = FILE.get_or_init(|| {
         let file = (|| {
-            let directory = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
-                .join("Angelos")
-                .join("logs");
-            fs::create_dir_all(&directory).ok()?;
+            let directory = directory().ok()?;
+            crate::platform::create_data_dir(&directory).ok()?;
             OpenOptions::new()
                 .create(true)
                 .append(true)

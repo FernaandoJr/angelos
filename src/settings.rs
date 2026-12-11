@@ -74,7 +74,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
             (
                 SettingsPage::Terminal,
                 LucideIcon::Terminal,
-                "shell fonte tamanho powershell cmd",
+                "shell fonte tamanho powershell cmd bash",
             ),
             (
                 SettingsPage::Notifications,
@@ -451,7 +451,7 @@ impl Workspace {
                 )
                 .into_any_element(),
             SettingsPage::Terminal => section("Terminal")
-                .child(
+                .when(cfg!(windows), |section| section.child(
                     setting_row("Shell padrão", "Usado ao abrir um terminal avulso.").child(
                         div().flex().gap_1().children(
                             [("PowerShell", false), ("CMD", true)].into_iter().map(
@@ -469,7 +469,7 @@ impl Workspace {
                             ),
                         ),
                     ),
-                )
+                ))
                 .child(
                     setting_row(
                         "Tamanho da fonte",
@@ -522,7 +522,11 @@ impl Workspace {
                 ))
                 .child(setting_row(
                     "Logs locais",
-                    "%LOCALAPPDATA% / Angelos / logs",
+                    if cfg!(windows) {
+                        "%LOCALAPPDATA% / Angelos / logs"
+                    } else {
+                        "$XDG_DATA_HOME/angelos/logs (padrão: ~/.local/share/angelos/logs)"
+                    },
                 ))
                 .into_any_element(),
         }

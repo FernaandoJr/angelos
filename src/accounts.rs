@@ -49,10 +49,7 @@ pub struct WorkspaceState {
 }
 
 pub fn root() -> io::Result<PathBuf> {
-    env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|path| path.join("Angelos").join("accounts"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA indisponível"))
+    Ok(crate::platform::data_dir()?.join("accounts"))
 }
 
 pub fn load_workspace(accounts: &[Account]) -> io::Result<WorkspaceState> {
@@ -98,7 +95,7 @@ fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<Workspac
 
 pub fn save_workspace(state: &WorkspaceState) -> io::Result<()> {
     let root = root()?;
-    fs::create_dir_all(&root)?;
+    crate::platform::create_data_dir(&root)?;
     write_atomic(&root.join("workspace.json"), &serde_json::to_vec(state)?)
 }
 
@@ -126,7 +123,7 @@ pub fn accounts() -> io::Result<Vec<Account>> {
 }
 
 fn read_accounts(root: &Path) -> io::Result<Vec<Account>> {
-    fs::create_dir_all(root)?;
+    crate::platform::create_data_dir(root)?;
     let mut accounts = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -249,7 +246,7 @@ pub fn new_account(name: &str) -> io::Result<Account> {
 }
 
 pub fn codex(home: &Path) -> Command {
-    let mut command = Command::new("codex.exe");
+    let mut command = Command::new(crate::platform::CODEX);
     command
         .args(["-c", SKILL_OVERRIDES])
         .env("CODEX_HOME", home)

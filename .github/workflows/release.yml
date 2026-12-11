@@ -1,4 +1,4 @@
-name: Windows release
+name: Windows and Linux release
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  package:
+  windows:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v6
@@ -39,9 +39,30 @@ jobs:
           path: target/dist/*/*
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libssl-dev libwayland-dev
+      - name: Install Rust
+        run: rustup toolchain install 1.100.1 --profile minimal --target x86_64-unknown-linux-gnu
+      - name: Test and package
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          RUSTUP_TOOLCHAIN: "1.100.1"
+        run: bash scripts/package-linux.sh "$RELEASE_TAG"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: angelos-linux-x64
+          path: target/dist/*/Angelos-*-Linux-x64.tar.gz
+          if-no-files-found: error
+
   draft:
     if: github.ref_type == 'tag'
-    needs: package
+    needs: [windows, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -50,12 +71,22 @@ jobs:
         with:
           name: angelos-windows-x64
           path: packages
+          pattern: angelos-*-x64
+          merge-multiple: true
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          mapfile -d '' assets < <(find packages -type f -print0)
-          test "${#assets[@]}" -eq 3
-          gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes "${assets[@]}"
+          version=${RELEASE_TAG#v}
+          mkdir release
+          cd release
+          assets=("Angelos-$version-Setup.exe" "Angelos-$version-Windows-x64.zip" "Angelos-$version-Linux-x64.tar.gz")
+          for asset in "${assets[@]}"; do
+            mapfile -t matches < <(find ../packages -type f -name "$asset")
+            test "${#matches[@]}" -eq 1
+            cp -- "${matches[0]}" "$asset"
+          done
+          sha256sum -- "${assets[@]}" > SHA256SUMS.txt
+          gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes "${assets[@]}" SHA256SUMS.txt

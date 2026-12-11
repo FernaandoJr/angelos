@@ -587,17 +587,15 @@ impl Workspace {
 
     pub(crate) fn terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.terminal_tab", json!({}));
-        let (label, program, argument) = if self.layout.terminal_cmd {
-            ("Prompt de Comando", "cmd.exe", "/Q")
+        #[cfg(windows)]
+        let (label, command) = if self.layout.terminal_cmd {
+            ("Prompt de Comando", PtyCommand::new("cmd.exe").arg("/Q"))
         } else {
-            ("PowerShell", "powershell.exe", "-NoLogo")
+            ("PowerShell", PtyCommand::new("powershell.exe").arg("-NoLogo"))
         };
-        self.open_terminal(
-            label.into(),
-            PtyCommand::new(program).arg(argument),
-            window,
-            cx,
-        );
+        #[cfg(not(windows))]
+        let (label, command) = ("Terminal", PtyCommand::new(crate::platform::shell()));
+        self.open_terminal(label.into(), command, window, cx);
     }
 
     pub(crate) fn check_profile(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
@@ -1049,7 +1047,7 @@ fn start_agent(account: &Account, thread: Option<&str>) -> io::Result<LiveSessio
     LiveSession::start_with_thread(&account.home, &config, thread)
 }
 fn codex_terminal(home: &std::path::Path) -> PtyCommand {
-    PtyCommand::new("codex.exe")
+    PtyCommand::new(crate::platform::CODEX)
         .arg("-c")
         .arg(accounts::SKILL_OVERRIDES)
         .env("CODEX_HOME", home.as_os_str())

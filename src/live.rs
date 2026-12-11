@@ -246,7 +246,7 @@ impl LiveSession {
     }
 
     pub fn terminal(&self) -> gpui_terminal::PtyCommand {
-        let command = gpui_terminal::PtyCommand::new("codex.exe")
+        let command = gpui_terminal::PtyCommand::new(crate::platform::CODEX)
             .env(TOKEN_ENV, &self.token)
             .arg("--remote")
             .arg(&self.terminal_address)
