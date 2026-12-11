@@ -11,6 +11,8 @@ use crate::{
     accounts::{self, Account, AccountId, WorkspaceState},
     chat::{self, Timeline},
     live::{self, Conversation, LiveSession},
+    settings::SettingsPage,
+    updates::{self, UpdateCheck},
     usage::{self, ProfileUsage},
 };
 
@@ -58,8 +60,9 @@ pub(crate) struct Workspace {
     pub(crate) history_loading: bool,
     pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, String>)>,
     history_switch_pending: bool,
-    pub(crate) settings_page: Option<crate::settings::SettingsPage>,
+    pub(crate) settings_page: Option<SettingsPage>,
     pub(crate) settings_search: Entity<InputState>,
+    pub(crate) update_check: UpdateCheck,
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
@@ -134,6 +137,7 @@ impl Workspace {
                 focus: cx.focus_handle(),
                 settings_page: None,
                 settings_search,
+                update_check: UpdateCheck::default(),
                 history_search,
                 history_loading: false,
                 history_rows: Vec::new(),
@@ -162,6 +166,7 @@ impl Workspace {
         entity.update(cx, |this, cx| {
             Self::watch_usage(window, cx).detach();
             Self::watch_notifications(window, cx).detach();
+            this.check_updates(true, window, cx);
             for id in this.layout.tabs.clone() {
                 this.start_agent(&id, window, cx);
             }
@@ -598,6 +603,69 @@ impl Workspace {
         self.open_terminal(label.into(), command, window, cx);
     }
 
+    pub(crate) fn check_updates(
+        &mut self,
+        at_startup: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(self.update_check, UpdateCheck::Checking) {
+            return;
+        }
+        self.update_check = UpdateCheck::Checking;
+        diagnostics::event("workspace.updates.check", json!({"startup": at_startup}));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async { updates::check() }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.update_check = match result {
+                    Ok(Some(release)) => {
+                        diagnostics::event(
+                            "workspace.updates.available",
+                            json!({"version": release.tag_name}),
+                        );
+                        if at_startup {
+                            use gpui_kit::component::{WindowExt, notification::Notification};
+
+                            let workspace = cx.weak_entity();
+                            window.push_notification(
+                                Notification::info(format!("Versão {} disponível", release.tag_name))
+                                    .title("Atualização do Angelos")
+                                    .action(move |_, _, cx| {
+                                        let workspace = workspace.clone();
+                                        crate::ui::action_button("view-startup-update")
+                                            .label("Ver atualização")
+                                            .on_click(cx.listener(move |toast, _, window, cx| {
+                                                let _ = workspace.update(cx, |this, cx| {
+                                                    this.show_settings_page(
+                                                        SettingsPage::Updates,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                                toast.dismiss(window, cx);
+                                            }))
+                                    }),
+                                cx,
+                            );
+                        }
+                        UpdateCheck::Available(release)
+                    }
+                    Ok(None) => {
+                        diagnostics::event("workspace.updates.current", json!({}));
+                        UpdateCheck::Current
+                    }
+                    Err(error) => {
+                        diagnostics::event("workspace.updates.failed", json!({"reason": error}));
+                        UpdateCheck::Failed(error)
+                    }
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn check_profile(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
         if self.profile_checks.get(&id).is_some_and(Option::is_none) {
             return;
@@ -646,13 +714,22 @@ impl Workspace {
                 cx.notify();
             }
         } else {
-            self.settings_page = Some(crate::settings::SettingsPage::General);
-            self.settings_search.update(cx, |input, cx| {
-                input.set_value("", window, cx);
-                input.focus_handle(cx).focus(window, cx);
-            });
-            cx.notify();
+            self.show_settings_page(SettingsPage::General, window, cx);
         }
+    }
+
+    fn show_settings_page(
+        &mut self,
+        page: SettingsPage,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_page = Some(page);
+        self.settings_search.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus_handle(cx).focus(window, cx);
+        });
+        cx.notify();
     }
 
     pub(crate) fn clear_account_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {

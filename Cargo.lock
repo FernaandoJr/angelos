@@ -277,7 +277,9 @@ version = "0.0.2"
 dependencies = [
  "gpui-icons",
  "gpui-kit",
+ "gpui-pre-reqwest",
  "gpui-terminal",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
@@ -2890,6 +2892,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",

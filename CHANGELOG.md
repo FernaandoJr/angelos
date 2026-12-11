@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Check for updates.** Angelos checks GitHub at startup and shows a notification when a newer stable release is available. Settings shows the installed version and lets you check again or open the release notes.
+
 ## v0.0.2
 
 Angelos now runs on **Windows and Linux x64**. This release adds a dedicated Settings screen, per-account Codex usage, conversation search, and asynchronous delegation. It also fixes `/`, `?`, and other Unicode input in the Windows terminal.

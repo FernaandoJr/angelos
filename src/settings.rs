@@ -1,6 +1,6 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Selectable, Sizable,
+    Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::Input,
 };
@@ -8,7 +8,8 @@ use gpui_kit::{prelude::FluentBuilder, *};
 
 use crate::{
     accounts::UsageDisplay,
-    theme::{BORDER, CANVAS, CHROME, MUTED, SURFACE, TEXT},
+    theme::{BORDER, CANVAS, CHROME, ERROR, MUTED, SURFACE, TEXT},
+    updates::{self, UpdateCheck},
     workspace::{ShowAccounts, Workspace},
 };
 
@@ -21,6 +22,7 @@ pub(crate) enum SettingsPage {
     Terminal,
     History,
     Notifications,
+    Updates,
     Diagnostics,
 }
 
@@ -34,6 +36,7 @@ impl SettingsPage {
             Self::Terminal => "Terminal",
             Self::History => "Conversas",
             Self::Notifications => "Notificações",
+            Self::Updates => "Atualizações",
             Self::Diagnostics => "Diagnóstico",
         }
     }
@@ -80,6 +83,11 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
                 SettingsPage::Notifications,
                 LucideIcon::Bell,
                 "avisos mcp conclusão falha delegação",
+            ),
+            (
+                SettingsPage::Updates,
+                LucideIcon::RefreshCw,
+                "update versão verificar github release changelog",
             ),
             (
                 SettingsPage::Diagnostics,
@@ -514,6 +522,7 @@ impl Workspace {
                     }),
                 )
                 .into_any_element(),
+            SettingsPage::Updates => self.updates_view(cx).into_any_element(),
             SettingsPage::Diagnostics => section("Ambiente")
                 .child(setting_row("Versão do Angelos", env!("CARGO_PKG_VERSION")))
                 .child(setting_row(
@@ -530,6 +539,53 @@ impl Workspace {
                 ))
                 .into_any_element(),
         }
+    }
+
+    fn updates_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (message, color) = match &self.update_check {
+            UpdateCheck::Ready => (
+                "Consulte a última versão estável publicada no GitHub.".into(),
+                MUTED,
+            ),
+            UpdateCheck::Checking => ("Consultando o GitHub…".into(), MUTED),
+            UpdateCheck::Current => ("Você está na versão mais recente.".into(), MUTED),
+            UpdateCheck::Available(release) => {
+                (format!("Versão {} disponível.", release.tag_name), TEXT)
+            }
+            UpdateCheck::Failed(error) => ((*error).into(), ERROR),
+        };
+        let checking = matches!(self.update_check, UpdateCheck::Checking);
+        section("Atualizações do Angelos")
+            .child(
+                setting_row("Versão instalada", updates::INSTALLED).child(
+                    crate::ui::action_button("check-for-updates")
+                        .label("Verificar atualizações")
+                        .small()
+                        .disabled(checking)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.check_updates(false, window, cx)
+                        })),
+                ),
+            )
+            .child(
+                div().px_3().py_2().text_sm().text_color(rgb(color)).child(message),
+            )
+            .when_some(
+                match &self.update_check {
+                    UpdateCheck::Available(release) => Some(release.notes_url()),
+                    _ => None,
+                },
+                |section, url| {
+                    section.child(
+                        div().px_3().pb_2().child(
+                            crate::ui::action_button("open-update-release")
+                                .label("Ver release")
+                                .small()
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        ),
+                    )
+                },
+            )
     }
 }
 

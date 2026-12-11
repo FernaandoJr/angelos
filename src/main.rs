@@ -9,6 +9,7 @@ mod platform;
 mod settings;
 mod theme;
 mod ui;
+mod updates;
 mod usage;
 mod usage_ui;
 mod workspace;
