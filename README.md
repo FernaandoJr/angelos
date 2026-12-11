@@ -30,3 +30,5 @@ RUSTUP_TOOLCHAIN=1.100.1 bash scripts/package-linux.sh
 ## Publicação
 
 O workflow **Windows and Linux release** testa e empacota as duas plataformas. Dispare-o manualmente para validar os artefatos. Uma tag `v<versão>` correspondente ao `Cargo.toml` cria um rascunho de release após as duas builds, com um arquivo SHA-256 para os três pacotes. As mudanças de cada versão ficam no [changelog](CHANGELOG.md).
+
+Prepare as notas de cada versão em inglês no changelog e use o mesmo texto no GitHub Release. Comece com um resumo curto e organize as mudanças em **Added**, **Improved**, **Fixed** e **Downloads**. Descreva o comportamento que mudou e liste os pacotes disponíveis com o arquivo de checksums.
