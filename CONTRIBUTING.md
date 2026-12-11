@@ -19,6 +19,26 @@ git switch -c my-change upstream/dev
 
 Write project documentation, PR descriptions, and release notes in English.
 
+## Commit messages
+
+Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for commit subjects. Write a short, imperative summary in English using `type(scope): summary` or `type: summary`. The scope is optional. Use it to identify the affected area when it helps.
+
+| Type | Use for | Example |
+| --- | --- | --- |
+| `feat` | New capabilities | `feat(updates): check for stable releases at startup` |
+| `fix` | Corrections to existing behavior | `fix(terminal): preserve Unicode keyboard input` |
+| `docs` | Documentation | `docs: describe the contribution workflow` |
+| `chore` | Routine maintenance | `chore(deps): update Cargo dependencies` |
+| `ci` | GitHub Actions and other CI changes | `ci(release): package only on version tags` |
+| `build` | Build or packaging changes | `build(linux): include the desktop launcher` |
+| `refactor` | Internal restructuring | `refactor(mcp): simplify delegation state handling` |
+| `perf` | Performance improvements | `perf(terminal): skip unchanged grid rows` |
+| `test` | Test coverage and fixtures | `test(updates): cover prerelease filtering` |
+| `style` | Source formatting | `style: format workspace imports` |
+| `revert` | Reverting an earlier change | `revert: restore the previous terminal theme` |
+
+For a breaking change, add `!` before the colon or include a `BREAKING CHANGE:` footer. Explain what callers or users need to change.
+
 ## Local development
 
 - **Windows x64** — Install Rust 1.100.1 and Visual Studio Build Tools with C++ support. Run the commands from a Developer PowerShell. Install Inno Setup if you need to build the installer.
