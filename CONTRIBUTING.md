@@ -48,7 +48,7 @@ If your change affects distribution, use the packaging commands for [Windows](RE
 
 Reuse existing components and keep each PR focused. Add a regression test when the existing suite misses the behavior you are fixing. For changes to the terminal, profiles, sessions, or MCP, exercise the affected workflow with test data. For shared behavior, document what you verified on Windows and Linux.
 
-For user-facing changes, add an entry under `Unreleased` in the [changelog](CHANGELOG.md). Version bumps and tags are part of the release process. See the [README](README.md#publicação) for the current release workflow.
+For user-facing changes, add an entry under `Unreleased` in the [changelog](CHANGELOG.md). Version bumps and tags are part of the release process. See the [README](README.md#releasing) for the current release workflow.
 
 ## Reporting bugs
 
