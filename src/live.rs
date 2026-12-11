@@ -1,0 +1,987 @@
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{self, BufRead},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::{Duration, Instant, SystemTime},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tungstenite::{
+    Message, WebSocket,
+    client::IntoClientRequest,
+    handshake::server::{ErrorResponse, Request, Response},
+    http::{StatusCode, header::AUTHORIZATION},
+};
+use uuid::Uuid;
+
+use crate::{accounts, diagnostics};
+
+const TOKEN_ENV: &str = "ANGELOS_SESSION_TOKEN";
+const LAST_THREAD: &str = "angelos-last-thread";
+const ACTIVE_THREAD: &str = "active-thread";
+const ACTIVITY: &str = "turn-activity.json";
+
+#[derive(Clone, Deserialize, Serialize)]
+struct Endpoint {
+    address: String,
+    token_file: PathBuf,
+    #[serde(default)]
+    tracked: bool,
+}
+
+pub struct LiveSession {
+    server: Child,
+    #[cfg(windows)]
+    _job: std::os::windows::io::OwnedHandle,
+    directory: tempfile::TempDir,
+    registration: PathBuf,
+    endpoint: Endpoint,
+    token: String,
+    resume_thread: Option<String>,
+    terminal_address: String,
+    relay: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+    _profile_lock: fs::File,
+}
+
+impl LiveSession {
+    pub fn start_with_thread(
+        home: &Path,
+        options: &[String],
+        thread: Option<&str>,
+    ) -> io::Result<Self> {
+        diagnostics::event(
+            "codex.session.start",
+            json!({"profile": diagnostics::profile(home), "requested_thread": thread}),
+        );
+        let profile_lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.join("angelos-session.lock"))?;
+        profile_lock.try_lock().map_err(|error| {
+            io::Error::other(format!(
+                "Este perfil já tem uma sessão Angelos aberta: {error}"
+            ))
+        })?;
+        let registration = home.join("angelos-live.json");
+        if let Ok(previous) = read_endpoint(home)
+            && !previous.tracked
+            && Rpc::connect(&previous).is_ok()
+        {
+            return Err(io::Error::other(
+                "Este perfil já tem uma sessão Angelos aberta.",
+            ));
+        }
+        let directory = tempfile::Builder::new()
+            .prefix("angelos-")
+            .tempdir_in(home)?;
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let token_file = directory.path().join("token");
+        fs::write(&token_file, &token)?;
+        let relay_listener = TcpListener::bind("127.0.0.1:0")?;
+        relay_listener.set_nonblocking(true)?;
+        let terminal_address = format!("ws://{}", relay_listener.local_addr()?);
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = format!("ws://{}", listener.local_addr()?);
+        drop(listener);
+        let endpoint = Endpoint {
+            address,
+            token_file,
+            tracked: true,
+        };
+
+        let mut command = accounts::codex(home);
+        command
+            .args([
+                "app-server",
+                "--listen",
+                &endpoint.address,
+                "--ws-auth",
+                "capability-token",
+                "--ws-token-file",
+            ])
+            .arg(&endpoint.token_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(fs::File::create(
+                directory.path().join("server.log"),
+            )?));
+        for option in options {
+            command.args(["-c", option]);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut server = command.spawn()?;
+        diagnostics::event(
+            "codex.server.spawned",
+            json!({"profile": diagnostics::profile(home), "server_pid": server.id()}),
+        );
+        #[cfg(windows)]
+        let job = attach_server_job(&server).inspect_err(|_| {
+            let _ = server.kill();
+            let _ = server.wait();
+        })?;
+        let mut live = Self {
+            server,
+            #[cfg(windows)]
+            _job: job,
+            directory,
+            registration,
+            endpoint,
+            token,
+            resume_thread: None,
+            terminal_address,
+            relay: None,
+            _profile_lock: profile_lock,
+        };
+        let deadline = Instant::now() + Duration::from_secs(6);
+        let mut rpc = loop {
+            match Rpc::connect_until(&live.endpoint, deadline) {
+                Ok(rpc) => break rpc,
+                Err(error) if Instant::now() >= deadline || live.server.try_wait()?.is_some() => {
+                    let log = fs::read_to_string(live.directory.path().join("server.log"))
+                        .unwrap_or_default();
+                    return Err(io::Error::other(format!(
+                        "Falha ao iniciar Codex: {error}. {log}"
+                    )));
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(60)),
+            }
+        };
+        let saved = match thread {
+            Some(id) => Some(id.trim().to_owned()),
+            None => read_thread_id(&home.join(LAST_THREAD))?,
+        };
+        live.resume_thread = match saved {
+            Some(id) => {
+                rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
+                    .map_err(|error| {
+                        io::Error::other(format!(
+                            "A conversa {id} está indisponível. Tente novamente ou escolha uma conversa existente. {error}"
+                        ))
+                    })?;
+                Some(id)
+            }
+            None => {
+                let latest = rpc.call("thread/list", json!({
+                    "limit":20, "sortKey":"updated_at", "sourceKinds":["cli","vscode","appServer"]
+                }))?;
+                let mut candidates = latest["data"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|thread| {
+                        thread["preview"]
+                            .as_str()
+                            .is_some_and(|preview| !preview.trim().is_empty())
+                    })
+                    .filter_map(|thread| thread["id"].as_str());
+                match (candidates.next(), candidates.next()) {
+                    (Some(id), None) if latest["nextCursor"].is_null() => Some(id.to_owned()),
+                    (None, None) if latest["nextCursor"].is_null() => None,
+                    _ => {
+                        return Err(io::Error::other(
+                            "Há mais de uma conversa no histórico. Escolha a conversa existente que deseja retomar.",
+                        ));
+                    }
+                }
+            }
+        };
+        accounts::write_atomic(&live.registration, &serde_json::to_vec(&live.endpoint)?)?;
+        let relay: Endpoint = live.endpoint.clone();
+        let home = home.to_owned();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop_signal = stopped.clone();
+        let task = std::thread::Builder::new()
+            .name("angelos-codex-relay".into())
+            .spawn(move || run_relay(relay_listener, &relay, &home, &stop_signal))?;
+        live.relay = Some((stopped, task));
+        diagnostics::event(
+            "codex.session.ready",
+            json!({"profile": live.registration.parent().map(diagnostics::profile), "thread": live.resume_thread}),
+        );
+        Ok(live)
+    }
+
+    pub fn terminal(&self) -> gpui_terminal::PtyCommand {
+        let command = gpui_terminal::PtyCommand::new("codex.exe")
+            .env(TOKEN_ENV, &self.token)
+            .arg("--remote")
+            .arg(&self.terminal_address)
+            .arg("--remote-auth-token-env")
+            .arg(TOKEN_ENV);
+        match &self.resume_thread {
+            Some(thread) => command.arg("resume").arg(thread),
+            None => command,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn attach_server_job(child: &Child) -> io::Result<std::os::windows::io::OwnedHandle> {
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        ptr,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+
+    // The unnamed job handle belongs to this Angelos process and isn't inherited.
+    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+    if job.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // A non-null CreateJobObjectW result is an owned kernel handle.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // The limit structure lives through the call and both handles remain owned here.
+    unsafe {
+        if SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            ptr::from_ref(&limits).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(job)
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        diagnostics::event(
+            "codex.session.stop",
+            json!({"profile": self.registration.parent().map(diagnostics::profile), "server_pid": self.server.id()}),
+        );
+        if let Some((stopped, task)) = self.relay.take() {
+            stopped.store(true, Ordering::Release);
+            let _ = self.server.kill();
+            let _ = task.join();
+        } else {
+            let _ = self.server.kill();
+        }
+        let _ = self.server.wait();
+        if let Ok(bytes) = fs::read(&self.registration)
+            && let Ok(endpoint) = serde_json::from_slice::<Endpoint>(&bytes)
+            && endpoint.token_file == self.endpoint.token_file
+        {
+            let _ = fs::remove_file(&self.registration);
+        }
+    }
+}
+
+pub struct Conversation {
+    pub id: String,
+    pub title: String,
+}
+
+pub fn list_conversations(home: &Path) -> io::Result<Vec<Conversation>> {
+    let mut titles = HashMap::new();
+    match fs::File::open(home.join("session_index.jsonl")) {
+        Ok(file) => {
+            for line in io::BufReader::new(file).lines() {
+                let line = line?;
+                if let Ok(row) = serde_json::from_str::<Value>(&line)
+                    && let (Some(id), Some(title)) =
+                        (row["id"].as_str(), row["thread_name"].as_str())
+                {
+                    titles.insert(id.to_owned(), title.to_owned());
+                }
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    let mut directories = vec![home.join("sessions")];
+    let mut conversations = Vec::new();
+    while let Some(directory) = directories.pop() {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let file_type = entry.file_type()?;
+            if file_type.is_dir() {
+                directories.push(entry.path());
+                continue;
+            }
+            let filename = entry.file_name();
+            if !file_type.is_file()
+                || !filename
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
+            {
+                continue;
+            }
+            let file = fs::File::open(entry.path())?;
+            let Some(line) = io::BufReader::new(file).lines().next().transpose()? else {
+                continue;
+            };
+            let Ok(row) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let metadata = &row["payload"];
+            let (Some(id), Some(timestamp)) =
+                (metadata["id"].as_str(), metadata["timestamp"].as_str())
+            else {
+                continue;
+            };
+            if row["type"] != "session_meta" || metadata["source"].get("subagent").is_some() {
+                continue;
+            }
+            conversations.push((
+                timestamp.to_owned(),
+                Conversation {
+                    id: id.to_owned(),
+                    title: titles
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| timestamp.to_owned()),
+                },
+            ));
+        }
+    }
+    conversations.sort_unstable_by(|left, right| right.0.cmp(&left.0));
+    let mut seen = HashSet::new();
+    Ok(conversations
+        .into_iter()
+        .map(|(_, conversation)| conversation)
+        .filter(|conversation| seen.insert(conversation.id.clone()))
+        .collect())
+}
+
+fn read_thread_id(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(id) if !id.trim().is_empty() => Ok(Some(id.trim().to_owned())),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ID de conversa vazio.",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+impl Endpoint {
+    fn active_thread_path(&self) -> PathBuf {
+        self.token_file.with_file_name(ACTIVE_THREAD)
+    }
+
+    fn activity_path(&self) -> PathBuf {
+        self.token_file.with_file_name(ACTIVITY)
+    }
+
+    fn binding_lock(&self) -> io::Result<fs::File> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.token_file.with_file_name("binding.lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    fn active_thread(&self) -> io::Result<String> {
+        read_thread_id(&self.active_thread_path())?.ok_or_else(|| {
+            io::Error::other("O Codex ainda não confirmou a conversa aberta nesta aba.")
+        })
+    }
+
+    fn clear_binding(&self) -> io::Result<()> {
+        match fs::remove_file(self.active_thread_path()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
+// A connection-scoped observation preserves which conversation the visible client
+// selected, even if the server keeps other threads loaded.
+fn run_relay(listener: TcpListener, endpoint: &Endpoint, home: &Path, stopped: &AtomicBool) {
+    while !stopped.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if let Err(error) = relay_terminal(stream, endpoint, home, stopped)
+                    && !stopped.load(Ordering::Acquire)
+                {
+                    diagnostics::event(
+                        "codex.relay.error",
+                        json!({"profile": diagnostics::profile(home), "kind": format!("{:?}", error.kind())}),
+                    );
+                }
+                if let Err(error) = endpoint.clear_binding() {
+                    eprintln!("Vínculo da conversa Codex: {error}");
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(error) => {
+                eprintln!("Servidor local do terminal Codex: {error}");
+                return;
+            }
+        }
+    }
+}
+
+fn relay_terminal(
+    stream: TcpStream,
+    endpoint: &Endpoint,
+    home: &Path,
+    stopped: &AtomicBool,
+) -> io::Result<()> {
+    let bearer = format!(
+        "Bearer {}",
+        fs::read_to_string(&endpoint.token_file)?.trim()
+    );
+    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
+    stream.set_write_timeout(Some(Duration::from_millis(500)))?;
+    let mut terminal =
+        tungstenite::accept_hdr(stream, move |request: &Request, response: Response| {
+            if request
+                .headers()
+                .get(AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                == Some(bearer.as_str())
+            {
+                return Ok(response);
+            }
+            let mut error = ErrorResponse::new(None);
+            *error.status_mut() = StatusCode::UNAUTHORIZED;
+            Err(error)
+        })
+        .map_err(io::Error::other)?;
+    let mut server = connect_socket(endpoint)?;
+    for socket in [&terminal, &server] {
+        socket
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(15)))?;
+        socket.get_ref().set_nodelay(true)?;
+    }
+
+    let mut selection_requests = Vec::new();
+    let mut selected: Option<TrackedThread> = None;
+    let checkpoint_path = home.join(LAST_THREAD);
+    let mut checkpoint_id = None;
+    let mut next_checkpoint = None;
+    while !stopped.load(Ordering::Acquire) {
+        if let Some(message) = read_frame(&mut terminal)? {
+            log_frame(home, "to_codex", &message);
+            if let Some(request) = json_frame(&message)
+                && matches!(
+                    request["method"].as_str(),
+                    Some("thread/start" | "thread/resume" | "thread/fork")
+                )
+                && let Some(id) = request.get("id")
+            {
+                let _guard = endpoint.binding_lock()?;
+                endpoint.clear_binding()?;
+                selection_requests.push(id.clone());
+            }
+            if !forward_frame(&mut server, message)? {
+                break;
+            }
+        }
+
+        if let Some(message) = read_frame(&mut server)? {
+            log_frame(home, "from_codex", &message);
+            if let Some(response) = json_frame(&message) {
+                if checkpoint_id.as_ref() == response.get("id") && checkpoint_id.is_some() {
+                    checkpoint_id = None;
+                    if let Some(thread) = selected.as_mut() {
+                        thread.observe_rollout(&response["result"]["thread"]);
+                        thread.checkpoint(&checkpoint_path)?;
+                    }
+                    continue;
+                }
+                if let Some(index) = selection_requests
+                    .iter()
+                    .position(|id| id == &response["id"])
+                {
+                    selection_requests.remove(index);
+                    let record = &response["result"]["thread"];
+                    if let Some(id) = record["id"].as_str() {
+                        let mut thread = TrackedThread {
+                            id: id.to_owned(),
+                            rollout: None,
+                            checkpointed: false,
+                        };
+                        thread.observe_rollout(record);
+                        thread.checkpoint(&checkpoint_path)?;
+                        selected = Some(thread);
+                        next_checkpoint = None;
+                    }
+                    if selection_requests.is_empty()
+                        && let Some(thread) = &selected
+                    {
+                        let _guard = endpoint.binding_lock()?;
+                        accounts::write_atomic(
+                            &endpoint.active_thread_path(),
+                            thread.id.as_bytes(),
+                        )?;
+                        record_activity(endpoint, &json!({"threadId":thread.id}));
+                    }
+                }
+                if matches!(
+                    response["method"].as_str(),
+                    Some("turn/started" | "turn/completed")
+                ) && let Some(thread) = &mut selected
+                    && response["params"]["threadId"] == thread.id
+                {
+                    record_activity(endpoint, &response["params"]);
+                    thread.checkpoint(&checkpoint_path)?;
+                    if !thread.checkpointed {
+                        next_checkpoint = Some(Instant::now());
+                    }
+                }
+            }
+            if !forward_frame(&mut terminal, message)? {
+                break;
+            }
+        }
+
+        if selection_requests.is_empty()
+            && checkpoint_id.is_none()
+            && next_checkpoint.is_some_and(|deadline| Instant::now() >= deadline)
+            && let Some(thread) = &selected
+            && !thread.checkpointed
+        {
+            let id = json!(format!("angelos-checkpoint-{}", Uuid::new_v4()));
+            let request = json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "thread/read",
+                "params": { "threadId": thread.id, "includeTurns": false }
+            });
+            server
+                .send(Message::Text(request.to_string().into()))
+                .map_err(io::Error::other)?;
+            checkpoint_id = Some(id);
+            next_checkpoint = Some(Instant::now() + Duration::from_millis(350));
+        }
+    }
+    Ok(())
+}
+
+struct TrackedThread {
+    id: String,
+    rollout: Option<PathBuf>,
+    checkpointed: bool,
+}
+
+impl TrackedThread {
+    fn observe_rollout(&mut self, record: &Value) {
+        if record["id"] == self.id
+            && let Some(path) = record["path"].as_str()
+        {
+            self.rollout = Some(PathBuf::from(path));
+        }
+    }
+
+    fn checkpoint(&mut self, checkpoint_path: &Path) -> io::Result<()> {
+        if !self.checkpointed && self.rollout.as_deref().is_some_and(Path::is_file) {
+            accounts::write_atomic(checkpoint_path, self.id.as_bytes())?;
+            self.checkpointed = true;
+        }
+        Ok(())
+    }
+}
+
+fn log_frame(home: &Path, direction: &str, frame: &Message) {
+    let Some(packet) = json_frame(frame) else {
+        return;
+    };
+    let params = &packet["params"];
+    let thread = &packet["result"]["thread"];
+    let turn = &params["turn"];
+    diagnostics::event(
+        "codex.protocol",
+        json!({
+            "direction": direction, "profile": diagnostics::profile(home),
+            "method": packet["method"].as_str(), "rpc_id": packet["id"],
+            "thread": params["threadId"].as_str().or_else(|| thread["id"].as_str()),
+            "turn": params["turnId"].as_str().or_else(|| turn["id"].as_str()),
+            "item": params["itemId"].as_str().or_else(|| params["item"]["id"].as_str()),
+            "item_type": params["item"]["type"].as_str(),
+            "mcp_server": params["item"]["server"].as_str(),
+            "mcp_tool": params["item"]["tool"].as_str(),
+            "status": turn["status"].as_str(),
+            "rpc_error_code": packet["error"]["code"].as_i64(),
+            "bytes": frame.len(),
+        }),
+    );
+}
+
+fn json_frame(message: &Message) -> Option<Value> {
+    match message {
+        Message::Text(text) => serde_json::from_str(text).ok(),
+        _ => None,
+    }
+}
+
+fn read_frame(socket: &mut WebSocket<TcpStream>) -> io::Result<Option<Message>> {
+    match socket.read() {
+        Ok(message) => Ok(Some(message)),
+        Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+            Ok(Some(Message::Close(None)))
+        }
+        Err(tungstenite::Error::Io(error))
+            if matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(io::Error::other(error)),
+    }
+}
+
+fn forward_frame(socket: &mut WebSocket<TcpStream>, message: Message) -> io::Result<bool> {
+    match message {
+        Message::Close(close) => {
+            let _ = socket.close(close);
+            return Ok(false);
+        }
+        // Each socket handles control frames on its own WebSocket connection.
+        Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+        message => socket.send(message).map_err(io::Error::other)?,
+    }
+    Ok(true)
+}
+
+fn read_endpoint(home: &Path) -> io::Result<Endpoint> {
+    let contents = fs::read(home.join("angelos-live.json")).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::other(
+                "A aba do agente está fechada. Abra a conversa no Angelos antes de enviar.",
+            )
+        } else {
+            error
+        }
+    })?;
+    Ok(serde_json::from_slice(&contents)?)
+}
+
+fn live_endpoint(home: &Path) -> io::Result<Endpoint> {
+    let endpoint = read_endpoint(home)?;
+    if endpoint.tracked {
+        let owner = fs::OpenOptions::new()
+            .write(true)
+            .open(home.join("angelos-session.lock"))?;
+        match owner.try_lock() {
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(error) => return Err(error.into()),
+            Ok(()) => return Err(io::Error::other("Abra a conversa do agente no Angelos.")),
+        }
+    }
+    Ok(endpoint)
+}
+
+pub fn activity_stamp(home: &Path) -> io::Result<SystemTime> {
+    fs::metadata(live_endpoint(home)?.activity_path())?.modified()
+}
+
+fn record_activity(endpoint: &Endpoint, event: &Value) {
+    let activity = json!({
+        "threadId": event["threadId"],
+        "turnId": event["turn"]["id"],
+        "status": event["turn"]["status"],
+    });
+    if let Err(error) =
+        accounts::write_atomic(&endpoint.activity_path(), activity.to_string().as_bytes())
+    {
+        eprintln!("Atividade da sessão Codex: {error}");
+    }
+}
+
+pub fn chat_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<(String, Value)> {
+    let endpoint = live_endpoint(home)?;
+    let thread = endpoint.active_thread()?;
+    let mut params = json!({
+        "threadId": thread,
+        "limit": 24,
+        "itemsView": "full",
+        "sortDirection": "desc",
+    });
+    if let Some((expected_thread, cursor)) = cursor {
+        if expected_thread != thread {
+            return Err(io::Error::other(
+                "A conversa aberta mudou. Recarregue o histórico.",
+            ));
+        }
+        params["cursor"] = json!(cursor);
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut rpc = Rpc::connect_until(&endpoint, deadline)?;
+    let page = match rpc.call("thread/turns/list", params) {
+        Ok(page) => page,
+        Err(error) if cursor.is_none() && error.to_string().contains("is not materialized yet") => {
+            json!({"data": [], "nextCursor": null})
+        }
+        Err(error) => return Err(error),
+    };
+    if endpoint.active_thread()? != thread {
+        return Err(io::Error::other(
+            "A conversa aberta mudou. Recarregue o histórico.",
+        ));
+    }
+    Ok((thread, page))
+}
+
+pub fn send(home: &Path, sender: &str, body: &str) -> io::Result<Vec<String>> {
+    diagnostics::event(
+        "delegation.resolve",
+        json!({"profile": diagnostics::profile(home), "sender": sender, "message_bytes": body.len()}),
+    );
+    let endpoint = live_endpoint(home)?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut rpc = Rpc::connect_until(&endpoint, deadline)?;
+    let binding = endpoint.binding_lock()?;
+    let thread = endpoint.active_thread()?;
+    diagnostics::event(
+        "delegation.route",
+        json!({"profile": diagnostics::profile(home), "thread": thread}),
+    );
+    if thread_is_active(&mut rpc, &thread)? {
+        diagnostics::event(
+            "delegation.blocked",
+            json!({"thread": thread, "reason": "agent_busy"}),
+        );
+        return Err(io::Error::other(
+            "O agente já está trabalhando. Envie a mensagem quando o turno terminar.",
+        ));
+    }
+    let turn = rpc.call("turn/start", json!({
+        "threadId": thread,
+        "input": [{"type":"text","text":format!("Mensagem de {sender} pelo Angelos:\n\n{body}"),"text_elements":[]}]
+    }))?;
+    drop(binding);
+    rpc.deadline = Instant::now() + Duration::from_secs(110);
+    let turn_id = turn["turn"]["id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("Codex não retornou o ID do turno."))?;
+    diagnostics::event(
+        "delegation.accepted",
+        json!({"thread": thread, "turn": turn_id}),
+    );
+    // The visible TUI owns the event subscription. Read this exact turn's
+    // history so a second client can collect the result independently.
+    let mut interrupted_since = None::<Instant>;
+    loop {
+        let page = rpc.call(
+            "thread/turns/list",
+            json!({
+                "threadId": thread, "limit": 8, "itemsView": "full"
+            }),
+        )?;
+        if let Some(turn) = page["data"]
+            .as_array()
+            .and_then(|turns| turns.iter().find(|turn| turn["id"] == turn_id))
+        {
+            match turn["status"].as_str() {
+                Some("completed") => {
+                    let messages = turn["items"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|item| item["type"] == "agentMessage")
+                        .filter_map(|item| item["text"].as_str().map(str::to_owned))
+                        .collect();
+                    diagnostics::event(
+                        "delegation.completed",
+                        json!({"thread": thread, "turn": turn_id}),
+                    );
+                    return Ok(messages);
+                }
+                Some("interrupted")
+                    if !confirmed_interruption(&endpoint, &thread, turn_id)
+                        && (interrupted_since.get_or_insert_with(Instant::now).elapsed()
+                            < Duration::from_secs(2)
+                            || thread_is_active(&mut rpc, &thread)?) => {}
+                Some("failed" | "interrupted") => {
+                    diagnostics::event(
+                        "delegation.failed",
+                        json!({"thread": thread, "turn": turn_id, "status": turn["status"]}),
+                    );
+                    return Err(io::Error::other(format!(
+                        "O turno terminou com status {}: {}",
+                        turn["status"], turn["error"]
+                    )));
+                }
+                _ => interrupted_since = None,
+            }
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+}
+
+fn confirmed_interruption(endpoint: &Endpoint, thread: &str, turn_id: &str) -> bool {
+    fs::read(endpoint.activity_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|activity| {
+            activity["threadId"] == thread
+                && activity["turnId"] == turn_id
+                && activity["status"] == "interrupted"
+        })
+}
+
+fn thread_is_active(rpc: &mut Rpc, thread: &str) -> io::Result<bool> {
+    let state = rpc.call(
+        "thread/read",
+        json!({"threadId": thread, "includeTurns": false}),
+    )?;
+    Ok(state["thread"]["status"]["type"] == "active")
+}
+struct Rpc {
+    socket: WebSocket<TcpStream>,
+    next_id: u64,
+    deadline: Instant,
+}
+
+fn connect_socket(endpoint: &Endpoint) -> io::Result<WebSocket<TcpStream>> {
+    let address = endpoint
+        .address
+        .strip_prefix("ws://")
+        .and_then(|address| address.parse::<std::net::SocketAddrV4>().ok())
+        .filter(|address| address.ip().is_loopback())
+        .ok_or_else(|| io::Error::other("Endereço local inválido."))?;
+    let stream = TcpStream::connect_timeout(&address.into(), Duration::from_millis(300))?;
+    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
+    stream.set_write_timeout(Some(Duration::from_millis(500)))?;
+    let mut request = endpoint
+        .address
+        .as_str()
+        .into_client_request()
+        .map_err(io::Error::other)?;
+    let token = fs::read_to_string(&endpoint.token_file)?;
+    request.headers_mut().insert(
+        AUTHORIZATION,
+        format!("Bearer {}", token.trim())
+            .parse()
+            .map_err(io::Error::other)?,
+    );
+    let (socket, _) = tungstenite::client(request, stream).map_err(io::Error::other)?;
+    Ok(socket)
+}
+
+impl Rpc {
+    fn connect(endpoint: &Endpoint) -> io::Result<Self> {
+        Self::connect_until(endpoint, Instant::now() + Duration::from_secs(2))
+    }
+
+    fn connect_until(endpoint: &Endpoint, deadline: Instant) -> io::Result<Self> {
+        let socket = connect_socket(endpoint)?;
+        let mut rpc = Self {
+            socket,
+            next_id: 0,
+            deadline,
+        };
+        rpc.call(
+            "initialize",
+            json!({"clientInfo":{"name":"angelos","version":env!("CARGO_PKG_VERSION")}}),
+        )?;
+        rpc.write(json!({"jsonrpc":"2.0","method":"initialized"}))?;
+        Ok(rpc)
+    }
+
+    fn write(&mut self, message: Value) -> io::Result<()> {
+        self.socket
+            .send(Message::Text(message.to_string().into()))
+            .map_err(io::Error::other)
+    }
+
+    fn read(&mut self) -> io::Result<Value> {
+        loop {
+            if Instant::now() >= self.deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "O Codex não retornou a tempo. Verifique a aba do agente.",
+                ));
+            }
+            match self.socket.read() {
+                Ok(Message::Text(text)) => return Ok(serde_json::from_str(&text)?),
+                Ok(Message::Close(_)) => {
+                    return Err(io::Error::other("A sessão Codex foi fechada."));
+                }
+                Ok(_) => {}
+                Err(tungstenite::Error::Io(error))
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(error) => return Err(io::Error::other(error)),
+            }
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.write(json!({"jsonrpc":"2.0","method":method,"id":id,"params":params}))?;
+        loop {
+            let message = self.read()?;
+            if message["id"] != id {
+                continue;
+            }
+            if let Some(error) = message.get("error") {
+                return Err(io::Error::other(format!("Codex {method}: {error}")));
+            }
+            return Ok(message["result"].clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_thread_keeps_previous_checkpoint_until_rollout_exists() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let marker = home.path().join(LAST_THREAD);
+        let rollout = home.path().join("new.jsonl");
+        fs::write(&marker, "previous-thread")?;
+        let mut selected = TrackedThread {
+            id: "new-thread".into(),
+            rollout: None,
+            checkpointed: false,
+        };
+
+        selected.observe_rollout(&json!({"id":"another-thread","path":&marker}));
+        selected.checkpoint(&marker)?;
+        assert_eq!(fs::read_to_string(&marker)?, "previous-thread");
+
+        selected.observe_rollout(&json!({"id":"new-thread","path":&rollout}));
+        selected.checkpoint(&marker)?;
+        assert_eq!(fs::read_to_string(&marker)?, "previous-thread");
+
+        fs::write(rollout, "{}")?;
+        selected.checkpoint(&marker)?;
+        assert_eq!(fs::read_to_string(&marker)?, "new-thread");
+        Ok(())
+    }
+}

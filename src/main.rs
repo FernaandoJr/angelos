@@ -1,0 +1,61 @@
+mod accounts;
+mod assets;
+mod chat;
+mod diagnostics;
+mod live;
+mod mcp;
+mod theme;
+mod ui;
+mod workspace;
+
+use std::{env, io, path::PathBuf};
+
+use gpui_kit::component::TitleBar;
+use gpui_kit::*;
+use workspace::Workspace;
+
+fn main() -> io::Result<()> {
+    diagnostics::event("process.start", serde_json::json!({}));
+    let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "agent") {
+        args.next();
+        if args.peek().is_some_and(|arg| arg == "serve") {
+            return mcp::serve();
+        }
+        return accounts::agent_cli(args);
+    }
+    let homes = args
+        .map(|path| PathBuf::from(path).canonicalize())
+        .collect::<io::Result<Vec<_>>>()?;
+    if homes.len() > 2
+        || homes.iter().any(|home| !home.is_dir())
+        || (homes.len() == 2 && homes[0] == homes[1])
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Informe até dois diretórios Codex distintos.",
+        ));
+    }
+
+    gpui_kit::application()
+        .with_assets(crate::assets::AngelosAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            theme::install(cx);
+            Workspace::bind_keys(cx);
+            let bounds = Bounds::centered(None, size(px(1060.), px(710.)), cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..TitleBar::window_options()
+            };
+            if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
+                window.set_window_title("Angelos");
+                Workspace::new(homes, window, cx)
+            }) {
+                eprintln!("Falha ao abrir o Angelos: {error:#}");
+                cx.quit();
+            }
+        });
+    diagnostics::event("process.exit", serde_json::json!({}));
+    Ok(())
+}
