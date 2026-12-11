@@ -1,0 +1,57 @@
+# Contributing to Angelos
+
+Angelos is a Rust and GPUI desktop app that runs Codex agents with separate profiles and conversations. You can contribute code, tests, documentation, and bug reports. Project interactions follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Branches and pull requests
+
+Development takes place on `dev`. Open contribution PRs against `dev`. Maintainers use a release PR to merge `dev` into `main`.
+
+1. Fork the project on GitHub and clone your fork.
+2. Add `https://github.com/FernaandoJr/angelos.git` as the `upstream` remote, fetch it, and create a branch from `upstream/dev`.
+3. Make your changes, run the tests, and push your branch to your fork.
+4. Open a PR against `FernaandoJr/angelos:dev`. Explain what changed, how you verified it, and which platforms you tested. For UI changes, include a screenshot that uses test data.
+
+```sh
+git remote add upstream https://github.com/FernaandoJr/angelos.git
+git fetch upstream
+git switch -c my-change upstream/dev
+```
+
+Write project documentation, PR descriptions, and release notes in English.
+
+## Local development
+
+- **Windows x64** — Install Rust 1.100.1 and Visual Studio Build Tools with C++ support. Run the commands from a Developer PowerShell. Install Inno Setup if you need to build the installer.
+- **Linux x64** — Install Rust 1.100.1 and the build dependencies listed in the [README](README.md#pacote-para-linux). Run the app in a graphical session with Vulkan support.
+- **Codex** — Install the Codex CLI and make sure `codex` is on your PATH if you are testing login, conversations, or delegation. Use test profiles. Each agent gets its own `CODEX_HOME`.
+
+From the repository root:
+
+```sh
+rustup toolchain install 1.100.1 --profile minimal
+cargo +1.100.1 test --locked
+cargo +1.100.1 run --locked
+```
+
+If your change affects distribution, use the packaging commands for [Windows](README.md#pacotes-para-windows) and [Linux](README.md#pacote-para-linux). Include `Cargo.lock` updates when you intentionally change dependencies.
+
+## Code map
+
+| Area | Files |
+| --- | --- |
+| GPUI interface, settings, and theme | [ui.rs](src/ui.rs), [settings.rs](src/settings.rs), [theme.rs](src/theme.rs) |
+| Tabs, profiles, and persistence | [workspace.rs](src/workspace.rs), [accounts.rs](src/accounts.rs), [platform.rs](src/platform.rs) |
+| Codex sessions and conversations | [live.rs](src/live.rs), [chat.rs](src/chat.rs) |
+| Agent delegation and diagnostics | [mcp.rs](src/mcp.rs), [delegations.rs](src/delegations.rs), [diagnostics.rs](src/diagnostics.rs) |
+| Usage limits and update checks | [usage.rs](src/usage.rs), [usage_ui.rs](src/usage_ui.rs), [updates.rs](src/updates.rs) |
+| Integrated terminal | [vendor/gpui-terminal](vendor/gpui-terminal) |
+
+Reuse existing components and keep each PR focused. Add a regression test when the existing suite misses the behavior you are fixing. For changes to the terminal, profiles, sessions, or MCP, exercise the affected workflow with test data. For shared behavior, document what you verified on Windows and Linux.
+
+For user-facing changes, add an entry under `Unreleased` in the [changelog](CHANGELOG.md). Version bumps and tags are part of the release process. See the [README](README.md#publicação) for the current release workflow.
+
+## Reporting bugs
+
+Open an [issue](https://github.com/FernaandoJr/angelos/issues/new) with your Angelos version, operating system, steps to reproduce, expected behavior, and actual behavior. If logs would help, look for the event near the time of the failure in `%LOCALAPPDATA%/Angelos/logs` on Windows or `$XDG_DATA_HOME/angelos/logs` on Linux, which defaults to `~/.local/share/angelos/logs`.
+
+Share only the relevant log excerpt. Remove credentials, tokens, account details, private conversation content, and paths that identify people. Use the private channel in the [Code of Conduct](CODE_OF_CONDUCT.md) for conduct reports.

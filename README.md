@@ -36,3 +36,7 @@ Prepare as notas de cada versão em inglês no changelog e use o mesmo texto no 
 ## Licença
 
 O Angelos é distribuído sob a [licença MIT](LICENSE).
+
+## Contributing
+
+See the [contribution guide](CONTRIBUTING.md) for local setup, the code map, and how to open a PR against `dev`. The [Code of Conduct](CODE_OF_CONDUCT.md) covers participation and private reporting.
