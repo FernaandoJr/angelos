@@ -2,6 +2,7 @@
 name = "angelos"
 version = "0.0.2"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 gpui-kit = "=0.12.0"
