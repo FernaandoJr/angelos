@@ -155,6 +155,18 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
         let ascii = cell.c.is_ascii() && cells == 1 && cell.zerowidth().is_none();
         match spans.last_mut() {
             Some(span)
+                if !span.ascii && span.cells < 2
+                   && cell.c == ' ' && ascii
+                   && span.background == background
+                   && !cell.flags.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE | Flags::STRIKEOUT)
+                   && Some((column, row)) != cursor
+                   && !selection.is_some_and(|range| range.contains(grid.point_at(column, row))) =>
+            {
+                // Give a narrow fallback glyph the adjacent blank cell.
+                // Keep its text separate so the blank cannot affect shaping.
+                span.cells += 1;
+            }
+            Some(span)
                 if ascii && span.ascii
                    && span.foreground == foreground
                    && span.background == background
@@ -209,7 +221,7 @@ fn render_span(span: Span, cell_width: f32, style: &super::TerminalStyle, window
         if advance > available {
             element = element.text_size(px(style.font_size.as_f32() * available / advance));
         }
-        element = element.text_center();
+
     }
     if span.flags.contains(Flags::BOLD) {
         element = element.font_weight(FontWeight::BOLD);
