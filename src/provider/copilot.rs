@@ -114,11 +114,12 @@ impl ProviderAdapter for Copilot {
             .interactive_terminal(home, program)
             .arg("--additional-mcp-config")
             .arg(configuration);
-        acp::session::open_terminal(request, terminal, "--session-id", |_, saved| match saved {
-            Some(id) => Uuid::parse_str(id)
-                .map(|_| id.to_owned())
-                .map_err(io::Error::other),
-            None => Ok(Uuid::new_v4().to_string()),
+        acp::session::open_terminal(request, terminal, |_, saved| {
+            let id = match saved {
+                Some(id) => Uuid::parse_str(id).map_err(io::Error::other)?,
+                None => Uuid::new_v4(),
+            };
+            Ok(("--session-id", id.to_string()))
         })
     }
 }

@@ -34,6 +34,7 @@ pub(crate) mod codex;
 mod copilot;
 mod grok;
 mod opencode;
+mod qwen;
 
 #[cfg(test)]
 mod tests;
@@ -453,6 +454,7 @@ impl Registry {
             Arc::new(opencode::OpenCode),
             Arc::new(grok::Grok),
             Arc::new(copilot::Copilot),
+            Arc::new(qwen::Qwen),
         ] {
             registry
                 .register(adapter)

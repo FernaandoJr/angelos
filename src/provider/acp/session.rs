@@ -25,11 +25,11 @@ pub(in crate::provider) fn open(
     resume_arg: &str,
     compatible: impl FnOnce(&Initialization) -> io::Result<()>,
 ) -> io::Result<Box<dyn AgentSession>> {
-    open_terminal(request, terminal, resume_arg, |cwd, saved| {
+    open_terminal(request, terminal, |cwd, saved| {
         let mut client = Client::spawn(command.current_dir(cwd))?;
         let initialization = client.initialize(TIMEOUT)?;
         compatible(&initialization)?;
-        match saved {
+        let id = match saved {
             Some(id) => {
                 client.request::<Value>(
                     "session/load",
@@ -39,15 +39,15 @@ pub(in crate::provider) fn open(
                 Ok(id.to_owned())
             }
             None => create_session(&mut client, cwd),
-        }
+        }?;
+        Ok((resume_arg, id))
     })
 }
 
-pub(in crate::provider) fn open_terminal(
+pub(in crate::provider) fn open_terminal<'a>(
     request: SessionRequest<'_>,
     terminal: PtyCommand,
-    resume_arg: &str,
-    session_id: impl FnOnce(&Path, Option<&str>) -> io::Result<String>,
+    session_id: impl FnOnce(&Path, Option<&str>) -> io::Result<(&'a str, String)>,
 ) -> io::Result<Box<dyn AgentSession>> {
     let home = &request.account.home;
     let lock = fs::OpenOptions::new()
@@ -88,7 +88,7 @@ pub(in crate::provider) fn open_terminal(
             "O diretório da conversa mudou. O Angelos preservou o histórico.",
         ));
     }
-    let id = session_id(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
+    let (resume_arg, id) = session_id(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
     if id.is_empty() || id.starts_with('-') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
