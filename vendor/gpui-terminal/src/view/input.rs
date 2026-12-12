@@ -36,19 +36,23 @@ impl<T: Transport> TerminalView<T> {
     /// Writes the system clipboard's text to the terminal, bracketed when the
     /// program asked for bracketed paste. See [`paste_payload`].
     pub fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.try_paste_clipboard(cx);
+    }
+
+    fn try_paste_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
         if self.exited() {
-            return;
+            return false;
         }
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-        else {
-            return;
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return false;
         };
-        let bracketed = self.terminal.with_grid(|grid| grid.bracketed_paste_mode());
-        if let Some(payload) = paste_payload(&text, bracketed) {
-            self.return_to_live_screen(cx);
-            let written = self.terminal.write(payload.as_bytes());
-            self.report(written, cx);
-        }
+        let bracketed = self.terminal.with_grid(|grid| grid.bracketed_paste_mode())
+            || (self.prompt_newline.is_some() && text.contains(['\r', '\n']));
+        let Some(payload) = paste_payload(&text, bracketed) else {
+            return false;
+        };
+        self.send_input(payload.as_bytes(), cx);
+        true
     }
 
     /// Handles a keystroke typed while the view has focus. Whether it was the
@@ -74,6 +78,23 @@ impl<T: Transport> TerminalView<T> {
         if keystroke.modifiers.platform || self.exited() {
             return false;
         }
+        let modifiers = keystroke.modifiers;
+        if let Some(newline) = self.prompt_newline
+            && !modifiers.alt
+        {
+            if modifiers.shift && !modifiers.control
+                && (keystroke.key == "enter"
+                    || (!cfg!(windows) && matches!(keystroke.key.as_str(), "space" | " ")))
+            {
+                self.send_input(&[newline], cx);
+                return true;
+            }
+            let paste = (modifiers.control && !modifiers.shift && keystroke.key.eq_ignore_ascii_case("v"))
+                || (modifiers.shift && !modifiers.control && keystroke.key == "insert");
+            if paste && self.try_paste_clipboard(cx) {
+                return true;
+            }
+        }
         // Windows commits printable text via WM_CHAR and IME, including keys
         // with no GPUI key name and AltGr (reported as Ctrl+Alt).
         #[cfg(windows)]
@@ -89,21 +110,32 @@ impl<T: Transport> TerminalView<T> {
         else {
             return false;
         };
-        self.return_to_live_screen(cx);
-        let written = self.terminal.write(&bytes);
-        self.report(written, cx);
+        self.send_input(&bytes, cx);
         true
     }
 
     /// Scrolls back to the live screen before input goes to the program, as
     /// terminals do: what is typed shows where it lands.
     #[cfg(windows)]
-    pub(super) fn insert_native_text(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub(super) fn insert_native_text(&mut self, text: &str, modifiers: gpui_kit::Modifiers,
+                                     cx: &mut Context<Self>) {
         if text.is_empty() || self.exited() {
             return;
         }
+        // Windows delivers printable space through WM_CHAR. Route it here
+        // so that the keydown and text events cannot insert it twice.
+        if text == " " && modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform
+            && let Some(newline) = self.prompt_newline
+        {
+            self.send_input(&[newline], cx);
+        } else {
+            self.send_input(text.as_bytes(), cx);
+        }
+    }
+
+    fn send_input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.return_to_live_screen(cx);
-        let result = self.terminal.write(text.as_bytes());
+        let result = self.terminal.write(bytes);
         self.report(result, cx);
     }
 

@@ -34,10 +34,11 @@ impl<T: Transport> InputHandler for NativeInput<T> {
         &mut self,
         _: Option<Range<usize>>,
         text: &str,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut App,
     ) {
-        let _ = self.0.update(cx, |view, cx| view.insert_native_text(text, cx));
+        let modifiers = window.modifiers();
+        let _ = self.0.update(cx, |view, cx| view.insert_native_text(text, modifiers, cx));
     }
 
     fn replace_and_mark_text_in_range(

@@ -36,6 +36,7 @@ pub struct TerminalView<T> {
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
+    pub(super) prompt_newline: Option<u8>,
     host_shortcut:               Option<fn(&gpui_kit::Keystroke) -> bool>,
 }
 
@@ -64,6 +65,7 @@ impl<T: Transport> TerminalView<T> {
                opening_link: false,
                exit_reported: false,
                _pump: pump,
+               prompt_newline: None,
                host_shortcut: None,
                _keys: keys }
     }
@@ -71,6 +73,13 @@ impl<T: Transport> TerminalView<T> {
     /// Reserve selected keystrokes for the host application's key bindings.
     pub fn with_host_shortcuts(mut self, predicate: fn(&gpui_kit::Keystroke) -> bool) -> Self {
         self.host_shortcut = Some(predicate);
+        self
+    }
+
+    /// Enable prompt editing for a command that accepts a dedicated newline
+    /// byte and bracketed multi-line paste. Leave normal shell input alone.
+    pub fn with_prompt_editing(mut self, newline: u8) -> Self {
+        self.prompt_newline = Some(newline);
         self
     }
 

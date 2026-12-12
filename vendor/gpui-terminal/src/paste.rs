@@ -52,6 +52,14 @@ mod tests {
     use super::{PASTE_END, PASTE_START, paste_payload};
 
     #[test]
+    fn multiline_prompt_is_one_bracketed_paste_without_submit() {
+        assert_eq!(
+            paste_payload("ação\r\nsegunda\nterceira", true).as_deref(),
+            Some("\x1b[200~ação\rsegunda\rterceira\x1b[201~"),
+        );
+    }
+
+    #[test]
     fn a_plain_paste_is_sent_as_written() {
         assert_eq!(paste_payload("echo hello", false),
                    Some("echo hello".to_owned()));

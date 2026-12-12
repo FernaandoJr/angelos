@@ -865,7 +865,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
                     let state = match result {
-                        Ok(live) => match terminal(live.terminal(), this.layout.terminal_font_size, cx) {
+                        Ok(live) => match terminal(live.terminal(), this.layout.terminal_font_size, Some(b'\n'), cx) {
                             Ok(terminal) => {
                                 if this.settings_page.is_none() && this.active == Some(Tab::Agent(id.clone())) {
                                     terminal.focus_handle(cx).focus(window, cx);
@@ -974,7 +974,7 @@ impl Workspace {
         self.terminals.push((
             id,
             name,
-            terminal(command, self.layout.terminal_font_size, cx),
+            terminal(command, self.layout.terminal_font_size, None, cx),
         ));
         self.tabs.push(Tab::Terminal(id));
         self.activate(Tab::Terminal(id), window, cx);
@@ -1018,7 +1018,7 @@ impl Workspace {
                 }
             }
         }
-        match terminal(command, self.layout.terminal_font_size, cx) {
+        match terminal(command, self.layout.terminal_font_size, None, cx) {
             Ok(view) => {
                 view.focus_handle(cx).focus(window, cx);
                 self.split_terminals.push((tab, view, guard));
@@ -2773,14 +2773,19 @@ fn codex_terminal(home: &std::path::Path) -> PtyCommand {
 fn terminal(
     command: PtyCommand,
     size: Option<u16>,
+    prompt_newline: Option<u8>,
     cx: &mut App,
 ) -> Result<Entity<Terminal>, String> {
     TerminalBuilder::new()
         .connect(|sink| PtyTransport::spawn(&command, sink))
         .map(|terminal| {
             cx.new(|cx| {
-                TerminalView::new(terminal, crate::theme::terminal_style(size, cx), cx)
-                    .with_host_shortcuts(crate::welcome::workspace_shortcut)
+                let view = TerminalView::new(terminal, crate::theme::terminal_style(size, cx), cx)
+                    .with_host_shortcuts(crate::welcome::workspace_shortcut);
+                match prompt_newline {
+                    Some(newline) => view.with_prompt_editing(newline),
+                    None => view,
+                }
             })
         })
         .map_err(|error| format!("Falha ao abrir terminal: {error}"))
