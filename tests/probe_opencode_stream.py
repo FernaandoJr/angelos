@@ -77,7 +77,7 @@ def prompt(process, frames, session, request_id):
         "sessionId": session, "prompt": [{"type": "text", "text": "fixture prompt"}],
     }, receive)
     if result.get("result", {}).get("stopReason") != "end_turn" or "resposta de teste" not in "".join(chunks):
-        raise RuntimeError(f"OpenCode did not stream the expected fixture answer: {result}")
+        raise RuntimeError(f"Agent did not stream the expected fixture answer: {result}")
 
 
 def resume_turn(process, frames, checkout, session, model):

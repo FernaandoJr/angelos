@@ -1,0 +1,73 @@
+"""Verify that Copilot ACP keeps two offline BYOK conversation stores apart."""
+
+import argparse
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import tempfile
+from threading import Thread
+
+from probe_acp import check_saved_session, create_session, probe
+from probe_opencode_stream import LocalBackend, prompt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    args = parser.parse_args()
+    command = [str(args.executable.resolve(strict=True)), "--acp", "--stdio"]
+
+    with (tempfile.TemporaryDirectory(prefix="angelos-copilot-") as temp,
+          ThreadingHTTPServer(("127.0.0.1", 0), LocalBackend) as server):
+        root = Path(temp)
+        checkout = root / "fixture with spaces"
+        checkout.mkdir()
+
+        def run(profile, operation):
+            return probe(command, profile, checkout, operation, environment={
+                "COPILOT_HOME": str(profile),
+                "COPILOT_OFFLINE": "true",
+                "COPILOT_AUTO_UPDATE": "false",
+                "COPILOT_MODEL": f"fixture/fixture-model-{profile.name}",
+            })
+
+        def first_turn(process, frames):
+            session = create_session(process, frames, checkout)
+            prompt(process, frames, session, 3)
+            return session
+
+        server.received = []
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            sessions = {}
+            for name in ("profile-a", "profile-b"):
+                profile = root / name
+                profile.mkdir()
+                (profile / "providers.json").write_text(json.dumps({
+                    "providers": [{
+                        "name": "fixture", "type": "openai", "wireApi": "completions",
+                        "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
+                        "apiKey": f"fixture-key-{name}",
+                    }],
+                    "models": [{"provider": "fixture", "id": f"fixture-model-{name}"}],
+                }), encoding="utf-8")
+                sessions[profile] = run(profile, first_turn)
+            if len(set(sessions.values())) != len(sessions):
+                raise RuntimeError("Copilot returned the same conversation for different profiles")
+            for profile, session in sessions.items():
+                run(profile, lambda p, f: check_saved_session(p, f, checkout, session))
+            expected = {
+                ("/v1/chat/completions", f"Bearer fixture-key-{profile.name}", f"fixture-model-{profile.name}")
+                for profile in sessions
+            }
+            if set(server.received) != expected:
+                raise RuntimeError(f"Unexpected Copilot fixture routing: {server.received}")
+            print("Copilot streamed text with each profile's model and reopened both conversations")
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+if __name__ == "__main__":
+    main()
