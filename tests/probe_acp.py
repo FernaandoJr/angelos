@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import signal
 import subprocess
 import tempfile
 import threading
@@ -72,7 +73,7 @@ def probe(argv, root, checkout, operation, config=None, environment=None):
         env.update(environment)
     with subprocess.Popen(
         argv, cwd=checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=os.name == "posix",
     ) as process:
         frames = queue.Queue()
         reader = threading.Thread(target=read_frames, args=(process.stdout, frames), daemon=True)
@@ -90,7 +91,12 @@ def probe(argv, root, checkout, operation, config=None, environment=None):
             }))
             return operation(process, frames)
         finally:
-            if process.poll() is None:
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif process.poll() is None:
                 process.kill()
             process.wait(timeout=5)
             reader.join(timeout=5)
