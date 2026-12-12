@@ -1,0 +1,86 @@
+"""Verify native Qwen Code streaming and exact resume with separate profile roots."""
+
+import argparse
+from http.server import ThreadingHTTPServer
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+from threading import Thread
+from uuid import uuid4
+
+from probe_acp import profile_environment
+from probe_opencode_stream import LocalBackend
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("node", type=Path)
+    parser.add_argument("cli", type=Path)
+    args = parser.parse_args()
+    command = [str(path.resolve(strict=True)) for path in (args.node, args.cli)]
+    with (tempfile.TemporaryDirectory(prefix="angelos-qwen-") as temp,
+          ThreadingHTTPServer(("127.0.0.1", 0), LocalBackend) as server):
+        root = Path(temp).resolve()
+        checkout = root / "workspace with spaces"
+        checkout.mkdir()
+        server.received = []
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            profiles = {}
+            for label in ("profile-a", "profile-b"):
+                profile = root / label
+                profile.mkdir()
+                session = str(uuid4())
+                model = f"model-{label}"
+                key = f"fixture-key-{label}"
+                env = profile_environment(profile, environment={
+                    "QWEN_HOME": str(profile / "qwen"),
+                    "QWEN_RUNTIME_DIR": str(profile / "runtime"),
+                    "OPENAI_API_KEY": key,
+                })
+                launch = command + [
+                    "--safe-mode", "--telemetry=false", "--approval-mode", "plan",
+                    "--auth-type", "openai", "--model", model,
+                    "--openai-base-url", f"http://127.0.0.1:{server.server_port}/v1",
+                    "--output-format", "stream-json", "--prompt", "fixture prompt",
+                ]
+                route = ("/v1/chat/completions", f"Bearer {key}", model)
+                profiles[profile] = (session, launch, env, route)
+                check_turn(server, launch + ["--session-id", session], checkout, env, session, route)
+
+            for session, launch, env, route in profiles.values():
+                check_turn(server, launch + ["--resume", session], checkout, env, session, route)
+                foreign = next(item[0] for item in profiles.values() if item[0] != session)
+                server.received.clear()
+                result = launch_cli(launch + ["--resume", foreign], checkout, env)
+                if result.returncode == 0 or server.received:
+                    raise RuntimeError("Qwen did not reject the other profile's session before a model call")
+            print("Qwen Code streamed and resumed both isolated profiles, and rejected foreign conversation IDs")
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def launch_cli(command, checkout, env):
+    return subprocess.run(command, cwd=checkout, env=env, capture_output=True,
+                          text=True, encoding="utf-8", timeout=45)
+
+
+def check_turn(server, command, checkout, env, session, route):
+    server.received.clear()
+    result = launch_cli(command, checkout, env)
+    if result.returncode:
+        raise RuntimeError(f"Qwen Code failed: {result.stderr or result.stdout}")
+    events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    if not any(event.get("session_id") == session for event in events):
+        raise RuntimeError(f"Qwen Code did not use expected session {session}: {events}")
+    if "resposta de teste" not in result.stdout:
+        raise RuntimeError(f"Qwen Code did not return the fixture response: {events}")
+    if set(server.received) != {route}:
+        raise RuntimeError(f"Unexpected Qwen routing: {server.received}")
+
+
+if __name__ == "__main__":
+    main()
