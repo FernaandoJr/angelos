@@ -66,7 +66,7 @@ The agent's file and screenshot actions insert paths in the prompt. A clipboard 
 
 ## Windows terminal repaint check
 
-Run `pwsh -File scripts/test-terminal-repaint.ps1 -AppProcessId <pid> -EraseTestInput` and focus an empty prompt in a disposable shell or Codex session. The probe sends native text events and samples the window while input is active. It never presses Enter. Report the number of text events, samples, and visual updates. Keep the window uncovered and avoid other activity during the sample. This detects stalls during simulated repeat. For regressions involving the physical keyboard, repeat the check by holding a key in the same prompt.
+Run `pwsh -File scripts/test-terminal-repaint.ps1 -AppProcessId <pid> -EraseTestInput` and focus an empty prompt in a disposable shell or Codex session. The probe sends native text events and samples the window while input is active. It never presses Enter. Report the number of text events, samples, and visual updates. Keep the window uncovered and avoid other activity during the sample. To reproduce sustained macro input, add `-Pattern 123456789 -IntervalMs 5`. The Codex launcher disables paste-burst detection because the terminal explicitly frames clipboard paste. This detects stalls during simulated repeat. For regressions involving the physical keyboard, repeat the check by holding a key in the same prompt.
 
 ## Diagnose from logs
 
