@@ -52,25 +52,7 @@ pub(crate) const CANDIDATES: &[Candidate] = &[
         "Qwen Code",
         "https://qwenlm.github.io/qwen-code-docs/en/users/features/headless/",
     ),
-    Candidate::new(
-        "mistral-vibe",
-        "Mistral Vibe",
-        "https://docs.mistral.ai/vibe/code/cli/work-with-cli",
-    ),
-    Candidate::new("cline", "Cline", "https://cline.bot/cli"),
-    Candidate::new("amp", "Amp", "https://ampcode.com/docs/sdk"),
     Candidate::new("pi", "Pi", "https://pi.dev/"),
-    Candidate::new(
-        "droid",
-        "Factory Droid",
-        "https://docs.factory.ai/cli/getting-started/overview",
-    ),
-    Candidate::new(
-        "continue",
-        "Continue",
-        "https://docs.continue.dev/cli/quickstart",
-    ),
-    Candidate::new("aider", "Aider", "https://aider.chat/docs/"),
 ];
 
 pub(crate) fn planned(registry: &super::Registry) -> impl Iterator<Item = &'static Candidate> {
