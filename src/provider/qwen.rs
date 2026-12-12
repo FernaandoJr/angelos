@@ -67,6 +67,9 @@ impl ProviderAdapter for Qwen {
             }
         }
         terminal
+            .cwd(home)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
             .env("QWEN_HOME", home.join("qwen"))
             .env("QWEN_RUNTIME_DIR", home.join("runtime"))
             .arg("--safe-mode")
@@ -80,7 +83,8 @@ impl ProviderAdapter for Qwen {
     ) -> io::Result<Box<dyn AgentSession>> {
         let home = &request.account.home;
         let terminal = self.interactive_terminal(home, program);
-        acp::session::open_terminal(request, terminal, |_, saved| {
+        acp::session::open_terminal(request, terminal, |cwd, saved| {
+            check_workspace_environment(cwd)?;
             let id = match saved {
                 Some(id) => Uuid::parse_str(id).map_err(io::Error::other)?,
                 None => Uuid::new_v4(),
@@ -93,6 +97,25 @@ impl ProviderAdapter for Qwen {
             Ok((flag, id.to_string()))
         })
     }
+}
+
+fn check_workspace_environment(cwd: &Path) -> io::Result<()> {
+    // Qwen 0.29.10 searches parent directories even with --safe-mode.
+    for directory in cwd.ancestors() {
+        for suffix in [".env", ".qwen/.env"] {
+            let path = directory.join(suffix);
+            if path.try_exists()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "O Qwen Code pode carregar credenciais de {}. Abra o agente em um workspace sem esse arquivo para preservar a conta do perfil.",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn profile_override(key: &str) -> bool {
@@ -142,5 +165,21 @@ fn qwen_only_resumes_a_transcript_in_its_own_profile() -> io::Result<()> {
     assert!(profile_override("OpenAI_Api_Key"));
     assert!(profile_override("QWEN_HOME"));
     assert!(!profile_override("PATH"));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn qwen_refuses_an_environment_file_in_a_workspace_ancestor() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("project/subdirectory");
+    fs::create_dir_all(&workspace)?;
+    let scoped = root.path().join("project/.qwen");
+    fs::create_dir_all(&scoped)?;
+    fs::write(scoped.join(".env"), b"OPENAI_API_KEY=fixture")?;
+    let error = check_workspace_environment(&workspace).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains(".qwen"));
+    assert!(!error.to_string().contains("fixture"));
     Ok(())
 }
