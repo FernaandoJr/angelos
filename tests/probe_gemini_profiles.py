@@ -53,6 +53,8 @@ def main():
     parser.add_argument("node", type=Path)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--angelos", type=Path)
+    parser.add_argument("--verify-lifecycle", action="store_true",
+                        help="Check native session hook identity and persisted token records.")
     args = parser.parse_args()
     command = [str(path.resolve(strict=True)) for path in (args.node, args.cli)]
     with (tempfile.TemporaryDirectory(prefix="angelos-gemini-") as temp,
@@ -73,9 +75,11 @@ def main():
                 profile.mkdir()
                 settings = profile / ".gemini"
                 settings.mkdir()
-                (settings / "settings.json").write_text(json.dumps({
-                    "security": {"auth": {"selectedType": "gemini-api-key"}},
-                }), encoding="utf-8")
+                config = {"security": {"auth": {"selectedType": "gemini-api-key"}}}
+                hook_env = {}
+                if args.verify_lifecycle:
+                    hook_env = configure_lifecycle(config, profile, command[0])
+                (settings / "settings.json").write_text(json.dumps(config), encoding="utf-8")
                 key = f"fixture-key-{label}"
                 session = str(uuid4())
                 env = profile_environment(profile, environment={
@@ -83,18 +87,23 @@ def main():
                     "GOOGLE_GEMINI_BASE_URL": f"http://127.0.0.1:{server.server_port}",
                     "GEMINI_API_KEY": key,
                     "GEMINI_TELEMETRY_ENABLED": "false",
+                    **hook_env,
                 })
                 profiles[label] = (session, env, key)
                 check_turn(server, command, checkout, env, key, ["--session-id", session], label)
             for label, (session, env, key) in profiles.items():
                 check_turn(server, command, checkout, env, key, ["--resume", session], label + "-resume",
                            prior_prompt=label)
+                if args.verify_lifecycle:
+                    verify_lifecycle(Path(env["GEMINI_CLI_HOME"]), checkout, session)
                 foreign = next(value[0] for value in profiles.values() if value[0] != session)
                 server.received.clear()
                 result = run(command, checkout, env, ["--resume", foreign], "foreign-session")
                 if result.returncode == 0 or server.received:
                     raise RuntimeError("Gemini did not reject the foreign session before calling the model")
             print("Gemini CLI resumed both profiles with their original history and rejected foreign IDs")
+            if args.verify_lifecycle:
+                print("Each profile reported its exact startup and resume IDs and its own persisted token records")
             if args.angelos:
                 for label, (_, env, key) in profiles.items():
                     profile = accounts / label
@@ -138,6 +147,57 @@ def main():
             worker.join()
 
 
+def configure_lifecycle(config, profile, node):
+    observer = profile / "observe lifecycle.cjs"
+    observer.write_text(r"""
+const fs = require("node:fs");
+const { session_id, transcript_path, cwd, source } = JSON.parse(fs.readFileSync(0, "utf8"));
+fs.appendFileSync(process.env.ANGELOS_FIXTURE_LIFECYCLE,
+    JSON.stringify({ session_id, transcript_path, cwd, source }) + "\n");
+process.stdout.write("{}");
+""", encoding="utf-8")
+    command = ('& $env:ANGELOS_FIXTURE_NODE $env:ANGELOS_FIXTURE_HOOK'
+               if os.name == "nt" else '"$ANGELOS_FIXTURE_NODE" "$ANGELOS_FIXTURE_HOOK"')
+    hook_env = {
+        "ANGELOS_FIXTURE_HOOK": str(observer),
+        "ANGELOS_FIXTURE_NODE": node,
+        "ANGELOS_FIXTURE_LIFECYCLE": str(profile / "lifecycle.jsonl"),
+    }
+    config["hooksConfig"] = {"enabled": True}
+    config["hooks"] = {"SessionStart": [{"hooks": [{
+        "name": "angelos-session-fixture", "type": "command", "command": command, "env": hook_env,
+    }]}]}
+    if os.name == "nt":
+        return {**hook_env, "ComSpec": str(Path(os.environ["SystemRoot"]) /
+                "System32/WindowsPowerShell/v1.0/powershell.exe")}
+    return hook_env
+
+
+def verify_lifecycle(profile, checkout, session):
+    events = [json.loads(line) for line in (profile / "lifecycle.jsonl").read_text(
+        encoding="utf-8").splitlines()]
+    if [event["source"] for event in events] != ["startup", "resume"]:
+        raise RuntimeError(f"Gemini did not emit startup and resume events: {events}")
+    if any(event["session_id"] != session or Path(event["cwd"]).resolve() != checkout
+           for event in events):
+        raise RuntimeError("The lifecycle hook reported a different session or checkout")
+    transcripts = list((profile / ".gemini" / "tmp").glob(f"*/chats/session-*-{session[:8]}.jsonl"))
+    if len(transcripts) != 1:
+        raise RuntimeError("The exact conversation did not have one native transcript")
+    transcript = transcripts[0]
+    reported = [Path(event["transcript_path"]).resolve() for event in events
+                if event.get("transcript_path")]
+    matching = sum(path == transcript.resolve() for path in reported)
+    print(f"{profile.name}: {matching}/{len(reported)} hook transcript paths matched the native JSONL")
+    header, *records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
+    if header["sessionId"] != session:
+        raise RuntimeError("Gemini stored a different conversation in the transcript")
+    messages = {item["id"]: item for item in records if item.get("type") == "gemini"}
+    expected = {"input": 2, "output": 3, "cached": 0, "thoughts": 0, "tool": 0, "total": 5}
+    if len(messages) != 2 or any(item.get("tokens") != expected for item in messages.values()):
+        raise RuntimeError("The two resumed turns did not retain their exact token counts")
+
+
 def run(command, checkout, env, session_args, prompt):
     return subprocess.run(command + session_args + [
         "--skip-trust", "--model", "gemini-2.5-flash", "--output-format", "stream-json",
@@ -156,6 +216,8 @@ def check_turn(server, command, checkout, env, key, session_args, prompt, prior_
         raise RuntimeError("Gemini CLI reported the wrong session ID")
     if not server.received or {header for _, header, _ in server.received} != {key}:
         raise RuntimeError("Gemini used the wrong fixture key")
+    if "ANGELOS_FIXTURE_HOOK" in env and not Path(env["ANGELOS_FIXTURE_LIFECYCLE"]).exists():
+        raise RuntimeError(f"Gemini lifecycle hook did not execute: {result.stderr}\n{result.stdout}")
     if prior_prompt:
         texts = [part.get("text") for _, _, messages in server.received
                  for message in messages for part in message.get("parts", [])]
