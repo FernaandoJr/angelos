@@ -36,7 +36,10 @@ def main():
     parser.add_argument("--concurrent", action="store_true", help="Submit a second prompt during the first turn.")
     parser.add_argument("--switch-session", action="store_true", help="Change the attached TUI route before submitting.")
     parser.add_argument("--inspect-route", action="store_true", help="Read the selected conversation through a local TUI plugin.")
+    parser.add_argument("--guarded-route", action="store_true", help="Exercise the Angelos plugin's guarded submission.")
     args = parser.parse_args()
+    if args.guarded_route and (args.inspect_route or args.concurrent or args.switch_session):
+        parser.error("--guarded-route runs its own conversation and busy-state checks")
     executable = str(args.executable.resolve(strict=True))
     with (tempfile.TemporaryDirectory(prefix="angelos-opencode-attach-") as temp,
           ThreadingHTTPServer(("127.0.0.1", 0), PausedBackend) as backend):
@@ -93,11 +96,16 @@ def main():
             argv = [executable]
             if args.inspect_route:
                 tui_env.update(route_inspector(root, checkout))
+            elif args.guarded_route:
+                tui_env.update(relay_environment(root, url))
             else:
                 argv.append("--pure")
             argv += ["attach", url, "--dir", str(checkout), "--session", session]
             with terminal_output(argv, checkout, tui_env) as output:
                 wait_for(output, b"commands")
+                if args.guarded_route:
+                    check_guarded_route(request, tui_env, session, other_session, backend, output)
+                    return
                 if args.inspect_route:
                     wait_for_route(route_file, session)
                 if args.switch_session:
@@ -168,6 +176,81 @@ def main():
             server.wait(timeout=5)
             backend.shutdown()
             worker.join()
+
+
+def relay_environment(root, url):
+    plugin = Path(__file__).resolve().parent.parent / "src/provider/opencode/terminal.mjs"
+    config = root / "relay-tui.json"
+    config.write_text(json.dumps({"plugin": [plugin.as_uri()]}), encoding="utf-8")
+    return {
+        "OPENCODE_TUI_CONFIG": str(config),
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "ANGELOS_OPENCODE_RELAY_FILE": str(root / "relay.port"),
+        "ANGELOS_OPENCODE_RELAY_TOKEN": secrets.token_urlsafe(32),
+        "ANGELOS_OPENCODE_SERVER_URL": url,
+    }
+
+
+def check_guarded_route(request, env, session, other, backend, output):
+    record = Path(env["ANGELOS_OPENCODE_RELAY_FILE"])
+    deadline = time.monotonic() + 20
+    while not record.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    url = "http://127.0.0.1:" + record.read_text(encoding="utf-8")
+
+    def relay(path, body=None, *, authorized=True):
+        headers = {"Content-Type": "application/json"}
+        if authorized:
+            headers["Authorization"] = "Bearer " + env["ANGELOS_OPENCODE_RELAY_TOKEN"]
+        with urlopen(Request(url + path, headers=headers,
+                     data=None if body is None else json.dumps(body).encode()), timeout=10) as response:
+            return response.status, response.read()
+
+    def reject(code, path, body=None, *, authorized=True):
+        try:
+            relay(path, body, authorized=authorized)
+        except HTTPError as error:
+            if error.code == code:
+                return
+            raise
+        raise RuntimeError(f"The relay did not reject a request with status {code}")
+
+    def wait_for_selection(expected):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if json.loads(relay("/conversation")[1]) == {"conversation": expected}:
+                return
+            time.sleep(0.05)
+        raise RuntimeError("The relay did not report the selected conversation")
+
+    reject(401, "/conversation", authorized=False)
+    wait_for_selection(session)
+    request("/tui/select-session", {"sessionID": other})
+    wait_for_selection(other)
+    message = "msg_" + secrets.token_hex(12)
+    payload = {"session": session, "message": message, "text": "guarded-terminal-fixture"}
+    reject(409, "/submit", payload)
+    if json.loads(request(f"/session/{session}/message")) != []:
+        raise RuntimeError("A rejected submission changed the original conversation")
+    request("/tui/select-session", {"sessionID": session})
+    wait_for_selection(session)
+    if relay("/submit", payload)[0] != 202:
+        raise RuntimeError("The relay did not accept the selected conversation")
+    try:
+        if not backend.prompt_received.wait(12):
+            raise RuntimeError("The guarded turn did not reach the fixture model")
+        reject(409, "/submit", {**payload, "message": "msg_" + secrets.token_hex(12)})
+    finally:
+        backend.release_reply.set()
+    wait_for(output, b"resposta de teste")
+    messages = json.loads(request(f"/session/{session}/message"))
+    if not any(item["info"].get("parentID") == message and item["info"]["role"] == "assistant"
+               for item in messages):
+        raise RuntimeError("The visible reply was not linked to the submitted message")
+    if json.loads(request(f"/session/{other}/message")) != []:
+        raise RuntimeError("The other conversation was changed")
+    print("The relay rejected unauthorized, wrong-conversation and busy submissions")
+    print("The accepted submission appeared in the selected conversation with its original message ID")
 
 
 def route_inspector(root, checkout):
