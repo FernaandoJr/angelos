@@ -74,7 +74,20 @@ Group accounts by the executable they use. In each supported section, show runti
 | Grok Build 2.0.15 | Official release SHA-256 and Windows signature matched. One real account signed in through the official browser flow, streamed a reply through ACP, and loaded the same conversation after restarting ACP. The Angelos adapter's opt-in test confirmed saved-session resume, plan usage and native MCP discovery. | Official release SHA-256 matched. ACP v1 initialized; `session/new` returned the authentication-required error in a fresh profile. | A second subscription, authenticated Linux verification, receiving delegations in the live TUI, and optional token data. The footer uses the supplied reset date without assuming a window length. |
 | GitHub Copilot CLI 1.0.125 | ACP v1 and the offline BYOK fixture passed with a longer startup deadline. A Copilot Free account signed in via browser, completed one native `--model auto` turn, and produced a usage JSON report. ACP loaded the exact saved ID and replayed the reply, although `session/list` filtered by checkout did not include that native conversation. | The offline BYOK fixture streamed each profile's model, reopened the exact conversation and rejected a foreign session ID. | Validate two real accounts, OS keychain isolation, per-account billing, authenticated Linux and receiving messages in the open TUI. |
 | Gemini CLI 0.73.0 | ACP v1 initialized in two disposable profiles. The native headless CLI streamed with separate fixture credentials, resumed exact IDs with history, rejected cross-profile IDs before a model request and called Angelos MCP with the correct profile. | Same headless results. ACP v1 initialized and advertised session loading. | Validate enterprise or live paid API auth, account usage, and receiving delegations in the open terminal. |
-| Qwen Code 0.29.10 | Native Node initialized ACP v1 and exposed an API-key auth option. The headless fixture streamed results and resumed exact IDs across two isolated roots. | ACP v1 initialized in two disposable profiles. The same headless fixture confirmed isolated model/credential routing and exact resume. | Qualify interactive subscription sign-in, supported installation layouts, native MCP, and quota. |
+| Qwen Code 0.29.10 | Native Node initialized ACP v1 and exposed an API-key auth option. The headless fixture streamed results, resumed exact IDs and used deferred MCP tools with saved fixture credentials. | Same headless results. ACP v1 initialized in two disposable profiles. | Qualify interactive subscription sign-in, additional installation layouts, MCP in the interactive terminal, and quota. |
+
+## Preview capabilities in Angelos
+
+| Connector | Account setup | Conversation resume | Outgoing MCP | Usage shown |
+| --- | --- | --- | --- | --- |
+| OpenCode | Native `/connect` | Saved ID | Enabled | — |
+| Grok Build | Browser login | Saved ID | Enabled | Account quota |
+| GitHub Copilot | Browser login | Saved ID | Enabled | Open conversation tokens |
+| Gemini CLI | Native `/auth` | Saved ID | Enabled | — |
+| Qwen Code | Native `/auth` | Saved ID | Pending interactive validation | — |
+| Google Antigravity | Browser login | Enabled, signed-in TUI transition pending validation | Registered, authenticated tool call pending validation | — |
+
+Receiving a delegated turn in the active terminal remains unavailable for these previews. The verified sender paths and the remaining account-isolation checks are recorded below.
 
 Repeat the credential-free startup probe with `python tests/probe_acp.py /absolute/path/to/agy acp`. For OpenCode, pass `--verify-session-store` before the executable to create, list, and load two independent conversations. The probes send no model prompts and cannot verify billing.
 
