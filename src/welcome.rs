@@ -3,12 +3,7 @@ use gpui_kit::{component::Icon, prelude::FluentBuilder, *};
 
 use crate::{diagnostics, workspace::Workspace};
 
-const BACKGROUND: u32 = 0x0f1115;
-const TILE: u32 = 0x14181f;
-const BUTTON: u32 = 0x1f222b;
-const OUTLINE: u32 = 0x313744;
-const FOREGROUND: u32 = 0xf1f4fa;
-const SECONDARY: u32 = 0xb4bfd2;
+use crate::theme::{BORDER, CANVAS, CHROME, HOVER, MUTED, SELECTED, SURFACE, TEXT};
 
 pub(crate) fn workspace_shortcut(key: &Keystroke) -> bool {
     let m = key.modifiers;
@@ -32,24 +27,19 @@ fn shortcut(label: &'static str, direction: Option<LucideIcon>) -> Div {
             .justify_center()
             .rounded(px(4.))
             .border_1()
-            .border_color(rgb(OUTLINE))
-            .bg(rgb(BUTTON))
+            .border_color(rgb(BORDER))
+            .bg(rgb(SURFACE))
             .text_size(px(11.))
-            .text_color(rgb(SECONDARY))
+            .text_color(rgb(MUTED))
     };
-    let plus = || {
-        div()
-            .text_size(px(11.))
-            .text_color(rgb(SECONDARY))
-            .child("+")
-    };
+    let plus = || div().text_size(px(11.)).text_color(rgb(MUTED)).child("+");
     div()
         .flex()
         .items_center()
         .justify_between()
         .w_full()
         .text_size(px(13.))
-        .text_color(rgb(SECONDARY))
+        .text_color(rgb(MUTED))
         .child(label)
         .child(
             div()
@@ -85,10 +75,10 @@ fn welcome_button(id: &'static str, icon: LucideIcon, text: &'static str) -> Sta
         .cursor_pointer()
         .rounded(px(7.))
         .border_1()
-        .border_color(rgb(OUTLINE))
-        .bg(rgb(BUTTON))
-        .hover(|button| button.bg(rgb(0x292e39)))
-        .active(|button| button.bg(rgb(0x353b48)))
+        .border_color(rgb(BORDER))
+        .bg(rgb(SURFACE))
+        .hover(|button| button.bg(rgb(HOVER)))
+        .active(|button| button.bg(rgb(SELECTED)))
         .text_size(px(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(Icon::default().path(icon.asset_path()).size(px(14.)))
@@ -103,8 +93,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(FOREGROUND))
+            .bg(rgb(CANVAS))
+            .text_color(rgb(TEXT))
             .child(
                 div()
                     .min_h_full()
@@ -124,8 +114,8 @@ impl Workspace {
                             .justify_center()
                             .rounded(px(16.))
                             .border_1()
-                            .border_color(rgb(OUTLINE))
-                            .bg(rgb(TILE))
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(CHROME))
                             .shadow_lg()
                             .child(
                                 Icon::default()
@@ -146,7 +136,7 @@ impl Workspace {
                             .mt(px(12.))
                             .text_size(px(13.))
                             .line_height(px(20.))
-                            .text_color(rgb(SECONDARY))
+                            .text_color(rgb(MUTED))
                             .text_center()
                             .child("Selecione um workspace na barra lateral para começar."),
                     )
