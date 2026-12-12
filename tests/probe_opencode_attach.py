@@ -74,6 +74,12 @@ def main():
                 "models": {"model": {"name": "Fixture"}},
             }},
         }, {"OPENCODE_SERVER_PASSWORD": password, "TERM": "xterm-256color"})
+        credentials = subprocess.run(
+            [executable, "--pure", "auth", "list"], cwd=checkout, env=env,
+            capture_output=True, timeout=20, check=True,
+        )
+        if b"0 credentials" not in (credentials.stdout + credentials.stderr).lower():
+            raise RuntimeError("The disposable OpenCode profile did not start without credentials")
         server = subprocess.Popen([executable, "serve", "--pure", "--hostname", "127.0.0.1", "--port", "0"],
                                   cwd=checkout, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
