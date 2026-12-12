@@ -148,14 +148,12 @@ impl ProviderAdapter for ClaudeAdapter {
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState> {
         let mut command = profile_command(&self.locate()?, home);
-        command.args(["auth", "status", "--json"]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
         // The CLI exits non-zero when logged out but still prints the JSON.
-        parse_login_state(&command.output()?.stdout)
+        let (_, output) = cli_output::capture(
+            command.args(["auth", "status", "--json"]),
+            std::time::Duration::from_secs(15),
+        )?;
+        parse_login_state(&output)
     }
 }
 

@@ -82,9 +82,11 @@ impl ProviderAdapter for CodexAdapter {
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState> {
         let mut command = profile_command(&self.locate()?, home);
-        command.args(["login", "status"]);
-        suppress_console(&mut command);
-        Ok(if command.output()?.status.success() {
+        let (status, _) = cli_output::capture(
+            command.args(["login", "status"]),
+            std::time::Duration::from_secs(15),
+        )?;
+        Ok(if status.success() {
             LoginState::LoggedIn
         } else {
             LoginState::LoggedOut
@@ -123,16 +125,6 @@ impl ProviderAdapter for CodexAdapter {
     fn activity(&self) -> Option<&dyn ActivityFeed> {
         Some(&CodexActivity)
     }
-}
-
-fn suppress_console(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    #[cfg(not(windows))]
-    let _ = command;
 }
 
 pub(crate) fn profile_command(program: &Path, home: &Path) -> Command {
