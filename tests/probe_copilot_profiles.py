@@ -39,9 +39,12 @@ class CopilotBackend(LocalBackend):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--node", type=Path, help="Run the npm loader through this Node executable.")
     parser.add_argument("--angelos", type=Path, help="Also exercise the real Angelos MCP server.")
     args = parser.parse_args()
-    command = [str(args.executable.resolve(strict=True)), "--acp", "--stdio"]
+    command = [str(args.executable.resolve(strict=True))]
+    if args.node:
+        command.insert(0, str(args.node.resolve(strict=True)))
 
     with (tempfile.TemporaryDirectory(prefix="angelos-copilot-") as temp,
           ThreadingHTTPServer(("127.0.0.1", 0), CopilotBackend) as server):
@@ -58,7 +61,8 @@ def main():
             }
 
         def run(profile, operation):
-            return probe(command, profile, checkout, operation, environment=overrides(profile), startup_timeout=45)
+            return probe(command + ["--acp", "--stdio"], profile, checkout, operation,
+                         environment=overrides(profile), startup_timeout=45)
 
         def first_turn(process, frames):
             session = create_session(process, frames, checkout)
@@ -113,7 +117,7 @@ def main():
                 server.received.clear()
                 for _ in range(2):
                     reply = subprocess.run(
-                        [command[0], "--session-id", native_id, "--silent",
+                        command + ["--session-id", native_id, "--silent",
                          "--prompt", "fixture prompt"],
                         cwd=checkout, env=profile_environment(profile, environment=overrides(profile)),
                         capture_output=True, text=True, encoding="utf-8", timeout=45,
@@ -146,7 +150,7 @@ def main():
                         "env": {"ANGELOS_AGENT": str(profile), platform_key: str(data_root)},
                         "timeout": 120_000,
                     }}})
-                    reply = subprocess.run([command[0], "--session-id", str(uuid4()), "--silent",
+                    reply = subprocess.run(command + ["--session-id", str(uuid4()), "--silent",
                                             "--additional-mcp-config", mcp, "--allow-tool",
                                             "angelos(get_usage)", "--prompt", "fixture MCP probe"],
                                            cwd=checkout, env=profile_environment(profile, environment=overrides(profile)),
