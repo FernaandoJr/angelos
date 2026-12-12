@@ -36,6 +36,8 @@ pub struct TerminalView<T> {
     pub(super) metrics:          Option<CellMetrics>,
     /// Where the grid's top-left corner was last laid out, in window
     /// coordinates, for turning a mouse position into a cell.
+    #[cfg(windows)]
+    pub(super) paint_window: Option<raw_window_handle::Win32WindowHandle>,
     pub(super) origin:           Point<Pixels>,
     /// Scrolling that hasn't yet added up to a whole line (see `on_scroll`).
     pub(super) scroll_remainder: f32,
@@ -66,6 +68,9 @@ impl<T: Transport> TerminalView<T> {
                              if view.update(cx, |view, cx| view.pump(cx)).is_err() {
                                  break;
                              }
+                             // Coalesce PTY output so a flood cannot keep the UI executor
+                             // running terminal work continuously.
+                             cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
                          }
                      });
         let focus = cx.focus_handle();
@@ -74,6 +79,8 @@ impl<T: Transport> TerminalView<T> {
                focus,
                style,
                metrics: None,
+               #[cfg(windows)]
+               paint_window: None,
                origin: Point::default(),
                scroll_remainder: 0.,
                selecting: false,
@@ -153,6 +160,16 @@ impl<T: Transport> TerminalView<T> {
     fn pump(&mut self, cx: &mut Context<Self>) {
         if self.terminal.take_dirty() {
             cx.notify();
+            #[cfg(windows)]
+            if let Some(window) = self.paint_window {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_PAINT};
+                // A synthesized WM_PAINT is dispatched only when the Windows
+                // message queue is idle. Post one after invalidating so
+                // keyboard and PTY traffic cannot starve presentation.
+                unsafe {
+                    PostMessageW(window.hwnd.get() as _, WM_PAINT, 0, 0);
+                }
+            }
         }
         if let Some(error) = self.terminal.take_input_error() {
             self.input_error = Some(error.to_string().into());

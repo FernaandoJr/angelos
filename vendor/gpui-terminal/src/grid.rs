@@ -233,11 +233,11 @@ impl Grid {
 
     /// Whether this cell is inside the selection, for drawing a highlight.
     pub fn is_selected(&self, column: usize, row: usize) -> bool {
-        self.term
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.to_range(&self.term))
-            .is_some_and(|range| range.contains(self.point_at(column, row)))
+        self.selection_range().is_some_and(|range| range.contains(self.point_at(column, row)))
+    }
+
+    pub(crate) fn selection_range(&self) -> Option<alacritty_terminal::selection::SelectionRange> {
+        self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term))
     }
 
     /// A visible row's text, trailing blanks trimmed - scrolled back, a row of
@@ -271,7 +271,7 @@ impl Grid {
 impl Grid {
     /// The grid point a visible cell shows: `row` rows down from the top of
     /// the view, which is `display_offset` rows back into the scrollback.
-    fn point_at(&self, column: usize, row: usize) -> Point {
+    pub(crate) fn point_at(&self, column: usize, row: usize) -> Point {
         Point::new(Line(row as i32 - self.display_offset() as i32),
                    Column(column))
     }

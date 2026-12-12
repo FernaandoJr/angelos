@@ -14,6 +14,16 @@ use crate::{Grid, Transport};
 
 impl<T: Transport> Render for TerminalView<T> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            self.paint_window = HasWindowHandle::window_handle(_window).ok().and_then(|handle| {
+                match handle.as_raw() {
+                    RawWindowHandle::Win32(handle) => Some(handle),
+                    _ => None,
+                }
+            });
+        }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
         let rows = self.terminal.with_grid(|grid| rows(grid, &colors));
@@ -88,7 +98,8 @@ struct Span {
 /// in view.
 fn rows(grid: &Grid, colors: &TerminalPalette) -> Vec<Div> {
     let cursor = grid.cursor_in_view();
-    (0..grid.size().rows).map(|row| render_row(grid, row, cursor, colors))
+    let selection = grid.selection_range();
+    (0..grid.size().rows).map(|row| render_row(grid, row, cursor, selection, colors))
                          .collect()
 }
 
@@ -118,7 +129,8 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
     (foreground, background)
 }
 
-fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>, colors: &TerminalPalette)
+fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
+              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette)
               -> Div {
     let mut spans: Vec<Span> = Vec::new();
     for (column, cell) in grid.row_cells(row).enumerate() {
@@ -131,7 +143,7 @@ fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>, colors: &
                                                    palette::resolve(cell.bg, false, colors),
                                                    cell.flags.contains(Flags::INVERSE),
                                                    Some((column, row)) == cursor,
-                                                   grid.is_selected(column, row),
+                                                   selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
                                                    colors);
         match spans.last_mut() {
             Some(span)

@@ -39,6 +39,10 @@ tempfile = "3.27"
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2.190", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+
 [dev-dependencies]
 # GPUI's headless test platform, to drive the view's pump, layout and input
 # without a display.

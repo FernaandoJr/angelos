@@ -64,6 +64,10 @@ A local PTY has a bounded FIFO input queue. Keep each bracketed paste in one mes
 
 The agent's file and screenshot actions insert paths in the prompt. A clipboard image is saved to a private temporary file owned by the view. Keep it available until the session closes. The clipboard setting for OSC 52 covers writes only and is off by default. Test paste on a split terminal to confirm it targets the focused pane, and verify that adding an attachment or inserting a saved prompt leaves the text ready for review.
 
+## Windows terminal repaint check
+
+Run `pwsh -File scripts/test-terminal-repaint.ps1 -AppProcessId <pid> -EraseTestInput` and focus an empty prompt in a disposable shell or Codex session. The probe sends native text events and samples the window while input is active. It never presses Enter. Report the number of text events, samples, and visual updates. Keep the window uncovered and avoid other activity during the sample. This detects stalls during simulated repeat. For regressions involving the physical keyboard, repeat the check by holding a key in the same prompt.
+
 ## Diagnose from logs
 
 Each desktop and MCP process writes structured events under the app data directory's `logs` folder. Match the time and PID to the reproduction. Search for an action event and its result before assuming where the workflow failed.
