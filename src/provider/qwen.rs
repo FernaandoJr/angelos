@@ -122,12 +122,31 @@ fn has_transcript(projects: &Path, id: Uuid) -> io::Result<bool> {
     };
     let name = format!("{id}.jsonl");
     for entry in entries {
-        let chats = entry?.path().join("chats");
-        if chats.join(&name).try_exists()? || chats.join("archive").join(&name).try_exists()? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let chats = entry.path().join("chats");
+        if !regular_entry(&chats, std::fs::FileType::is_dir)? {
+            continue;
+        }
+        let archive = chats.join("archive");
+        if regular_entry(&chats.join(&name), std::fs::FileType::is_file)?
+            || (regular_entry(&archive, std::fs::FileType::is_dir)?
+                && regular_entry(&archive.join(&name), std::fs::FileType::is_file)?)
+        {
             return Ok(true);
         }
     }
     Ok(false)
+}
+
+fn regular_entry(path: &Path, matches: fn(&fs::FileType) -> bool) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(matches(&metadata.file_type())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -140,9 +159,17 @@ fn qwen_only_resumes_a_transcript_in_its_own_profile() -> io::Result<()> {
     assert!(!has_transcript(&projects, id)?);
     let chats = projects.join("test project/chats");
     fs::create_dir_all(&chats)?;
-    fs::write(chats.join(format!("{id}.jsonl")), b"")?;
+    let transcript = chats.join(format!("{id}.jsonl"));
+    fs::create_dir(&transcript)?;
+    assert!(!has_transcript(&projects, id)?);
+    fs::remove_dir(&transcript)?;
+    fs::write(&transcript, b"")?;
     assert!(has_transcript(&projects, id)?);
     assert!(!has_transcript(&foreign, id)?);
+    let archive = chats.join("archive");
+    fs::create_dir(&archive)?;
+    fs::rename(&transcript, archive.join(transcript.file_name().unwrap()))?;
+    assert!(has_transcript(&projects, id)?);
     assert!(profile_override("OpenAI_Api_Key"));
     assert!(profile_override("QWEN_HOME"));
     assert!(!profile_override("PATH"));
