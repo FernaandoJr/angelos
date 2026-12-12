@@ -49,6 +49,17 @@ pub(in crate::provider) fn open_terminal<'a>(
     terminal: PtyCommand,
     session_id: impl FnOnce(&Path, Option<&str>) -> io::Result<(&'a str, String)>,
 ) -> io::Result<Box<dyn AgentSession>> {
+    open_bound(request, |cwd, saved| {
+        let (resume_arg, id) = session_id(cwd, saved)?;
+        let terminal = terminal.cwd(cwd).arg(resume_arg).arg(&id);
+        Ok((id, terminal, ()))
+    })
+}
+
+pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
+    request: SessionRequest<'_>,
+    launch: impl FnOnce(&Path, Option<&str>) -> io::Result<(String, PtyCommand, Resource)>,
+) -> io::Result<Box<dyn AgentSession>> {
     let home = &request.account.home;
     let lock = fs::OpenOptions::new()
         .write(true)
@@ -88,7 +99,7 @@ pub(in crate::provider) fn open_terminal<'a>(
             "O diretório da conversa mudou. O Angelos preservou o histórico.",
         ));
     }
-    let (resume_arg, id) = session_id(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
+    let (id, terminal, resource) = launch(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
     if id.is_empty() || id.starts_with('-') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -103,7 +114,8 @@ pub(in crate::provider) fn open_terminal<'a>(
         accounts::write_atomic(&binding, &serde_json::to_vec(&saved)?)?;
     }
     Ok(Box::new(TerminalSession {
-        terminal: terminal.cwd(cwd).arg(resume_arg).arg(id),
+        terminal,
+        _resource: resource,
         _profile: lock,
         checkout: None,
     }))
@@ -129,13 +141,14 @@ pub(in crate::provider) struct Binding {
     cwd: PathBuf,
 }
 
-struct TerminalSession {
+struct TerminalSession<Resource> {
     terminal: PtyCommand,
+    _resource: Resource,
     _profile: fs::File,
     checkout: Option<ActivityGuard>,
 }
 
-impl AgentSession for TerminalSession {
+impl<Resource: Send> AgentSession for TerminalSession<Resource> {
     fn terminal(&self) -> PtyCommand {
         self.terminal.clone()
     }

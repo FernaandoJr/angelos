@@ -1,4 +1,4 @@
-//! OpenCode 1.x terminal sessions with ACP-backed creation and validation.
+//! OpenCode 1.x terminal sessions attached to a profile-local server.
 
 use std::{ffi::OsString, io, path::Path, process::Command};
 
@@ -7,6 +7,8 @@ use gpui_terminal::PtyCommand;
 use serde_json::json;
 
 use super::{acp, *};
+
+mod server;
 
 const PROGRAM: &str = if cfg!(windows) {
     "opencode.exe"
@@ -72,24 +74,21 @@ impl ProviderAdapter for OpenCode {
     ) -> io::Result<Box<dyn AgentSession>> {
         let home = &request.account.home;
         let mut command = profile_command(program, home);
-        command.args(["acp", "--pure"]);
         let mcp = mcp_configuration(request.executable, home, &crate::platform::data_dir()?)?;
-        let terminal = profile_terminal(program, home).env("OPENCODE_CONFIG_CONTENT", mcp);
-        acp::session::open(request, command, terminal, "--session", |initialization| {
-            if initialization.agent_capabilities.load_session
-                && initialization.agent_info.as_ref().is_some_and(|agent| {
-                    agent.name.eq_ignore_ascii_case("OpenCode")
-                        && semver::Version::parse(&agent.version)
-                            .is_ok_and(|version| version.major == 1)
-                })
-            {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "Este conector requer OpenCode 1.x com suporte à retomada ACP.",
-                ))
-            }
+        command.env("OPENCODE_CONFIG_CONTENT", mcp);
+        acp::session::open_bound(request, |cwd, saved| {
+            let server = server::Server::start(command, cwd)?;
+            let id = server.session(cwd, saved)?;
+            let terminal = profile_terminal(program, home)
+                .arg("attach")
+                .arg(&server.url)
+                .arg("--dir")
+                .arg(cwd)
+                .arg("--session")
+                .arg(&id)
+                .cwd(cwd)
+                .env("OPENCODE_SERVER_PASSWORD", &server.password);
+            Ok((id, terminal, server))
         })
     }
 }
@@ -307,8 +306,11 @@ mod tests {
                 home.join(format!("angelos-opencode-{checkout_id}.json")),
             )?)?)
         };
-        drop(start(&first, None)?);
-        drop(start(&second, None)?);
+        let first_session = start(&first, None)?;
+        assert!(start(&first, None).is_err());
+        let second_session = start(&second, None)?;
+        drop(first_session);
+        drop(second_session);
         let first_id = checkpoint(&first.home)?.id;
         let second_id = checkpoint(&second.home)?.id;
         assert_ne!(first_id, second_id);

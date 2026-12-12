@@ -44,7 +44,6 @@ pub(super) struct AuthMethod {
 #[derive(Deserialize)]
 pub(super) struct AgentInfo {
     pub(super) name: String,
-    pub(super) version: String,
 }
 
 #[derive(Default, Deserialize)]

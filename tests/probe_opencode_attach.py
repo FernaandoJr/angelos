@@ -55,7 +55,7 @@ def main():
                 "models": {"model": {"name": "Fixture"}},
             }},
         }, {"OPENCODE_SERVER_PASSWORD": password, "TERM": "xterm-256color"})
-        server = subprocess.Popen([executable, "serve", "--pure", "--hostname", "127.0.0.1"],
+        server = subprocess.Popen([executable, "serve", "--pure", "--hostname", "127.0.0.1", "--port", "0"],
                                   cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             startup = Queue()
@@ -84,7 +84,7 @@ def main():
             except HTTPError as error:
                 if error.code != 401:
                     raise
-            argv = [executable, "attach", url, "--dir", str(root), "--session", session]
+            argv = [executable, "--pure", "attach", url, "--dir", str(root), "--session", session]
             with terminal_output(argv, root, env) as output:
                 wait_for(output, b"commands")
                 message_id = "msg_" + secrets.token_hex(12)

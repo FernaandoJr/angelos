@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open OpenCode conversations in the native terminal through a local server scoped to their Angelos profile and workspace. Closing the agent session stops its server.
+
 - Add Claude Code profiles under Settings > Providers. The installed CLI handles sign-in, each profile uses a separate configuration directory, and saved conversations reopen in their own checkout. Claude sessions can send tasks to Codex through Angelos MCP. The UI reports that Claude usage, inbound delegation, and the conversation picker are unavailable.
 - Adjust a focused terminal with Ctrl+Plus, Ctrl+Minus, and Ctrl+0. Each split pane keeps its own font zoom until it closes.
 - Set persistent interface zoom in Appearance. The same shortcuts adjust the interface when focus is outside a terminal.
