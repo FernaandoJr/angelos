@@ -1,4 +1,6 @@
 mod accounts;
+mod automatic_window;
+mod local_profile;
 mod assets;
 mod chat;
 mod delegations;
@@ -53,6 +55,7 @@ fn main() -> io::Result<()> {
     };
     gpui_kit::application()
         .with_assets(crate::assets::AngelosAssets)
+        .with_restart_arguments(homes.iter().map(|path| path.as_os_str().to_owned()).collect())
         .run(move |cx| {
             gpui_kit::init(cx);
             theme::install(cx);

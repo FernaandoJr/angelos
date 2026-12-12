@@ -9,9 +9,9 @@ use gpui_kit::*;
 
 use crate::{
     accounts::{self, Account, UsageDisplay},
-    theme::{BORDER, CHROME, ERROR, MUTED, TEXT, WARNING},
+    theme::{BORDER, ERROR, MUTED, SELECTED, SUCCESS, TEXT, WARNING, spacing},
     usage::{LimitWindow, TokenUsage},
-    workspace::{AgentState, Tab, Workspace},
+    workspace::{Tab, Workspace},
 };
 
 impl Workspace {
@@ -32,11 +32,6 @@ impl Workspace {
                 .windows()
                 .max_by_key(|window| window.used_percent.clamp(0, 100))
         });
-        let stale = limits.is_some_and(|limits| limits.stale(self.usage_now))
-            || usage.is_some_and(|usage| usage.error.is_some())
-            || account.is_some_and(|account| {
-                !matches!(self.agents.get(&account.id), Some(AgentState::Ready { .. }))
-            });
         let percentage = tightest.map_or_else(
             || "—".to_owned(),
             |window| format!("{}%", display.percent(window.used_percent)),
@@ -56,6 +51,8 @@ impl Workspace {
             .ghost()
             .small()
             .compact()
+            .p_0()
+            .px(spacing::CONTROL_INSET)
             .h(crate::theme::ui_rem(20.))
             .accessibility_label("Uso e contas do Codex")
             .tooltip(tooltip)
@@ -65,32 +62,22 @@ impl Workspace {
                     .items_center()
                     .gap_1()
                     .text_size(crate::theme::ui_rem(11.))
+                    .child(div().text_color(rgb(MUTED)).child(display.label()))
                     .child(openai_logo())
                     .child(
                         div()
                             .text_color(rgb(tightest
-                                .map_or(MUTED, |window| usage_color(window.used_percent, stale))))
+                                .map_or(MUTED, |window| usage_color(window.used_percent, false))))
                             .child(percentage),
                     ),
             );
         let weak = cx.entity().downgrade();
         div()
             .id("usage-bar")
-            .h(crate::theme::ui_rem(24.))
-            .flex_shrink_0()
+            .h_full()
             .flex()
             .items_center()
             .gap_1()
-            .px_2()
-            .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(CHROME))
-            .child(
-                div()
-                    .text_size(crate::theme::ui_rem(11.))
-                    .text_color(rgb(MUTED))
-                    .child(display.label()),
-            )
             .child(
                 Popover::new("codex-usage")
                     .anchor(Anchor::BottomLeft)
@@ -137,7 +124,7 @@ impl Workspace {
     ) -> impl IntoElement {
         let selected = self.usage_account();
         div()
-            .w((width - px(28.)).clamp(px(190.), px(440.)))
+            .w((width - px(28.)).clamp(px(190.), px(460.)))
             .flex()
             .flex_col()
             .gap_2()
@@ -185,38 +172,35 @@ impl Workspace {
             )
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .p(spacing::CONTROL_INSET)
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child(div().flex_1().min_w_0().child("Contas"))
+                    .child(div().text_right().child(self.layout.usage_display.label())),
+            )
+            .child(
+                div()
                     .id("usage-roster")
-                    .max_h(crate::theme::ui_rem(360.))
+                    .max_h(rems(22.5))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .when_some(selected, |panel, account| {
-                        panel.child(self.usage_row(account, true, &workspace, &popover))
-                    })
-                    .when(self.accounts.len() > 1, |panel| {
-                        panel
-                            .child(
-                                div()
-                                    .pt_2()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child("Outras contas"),
-                            )
-                            .children(
-                                self.accounts
-                                    .iter()
-                                    .filter(|account| {
-                                        selected.is_none_or(|selected| selected.id != account.id)
-                                    })
-                                    .map(|account| {
-                                        self.usage_row(account, false, &workspace, &popover)
-                                    }),
-                            )
-                    })
+                    .gap(spacing::CONTROL_INSET)
+                    .children(self.accounts.iter().map(|account| {
+                        self.usage_row(
+                            account,
+                            selected.is_some_and(|current| current.id == account.id),
+                            &workspace,
+                            &popover,
+                        )
+                    }))
                     .when(self.accounts.is_empty(), |panel| {
                         panel.child(
                             div()
-                                .py_2()
+                                .p(spacing::SIDEBAR_INSET)
                                 .text_sm()
                                 .text_color(rgb(MUTED))
                                 .child("Nenhum perfil Codex configurado"),
@@ -233,91 +217,114 @@ impl Workspace {
         popover: &WeakEntity<PopoverState>,
     ) -> impl IntoElement {
         let data = self.usage.get(&account.id);
-        let live = matches!(self.agents.get(&account.id), Some(AgentState::Ready { .. }));
         let limits = data.and_then(|usage| usage.limits.as_ref());
-        let state = match (live, data.and_then(|usage| usage.error.as_ref()), limits) {
-            (_, Some(_), _) => "Falha ao atualizar",
-            (false, _, Some(_)) => "Última leitura · sessão fechada",
-            (false, _, None) => "Abra a sessão para consultar",
-            (true, _, Some(limits)) if limits.stale(self.usage_now) => "Leitura desatualizada",
-            (true, _, Some(_)) => "Limites da conta Codex",
-            _ => "Aguardando primeira leitura",
+        let identity = data.and_then(|usage| usage.identity.as_ref());
+        let email = identity
+            .map(|identity| identity.email.trim())
+            .filter(|email| !email.is_empty());
+        let plan = identity.and_then(|identity| identity.plan_type.as_deref());
+        let caption = match (email, plan) {
+            (Some(email), Some(plan)) if !email.eq_ignore_ascii_case(&account.name) => {
+                format!("{email} / {}", plan_label(plan))
+            }
+            (Some(email), None) if !email.eq_ignore_ascii_case(&account.name) => email.to_owned(),
+            (_, Some(plan)) => plan_label(plan),
+            _ => String::new(),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .py_2()
-            .border_t_1()
-            .border_color(rgb(BORDER))
+        let stale = data.is_some_and(|usage| usage.error.is_some())
+            || limits.is_some_and(|limits| limits.stale(self.usage_now));
+        let find_window = |minutes| {
+            limits.and_then(|limits| {
+                limits
+                    .windows()
+                    .find(|window| window.window_duration_mins == Some(minutes))
+            })
+        };
+        let id = account.id.clone();
+        let workspace = workspace.clone();
+        let popover = popover.clone();
+        let tooltip = if caption.is_empty() {
+            account.name.clone()
+        } else {
+            format!("{} · {caption}", account.name)
+        };
+        crate::ui::action_button(SharedString::from(format!("usage-open:{id}")))
+            .ghost()
+            .small()
+            .compact()
+            .w_full()
+            .h_auto()
+            .p(spacing::CONTROL_INSET)
+            .selected(selected)
+            .when(selected, |row| row.bg(rgb(SELECTED)))
+            .accessibility_label(account.name.clone())
+            .tooltip(tooltip)
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(openai_logo())
                     .child(
-                        crate::ui::action_button(SharedString::from(format!(
-                            "usage-open:{}",
-                            account.id
-                        )))
-                        .ghost()
-                        .small()
-                        .compact()
-                        .label(account.name.clone())
-                        .on_click({
-                            let id = account.id.clone();
-                            let workspace = workspace.clone();
-                            let popover = popover.clone();
-                            move |_, window, cx| {
-                                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                let _ = workspace
-                                    .update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
-                            }
-                        }),
-                    )
-                    .when(selected, |row| {
-                        row.child(div().text_xs().text_color(rgb(MUTED)).child("Em foco"))
-                    }),
-            )
-            .child(div().text_xs().text_color(rgb(MUTED)).child(state))
-            .when_some(
-                limits.filter(|limits| limits.observed_at > 0),
-                |row, limits| {
-                    let age = self.usage_now.saturating_sub(limits.observed_at);
-                    row.child(div().text_xs().text_color(rgb(MUTED)).child(if age < 60 {
-                        "Atualizado agora".to_owned()
-                    } else {
-                        format!("Atualizado há {}", short_duration(age))
-                    }))
-                },
-            )
-            .children(
-                limits
-                    .into_iter()
-                    .flat_map(|limits| limits.windows())
-                    .map(|limit| {
-                        let duration = limit
-                            .window_duration_mins
-                            .map(|minutes| short_duration(minutes * 60));
                         div()
+                            .w_4()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .text_xs()
+                            .justify_center()
+                            .when(selected, |slot| {
+                                slot.child(
+                                    Icon::default()
+                                        .path(LucideIcon::Check.asset_path())
+                                        .text_color(rgb(MUTED))
+                                        .xsmall(),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_start()
                             .child(
                                 div()
-                                    .w(crate::theme::ui_rem(55.))
-                                    .text_color(rgb(MUTED))
-                                    .child(duration.unwrap_or_else(|| "Limite".into())),
+                                    .w_full()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(account.name.clone()),
                             )
-                            .child(usage_window(
-                                limit,
-                                self.usage_now,
-                                self.layout.usage_display,
-                            ))
-                    }),
+                            .when(!caption.is_empty(), |label| {
+                                label.child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(rgb(MUTED))
+                                        .child(caption),
+                                )
+                            }),
+                    )
+                    .child(usage_window(
+                        find_window(300),
+                        self.usage_now,
+                        self.layout.usage_display,
+                        stale,
+                    ))
+                    .child(usage_window(
+                        find_window(10_080),
+                        self.usage_now,
+                        self.layout.usage_display,
+                        stale,
+                    )),
             )
+            .on_click(move |_, window, cx| {
+                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+                let _ = workspace.update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
+            })
     }
 }
 
@@ -357,35 +364,72 @@ fn usage_color(used: i32, stale: bool) -> u32 {
     }
 }
 
-fn usage_window(window: &LimitWindow, now: u64, display: UsageDisplay) -> Div {
-    let percentage = display.percent(window.used_percent);
-    let color = usage_color(window.used_percent, false);
-    div()
+const LIMIT_COLUMN: Rems = rems(5.75);
+
+fn plan_label(plan: &str) -> String {
+    let mut chars = plan.chars();
+    match chars.next() {
+        Some(initial) => format!("{}{}", initial.to_uppercase(), chars.as_str()),
+        None => String::new(),
+    }
+}
+
+fn usage_window(window: Option<&LimitWindow>, now: u64, display: UsageDisplay, stale: bool) -> Div {
+    let column = div()
+        .w(LIMIT_COLUMN)
+        .flex_shrink_0()
         .flex()
-        .items_center()
-        .gap_2()
-        .text_color(rgb(color))
+        .flex_col()
+        .items_end();
+    let Some(window) = window else {
+        return column.text_xs().text_color(rgb(MUTED)).child("—");
+    };
+    let percentage = display.percent(window.used_percent);
+    let color = match usage_color(window.used_percent, stale) {
+        TEXT => SUCCESS,
+        color => color,
+    };
+    column
         .child(
             div()
-                .w(crate::theme::ui_rem(72.))
-                .h(crate::theme::ui_rem(4.))
-                .rounded_full()
-                .bg(rgb(BORDER))
+                .flex()
+                .items_center()
+                .gap_2()
                 .child(
                     div()
-                        .w(relative(percentage as f32 / 100.))
-                        .h_full()
+                        .w(rems(1.75))
+                        .h(rems(0.25))
                         .rounded_full()
-                        .bg(rgb(color)),
+                        .bg(rgb(BORDER))
+                        .child(
+                            div()
+                                .w(relative(percentage as f32 / 100.))
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(color)),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(rems(2.25))
+                        .text_right()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{percentage}%")),
                 ),
         )
-        .child(format!("{percentage}%"))
-        .when_some(window.resets_at, |row, resets_at| {
-            row.child(div().text_color(rgb(MUTED)).child(if resets_at <= now {
-                "renovando".to_owned()
+        .when_some(window.resets_at, |column, reset| {
+            let caption = if reset <= now {
+                "Renovando".to_owned()
             } else {
-                short_duration(resets_at - now)
-            }))
+                short_duration(reset - now)
+            };
+            column.child(
+                div()
+                    .text_size(rems(0.625))
+                    .text_color(rgb(MUTED))
+                    .child(caption),
+            )
         })
 }
 
@@ -393,9 +437,20 @@ fn short_duration(seconds: u64) -> String {
     let minutes = seconds.div_ceil(60);
     let hours = minutes / 60;
     if hours >= 24 {
-        format!("{}d {}h", hours / 24, hours % 24)
+        let days = hours / 24;
+        let hours = hours % 24;
+        if hours == 0 {
+            format!("{days}d")
+        } else {
+            format!("{days}d {hours}h")
+        }
     } else if hours > 0 {
-        format!("{}h {}m", hours, minutes % 60)
+        let minutes = minutes % 60;
+        if minutes == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {minutes}m")
+        }
     } else {
         format!("{minutes}m")
     }
@@ -406,8 +461,7 @@ pub(crate) fn conversation_tokens(value: Option<&TokenUsage>) -> impl IntoElemen
         .flex()
         .flex_col()
         .gap_1()
-        .px_3()
-        .py_2()
+        .p_2()
         .text_xs()
         .border_b_1()
         .border_color(rgb(BORDER))

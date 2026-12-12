@@ -10,13 +10,14 @@ use gpui_kit::{prelude::FluentBuilder, *};
 
 use crate::{
     accounts::UsageDisplay,
-    theme::{BORDER, CANVAS, CHROME, ERROR, MUTED, SURFACE, TEXT},
-    updates::{self, UpdateCheck},
+    theme::{BORDER, CANVAS, CHROME, ERROR, MUTED, SURFACE, TEXT, spacing},
+    updates::{self, UpdateCheck, UpdateCheckSource},
     workspace::{ShowAccounts, Workspace},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingsPage {
+    LocalProfile,
     General,
     Providers,
     Appearance,
@@ -31,6 +32,7 @@ pub(crate) enum SettingsPage {
 impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
+            Self::LocalProfile => "Perfil",
             Self::General => "Geral",
             Self::Providers => "Provedores",
             Self::Appearance => "Aparência",
@@ -56,6 +58,11 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
     (
         "Aplicativo",
         &[
+            (
+                SettingsPage::LocalProfile,
+                LucideIcon::UserRound,
+                "pessoa usuário conta perfil local nome foto avatar",
+            ),
             (
                 SettingsPage::General,
                 LucideIcon::SlidersHorizontal,
@@ -238,8 +245,7 @@ impl Workspace {
                         .gap_1()
                         .child(
                             div()
-                                .px_2()
-                                .pt_2()
+                                .p(spacing::SIDEBAR_INSET)
                                 .text_xs()
                                 .text_color(rgb(MUTED))
                                 .child(*heading),
@@ -262,7 +268,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .p_2()
+                    .p(spacing::SIDEBAR_INSET)
                     .gap_2()
                     .bg(rgb(CHROME))
                     .border_r_1()
@@ -301,8 +307,8 @@ impl Workspace {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .px_4()
-                            .h(crate::theme::ui_rem(42.))
+                            .p(spacing::SIDEBAR_INSET)
+                            .min_h(crate::theme::ui_rem(42.))
                             .border_b_1()
                             .border_color(rgb(BORDER))
                             .child(
@@ -574,13 +580,13 @@ impl Workspace {
                         .gap_1()
                         .child(
                             div()
-                                .px_3()
+                                .p(spacing::PANEL_INSET)
                                 .text_sm()
                                 .text_color(rgb(MUTED))
                                 .child("As branches e o histórico das conversas são preservados."),
                         )
                         .when(self.archive_busy, |panel| {
-                            panel.child(div().px_3().py_2().child("Aguarde…"))
+                            panel.child(div().p(spacing::PANEL_INSET).child("Aguarde…"))
                         })
                         .children(rows.iter().map(|row| {
                             let status = match &row.status {
@@ -598,8 +604,7 @@ impl Workspace {
                         }))
                         .child(
                             div()
-                                .px_3()
-                                .py_2()
+                                .p(spacing::PANEL_INSET)
                                 .flex()
                                 .gap_2()
                                 .child(
@@ -898,8 +903,7 @@ impl Workspace {
     pub(crate) fn git_panel_content(&self, cx: &Context<Self>) -> impl IntoElement {
         div().children(self.git_preview.as_ref().map(|(_, _, path, result)| {
             div()
-                .px_3()
-                .py_3()
+                .p(spacing::PANEL_INSET)
                 .child(
                     div()
                         .text_xs()
@@ -1030,8 +1034,7 @@ impl Workspace {
                         )
                         .child(
                             div()
-                                .pt_2()
-                                .pb_1()
+                                .p(spacing::CONTROL_INSET)
                                 .border_t_1()
                                 .border_color(rgb(BORDER))
                                 .text_xs()
@@ -1044,11 +1047,11 @@ impl Workspace {
                             let diff = stage.clone();
                             div()
                                 .flex()
-                                .gap_1().py_1()
+                                .gap_1().p(spacing::CONTROL_INSET)
                                 .items_center()
                                 .child(Icon::default().path(LucideIcon::FileText.asset_path()).size(px(13.)))
                                 .child(div().id(("diff-file", index)).flex_1().min_w_0().flex().items_center().gap_1()
-                                    .text_xs().cursor_pointer().rounded_md().px_1()
+                                    .text_xs().cursor_pointer().rounded_md().p(spacing::CONTROL_INSET)
                                     .when(self.git_diff_file.as_ref() == Some(&file.path), |row| row.bg(rgb(SURFACE)))
                                     .hover(|row| row.bg(rgb(SURFACE)))
                                     .child(div().truncate().child(file.path.file_name().unwrap_or_default().to_string_lossy().into_owned()))
@@ -1149,6 +1152,139 @@ impl Workspace {
         }))
     }
 
+    fn local_profile_settings(&self, cx: &Context<Self>) -> Div {
+        section("Perfil")
+            .child(
+                setting_row("Nome", "Aparece no menu de perfil do Angelos.").child(
+                    div().w(rems(12.)).child(Input::new(&self.local_profile_name)),
+                ),
+            )
+            .child(
+                setting_row("E-mail", "Opcional. Aparece abaixo do seu nome.").child(
+                    div().w(rems(12.)).child(Input::new(&self.local_profile_email)),
+                ),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    crate::ui::action_button("save-local-profile")
+                        .small()
+                        .label("Salvar")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_local_profile(cx))),
+                ),
+            )
+            .child(
+                setting_row("Foto", "Escolha uma imagem PNG ou JPEG de até 10 MB.").child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.local_profile_avatar(rems(2.5)))
+                        .child(
+                            crate::ui::action_button("choose-local-profile-photo")
+                                .small()
+                                .label("Escolher foto")
+                                .disabled(self.local_profile_photo_pending)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.choose_local_profile_photo(window, cx)
+                                })),
+                        )
+                        .when(self.local_profile_photo.is_some(), |row| {
+                            row.child(
+                                crate::ui::action_button("remove-local-profile-photo")
+                                    .small()
+                                    .ghost()
+                                    .label("Remover")
+                                    .disabled(self.local_profile_photo_pending)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        match crate::local_profile::remove_photo() {
+                                            Ok(()) => {
+                                                this.local_profile_photo = None;
+                                                this.local_profile_error = None;
+                                            }
+                                            Err(error) => {
+                                                this.local_profile_error = Some(error.to_string())
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                ),
+            )
+            .when_some(self.local_profile_error.clone(), |section, error| {
+                section.child(div().text_sm().text_color(rgb(ERROR)).child(error))
+            })
+    }
+
+    fn save_local_profile(&mut self, cx: &mut Context<Self>) {
+        let name = self.local_profile_name.read(cx).value().trim().to_owned();
+        let email = self.local_profile_email.read(cx).value().trim().to_owned();
+        if !email.is_empty()
+            && !email.split_once('@').is_some_and(|(user, domain)| {
+                !user.is_empty() && !domain.is_empty() && !domain.contains('@')
+                    && !email.chars().any(char::is_whitespace)
+            })
+        {
+            self.local_profile_error = Some("Digite um e-mail válido.".into());
+            cx.notify();
+            return;
+        }
+        let previous_name = std::mem::replace(&mut self.layout.local_profile_name, name);
+        let previous_email = std::mem::replace(&mut self.layout.local_profile_email, email);
+        self.local_profile_error = match crate::accounts::save_workspace(&self.layout) {
+            Ok(()) => None,
+            Err(error) => {
+                self.layout.local_profile_name = previous_name;
+                self.layout.local_profile_email = previous_email;
+                Some(error.to_string())
+            }
+        };
+        cx.notify();
+    }
+
+    fn choose_local_profile_photo(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.local_profile_photo_pending {
+            return;
+        }
+        self.local_profile_photo_pending = true;
+        self.local_profile_error = None;
+        cx.notify();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Selecionar foto do perfil".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(path) => {
+                        cx.background_spawn(async move {
+                            crate::local_profile::import_photo(&path)
+                                .map(Some)
+                                .map_err(|error| error.to_string())
+                        })
+                        .await
+                    }
+                    None => Ok(None),
+                },
+                Ok(Ok(None)) => Ok(None),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.local_profile_photo_pending = false;
+                match result {
+                    Ok(Some(photo)) => this.local_profile_photo = Some(photo),
+                    Ok(None) => {}
+                    Err(error) => this.local_profile_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
         match page {
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
@@ -1206,6 +1342,7 @@ impl Workspace {
                     ),
                 )
                 .into_any_element(),
+            SettingsPage::LocalProfile => self.local_profile_settings(cx).into_any_element(),
             SettingsPage::General => section("Inicialização e projetos")
                 .child(
                     setting_row(
@@ -1434,15 +1571,14 @@ impl Workspace {
                         .disabled(checking)
                         .on_click(
                             cx.listener(|this, _, window, cx| {
-                                this.check_updates(false, window, cx)
+                                this.check_updates(UpdateCheckSource::Settings, window, cx)
                             }),
                         ),
                 ),
             )
             .child(
                 div()
-                    .px_3()
-                    .py_2()
+                    .p(spacing::PANEL_INSET)
                     .text_sm()
                     .text_color(rgb(color))
                     .child(message),
@@ -1454,7 +1590,7 @@ impl Workspace {
                 },
                 |section, url| {
                     section.child(
-                        div().px_3().pb_2().child(
+                        div().p(spacing::PANEL_INSET).child(
                             crate::ui::action_button("open-update-release")
                                 .label("Ver release")
                                 .small()
@@ -1503,8 +1639,7 @@ fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) ->
         .items_center()
         .justify_between()
         .gap_2()
-        .px_3()
-        .py_2()
+        .p(spacing::PANEL_INSET)
         .rounded_md()
         .border_1()
         .border_color(rgb(BORDER))

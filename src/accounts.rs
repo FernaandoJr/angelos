@@ -12,6 +12,11 @@ pub const SKILL_OVERRIDES: &str =
 
 pub type AccountId = String;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Provider {
+    Codex,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Account {
     #[serde(skip)]
@@ -20,6 +25,12 @@ pub struct Account {
     pub home: PathBuf,
     #[serde(default)]
     pub pinned: bool,
+}
+
+impl Account {
+    pub(crate) fn provider(&self) -> Provider {
+        Provider::Codex
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -42,6 +53,10 @@ pub(crate) enum TerminalLinkClick {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
+    pub(crate) automatic_usage_windows: std::collections::HashMap<AccountId, u64>,
+    pub(crate) usage_window_targets: std::collections::HashMap<AccountId, u16>,
+    pub(crate) local_profile_name: String,
+    pub(crate) local_profile_email: String,
     pub(crate) selected_project: Option<uuid::Uuid>,
     pub(crate) selected_checkout: Option<PathBuf>,
     pub(crate) project_defaults: crate::projects::ProjectPreferences,
@@ -357,6 +372,10 @@ mod tests {
             path: root.path().join("checkout"),
         };
         let state = WorkspaceState {
+            automatic_usage_windows: Default::default(),
+            usage_window_targets: Default::default(),
+            local_profile_name: "Alex".into(),
+            local_profile_email: "alex@example.com".into(),
             selected_project: Some(checkout.project),
             selected_checkout: Some(checkout.path.clone()),
             terminal_link_click: TerminalLinkClick::Modifier,
@@ -433,6 +452,8 @@ mod tests {
         assert_eq!(restored.terminal_font_family.as_deref(), Some("Cascadia Mono"));
         assert_eq!(restored.terminal_zoom_percent, Some(110));
         assert_eq!(restored.terminal_font_size, Some(16));
+        assert_eq!(restored.local_profile_name, "Alex");
+        assert_eq!(restored.local_profile_email, "alex@example.com");
         assert!(restored.start_without_unpinned_tabs);
         Ok(())
     }

@@ -16,6 +16,16 @@ pub(crate) const SUCCESS: u32 = 0x34d399;
 pub(crate) const WARNING: u32 = 0xfbbf24;
 pub(crate) const ERROR: u32 = 0xf87171;
 
+pub(crate) mod spacing {
+    use gpui_kit::{Rems, rems};
+
+    pub(crate) const CONTROL_INSET: Rems = rems(0.25);
+    pub(crate) const SIDEBAR_INSET: Rems = rems(0.5);
+    pub(crate) const SIDEBAR_INDENT: Rems = rems(0.5);
+    pub(crate) const PANEL_INSET: Rems = rems(0.75);
+    pub(crate) const PAGE_INSET: Rems = rems(1.);
+}
+
 pub(crate) fn install(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     let theme = Theme::global_mut(cx);

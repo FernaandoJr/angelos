@@ -1,14 +1,22 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Icon, Selectable, Sizable, TitleBar,
-    button::{Button, ButtonVariants},
+    Icon, Selectable, Sizable, TitleBar, WindowExt,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Input,
+    list::ListItem,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    spinner::Spinner,
+    switch::Switch,
+    tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::accounts::{Account, AccountId};
+use crate::accounts::{Account, AccountId, Provider};
+use crate::automatic_window::{self, Outcome};
+use crate::live::TurnStatus;
+use crate::settings::SettingsPage;
+use crate::updates::{UpdateCheck, UpdateCheckSource};
 use crate::workspace::{
     AgentState, CloseTab, CreateWorkspace, ExpandTerminal, FindTerminal, FocusOtherTerminal,
     Inspector, NextWorkspace, PreviousWorkspace, SearchAgents, ShowAccounts, SplitDirection,
@@ -16,8 +24,34 @@ use crate::workspace::{
 };
 
 use crate::theme::{
-    BORDER, CANVAS, CHROME, ERROR, HOVER, MUTED, SELECTED, SUCCESS, SURFACE, TEXT, WARNING,
+    BORDER, CANVAS, CHROME, ERROR, HOVER, MUTED, SELECTED, SUCCESS, SURFACE, TEXT, spacing,
 };
+
+const RAIL_WIDTH: Rems = rems(2.5);
+const PROFILE_MENU_INSET: Rems = rems(0.75);
+const MENU_ICON_COLUMN: Rems = rems(1.);
+
+fn navigation_rail(id: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(RAIL_WIDTH)
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .p(spacing::CONTROL_INSET)
+        .bg(rgb(CHROME))
+        .border_color(rgb(BORDER))
+}
+
+fn rail_button(id: &'static str, icon: LucideIcon, label: &'static str) -> Button {
+    icon_control(id, icon, label)
+        .w_full()
+        .h(rems(2.))
+        .p_0()
+        .items_center()
+        .justify_center()
+}
 
 #[derive(Clone)]
 struct SidebarDrag;
@@ -41,20 +75,6 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(16. * f32::from(self.ui_zoom()) / 100.));
         self.sync_project_dialog(window, cx);
-        if let Some(page) = self.settings_page {
-            return div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .bg(rgb(CHROME))
-                .text_color(rgb(TEXT))
-                .child(self.title_bar(cx))
-                .child(div().flex_1().min_h_0().child(self.settings_view(page, cx)))
-                .when(!self.layout.hide_usage_bar, |root| {
-                    root.child(self.usage_bar(cx))
-                })
-                .into_any_element();
-        }
         let compact = if window.viewport_size().width
             < crate::theme::ui_rem(720.).to_pixels(window.rem_size())
         {
@@ -62,6 +82,23 @@ impl Render for Workspace {
         } else {
             self.layout.sidebar_collapsed
         };
+        if let Some(page) = self.settings_page {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(rgb(CHROME))
+                .text_color(rgb(TEXT))
+                .child(self.title_bar())
+                .child(
+                    div().flex().flex_1().min_h_0().child(self.app_rail(compact, cx)).child(
+                        div().flex().flex_col().flex_1().min_w_0().min_h_0()
+                            .child(self.settings_view(page, cx)),
+                    ),
+                )
+                .child(self.status_bar(cx))
+                .into_any_element();
+        }
         let workspace = div()
             .key_context("Angelos")
             .track_focus(&self.focus)
@@ -114,22 +151,22 @@ impl Render for Workspace {
                 |this, event: &DragMoveEvent<SidebarDrag>, window, cx| {
                     let scale = f32::from(this.ui_zoom()) / 100.;
                     let max =
-                        (window.viewport_size().width.as_f32() / scale - 430.).clamp(200., 360.);
+                        (window.viewport_size().width.as_f32() / scale - 510.).clamp(200., 360.);
+                    let rail_width = RAIL_WIDTH.to_pixels(window.rem_size()).as_f32();
                     this.layout.sidebar_width =
-                        Some((event.event.position.x.as_f32() / scale).clamp(200., max));
+                        Some(((event.event.position.x.as_f32() - rail_width) / scale).clamp(200., max));
                     cx.notify();
                 },
             ))
             .on_drop(cx.listener(|this, _: &SidebarDrag, _, cx| this.persist(cx)))
-            .child(self.sidebar(compact, cx))
+            .child(self.app_rail(compact, cx))
             .when(!compact, |root| {
-                root.child(
+                root.child(self.sidebar(cx)).child(
                     div()
                         .id("sidebar-resize")
                         .w(crate::theme::ui_rem(4.))
                         .flex_shrink_0()
                         .cursor_col_resize()
-                        .hover(|style| style.bg(rgb(BORDER)))
                         .on_drag(SidebarDrag, |drag, _, _, cx| cx.new(|_| drag.clone())),
                 )
             })
@@ -139,12 +176,11 @@ impl Render for Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.tab_bar(cx))
+                    .child(self.tab_bar(window, cx))
                     .children(self.error.iter().filter(|_| !self.project_dialog_open).map(
                         |error| {
                             div()
-                                .px_4()
-                                .py_2()
+                                .p(spacing::SIDEBAR_INSET)
                                 .text_sm()
                                 .text_color(rgb(ERROR))
                                 .child(error.clone())
@@ -161,61 +197,46 @@ impl Render for Workspace {
             .when(self.git_preview.is_some(), |root| {
                 root.child(self.git_sidebar(compact, cx))
             })
-            .when(
-                self.git_preview.is_none() && self.selected_project.is_some(),
-                |root| {
-                    root.child(
-                        div()
-                            .flex_shrink_0()
-                            .border_l_1()
-                            .border_color(rgb(BORDER))
-                            .p_1()
-                            .child(
-                                icon_control(
-                                    "open-git-sidebar",
-                                    LucideIcon::PanelRightOpen,
-                                    "Abrir painel Git",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        if let Some(project) = this
-                                            .projects
-                                            .iter()
-                                            .find(|project| {
-                                                Some(project.id) == this.selected_project
-                                            })
-                                            .cloned()
-                                        {
-                                            let path = this
-                                                .layout
-                                                .selected_checkout
-                                                .as_deref()
-                                                .unwrap_or(&project.primary_checkout);
-                                            let path = project.current_checkout(path).to_owned();
-                                            this.inspect_checkout(project, path, window, cx);
-                                        }
-                                    },
-                                )),
-                            ),
-                    )
-                },
-            );
+            .child(self.git_rail(cx));
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(CHROME))
             .text_color(rgb(TEXT))
-            .child(self.title_bar(cx))
+            .child(self.title_bar())
             .child(div().flex_1().min_h_0().child(workspace))
-            .when(!self.layout.hide_usage_bar, |root| {
-                root.child(self.usage_bar(cx))
-            })
+            .child(self.status_bar(cx))
             .into_any_element()
     }
 }
 
 impl Workspace {
+    fn status_bar(&self, cx: &Context<Self>) -> Div {
+        div()
+            .h(crate::theme::ui_rem(24.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_between()
+            .p(spacing::CONTROL_INSET)
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(CHROME))
+            .child(div().h_full().children((!self.layout.hide_usage_bar).then(|| self.usage_bar(cx))))
+            .child(
+                div().flex_shrink_0().text_xs().text_color(rgb(MUTED))
+                    .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+            )
+    }
+
+    fn close_git_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.git_preview = None;
+        self.git_diff_file = None;
+        self.git_panel_open = false;
+        self.persist(cx);
+    }
+
     fn git_sidebar(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
         div()
             .w(crate::theme::ui_rem(if compact { 275. } else { 344. }))
@@ -228,8 +249,8 @@ impl Workspace {
             .border_color(rgb(BORDER))
             .child(
                 div()
-                    .h(crate::theme::ui_rem(36.))
-                    .px_3()
+                    .min_h(crate::theme::ui_rem(36.))
+                    .p(spacing::SIDEBAR_INSET)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -259,10 +280,7 @@ impl Workspace {
                             "Recolher painel Git",
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.git_preview = None;
-                            this.git_diff_file = None;
-                            this.git_panel_open = false;
-                            this.persist(cx);
+                            this.close_git_sidebar(cx);
                         })),
                     ),
             )
@@ -276,7 +294,7 @@ impl Workspace {
             )
     }
 
-    fn title_bar(&self, cx: &Context<Self>) -> TitleBar {
+    fn title_bar(&self) -> TitleBar {
         TitleBar::new()
             .flex_shrink_0()
             .bg(rgb(CHROME))
@@ -289,17 +307,6 @@ impl Workspace {
                     .h_full()
                     .px_2()
                     .child(
-                        icon_control(
-                            "toggle-sidebar",
-                            LucideIcon::PanelLeft,
-                            "Alternar barra lateral",
-                        )
-                        .tooltip("Alternar barra lateral")
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)),
-                        ),
-                    )
-                    .child(
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -308,7 +315,181 @@ impl Workspace {
             )
     }
 
-    fn sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn local_profile_avatar(&self, size: Rems) -> Div {
+        profile_avatar(
+            &self.layout.local_profile_name,
+            self.local_profile_photo.clone(),
+            size,
+        )
+    }
+
+    fn app_rail(&self, collapsed: bool, cx: &Context<Self>) -> impl IntoElement {
+        let name = self.layout.local_profile_name.clone();
+        let email = self.layout.local_profile_email.clone();
+        let checking_updates = matches!(self.update_check, UpdateCheck::Checking);
+        let photo = self.local_profile_photo.clone();
+        let target = cx.weak_entity();
+        let profiles = action_button("rail-profiles")
+            .custom(ButtonCustomVariant::new(cx))
+            .small()
+            .compact()
+            .p_0()
+            .size(rems(1.5))
+            .rounded_full()
+            .items_center()
+            .justify_center()
+            .accessibility_label("Perfil")
+            .child(self.local_profile_avatar(rems(1.5)))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, _| {
+                let name = name.clone();
+                let email = email.clone();
+                let photo = photo.clone();
+                let mut menu = menu
+                    .max_w(rems(17.).to_pixels(window.rem_size()))
+                    .item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(PROFILE_MENU_INSET)
+                                // The header starts in the icon column reserved by PopupMenu.
+                                .ml(-MENU_ICON_COLUMN)
+                                .py_1()
+                                .child(profile_avatar(&name, photo.clone(), rems(1.75)))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div().truncate().font_weight(FontWeight::SEMIBOLD)
+                                                .child(if name.is_empty() {
+                                                    "Angelos".to_owned()
+                                                } else {
+                                                    name.clone()
+                                                }),
+                                        )
+                                        .when(!email.is_empty(), |header| {
+                                            header.child(
+                                                div().truncate().text_xs().text_color(rgb(MUTED))
+                                                    .child(email.clone()),
+                                            )
+                                        }),
+                                )
+                        })
+                        .disabled(true),
+                    )
+                    .separator();
+                for (label, icon, page) in [
+                    ("Configurações", LucideIcon::Settings, SettingsPage::General),
+                    (
+                        "Atalhos de teclado",
+                        LucideIcon::Keyboard,
+                        SettingsPage::Shortcuts,
+                    ),
+                ] {
+                    let target = target.clone();
+                    menu = menu.item(
+                        profile_menu_action(label, icon, true, false)
+                            .on_click(move |_, window, cx| {
+                                let _ = target.update(cx, |this, cx| {
+                                    this.show_settings_page(page, window, cx)
+                                });
+                            }),
+                    );
+                    if page == SettingsPage::General {
+                        menu = menu.separator();
+                    }
+                }
+                let updates = target.clone();
+                let restart = target.clone();
+                let menu = menu.item(
+                    PopupMenuItem::new("Onboarding")
+                        .icon(Icon::default().path(LucideIcon::Map.asset_path()))
+                        .disabled(true),
+                );
+                let menu = [
+                    ("Changelog", LucideIcon::ScrollText, "https://github.com/FernaandoJr/angelos/releases"),
+                    ("Docs", LucideIcon::BookOpen, "https://github.com/FernaandoJr/angelos/tree/main/docs"),
+                    ("GitHub", LucideIcon::GitBranch, "https://github.com/FernaandoJr/angelos"),
+                ].into_iter().fold(menu, |menu, (label, icon, url)| {
+                    menu.item(profile_menu_action(label, icon, true, true)
+                        .on_click(move |_, _, cx| cx.open_url(url)))
+                });
+                menu.separator()
+                    .item(
+                        profile_menu_action(
+                            if checking_updates { "Verificando atualizações…" } else { "Verificar atualizações" },
+                            LucideIcon::RefreshCw,
+                            !checking_updates,
+                            false,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = updates.update(cx, |this, cx| {
+                                this.check_updates(UpdateCheckSource::ProfileMenu, window, cx);
+                            });
+                        }),
+                    )
+                    .item(
+                        profile_menu_action("Reiniciar app", LucideIcon::RotateCw, true, false)
+                            .on_click(move |_, window, cx| {
+                                let _ = restart.update(cx, |this, cx| {
+                                    this.persist(cx);
+                                    crate::diagnostics::event("workspace.restart", serde_json::json!({}));
+                                });
+                                window.defer(cx, |_, cx| cx.restart());
+                            }),
+                    )
+            });
+        navigation_rail("app-rail")
+            .justify_between()
+            .border_r_1()
+            .child(
+                rail_button("rail-workspaces", LucideIcon::Layers, "Workspaces")
+                    .selected(!collapsed && self.settings_page.is_none())
+                    .tooltip("Workspaces")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.settings_page.is_some() {
+                            this.settings(window, cx);
+                            if collapsed {
+                                this.toggle_sidebar(window, cx);
+                            }
+                        } else {
+                            this.toggle_sidebar(window, cx);
+                        }
+                    })),
+            )
+            .child(profiles)
+    }
+
+    fn git_rail(&self, cx: &Context<Self>) -> impl IntoElement {
+        navigation_rail("git-rail")
+            .border_l_1()
+            .child(
+                rail_button("rail-git", LucideIcon::GitBranch, "Controle de versão")
+                    .selected(self.git_preview.is_some())
+                    .tooltip(if self.selected_project.is_some() {
+                        "Controle de versão"
+                    } else {
+                        "Selecione um projeto para abrir o Git"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.git_preview.is_some() {
+                            this.close_git_sidebar(cx);
+                        } else if let Some(project) = this.projects.iter()
+                            .find(|project| Some(project.id) == this.selected_project)
+                            .cloned()
+                        {
+                            let path = this.layout.selected_checkout.as_deref()
+                                .unwrap_or(&project.primary_checkout);
+                            let path = project.current_checkout(path).to_owned();
+                            this.inspect_checkout(project, path, window, cx);
+                        }
+                    })),
+            )
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let workspace = cx.weak_entity();
         let projects = self.projects.clone();
@@ -348,71 +529,51 @@ impl Workspace {
                 })
             });
         div()
-            .w(crate::theme::ui_rem(if compact {
-                54.
-            } else {
-                self.layout.sidebar_width.unwrap_or(248.)
-            }))
+            .w(crate::theme::ui_rem(
+                self.layout.sidebar_width.unwrap_or(248.),
+            ))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .bg(rgb(CHROME))
             .border_r_1()
             .border_color(rgb(BORDER))
-            .when(!compact, |sidebar| {
-                sidebar.child(div().mx_3().mt_3().mb_3().child(Input::new(&self.search)))
-            })
+            .child(div().p(spacing::SIDEBAR_INSET).child(Input::new(&self.search)))
             .child(
                 div()
                     .id("agent-list")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_2()
+                    .px(spacing::SIDEBAR_INSET)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .px_2()
-                            .when(!compact, |row| {
-                                row.child(div().text_xs().text_color(rgb(MUTED)).child("Projetos"))
-                            })
+                            .p(spacing::SIDEBAR_INSET)
+                            .child(div().text_xs().text_color(rgb(MUTED)).child("Projetos"))
                             .child(add_project),
                     )
-                    .when(!compact, |list| {
-                        list.children(
-                            self.projects
-                                .iter()
-                                .filter(|project| project.name.to_lowercase().contains(&query))
-                                .map(|project| self.project_sidebar_row(project, cx)),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .pt_2()
-                                .pb_1()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child("Agentes"),
-                        )
-                    })
+                    .children(
+                        self.projects
+                            .iter()
+                            .filter(|project| project.name.to_lowercase().contains(&query))
+                            .map(|project| self.project_sidebar_row(project, cx)),
+                    )
+                    .child(
+                        div()
+                            .p(spacing::SIDEBAR_INSET)
+                            .text_xs()
+                            .text_color(rgb(MUTED))
+                            .child("Agentes"),
+                    )
                     .children(
                         self.accounts
                             .iter()
-                            .filter(|account| {
-                                compact || account.name.to_lowercase().contains(&query)
-                            })
-                            .map(|account| self.agent_row(account, compact, cx)),
+                            .filter(|account| account.name.to_lowercase().contains(&query))
+                            .map(|account| self.agent_row(account, cx)),
                     ),
-            )
-            .child(
-                div().p_2().border_t_1().border_color(rgb(BORDER)).child(
-                    icon_control("accounts", LucideIcon::Settings, "Configurações")
-                        .when(!compact, |button| button.label("Configurações"))
-                        .tooltip("Configurações")
-                        .on_click(cx.listener(|this, _, window, cx| this.settings(window, cx))),
-                ),
             )
     }
 
@@ -426,143 +587,92 @@ impl Workspace {
         let menu_project = project.clone();
         let target = cx.weak_entity();
         let expanded = self.expanded_projects.contains(&id);
+        const PROJECT_ROW_GROUP: &str = "project-row";
+        let selected = self.layout.selected_project == Some(id);
+        let archive_count = self
+            .archive_counts
+            .get(&id)
+            .copied()
+            .filter(|count| *count > 0);
         div()
             .mb_2()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                ListItem::new(SharedString::from(format!("project-{id}")))
+                    .group(PROJECT_ROW_GROUP)
+                    .accessibility_label(project.name.clone())
+                    .cursor_pointer()
+                    .min_h(rems(2.))
+                    .p(spacing::SIDEBAR_INSET)
+                    .text_sm()
+                    .line_height(rems(1.25))
+                    .rounded_md()
+                    .selected(selected)
                     .child(
                         div()
-                            .id(SharedString::from(format!("project-{id}")))
-                            .flex_1()
-                            .min_w_0()
-                            .cursor_pointer()
-                            .rounded_md()
-                            .px_2()
-                            .py_1()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .hover(|row| row.bg(rgb(HOVER)))
+                            .min_w_0()
+                            .gap_1p5()
                             .child(
-                                Icon::default()
-                                    .path(
-                                        (if expanded {
-                                            LucideIcon::ChevronDown
-                                        } else {
-                                            LucideIcon::ChevronRight
-                                        })
-                                        .asset_path(),
-                                    )
-                                    .size(px(13.)),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(
+                                        Icon::default()
+                                            .path(
+                                                (if expanded {
+                                                    LucideIcon::ChevronDown
+                                                } else {
+                                                    LucideIcon::ChevronRight
+                                                })
+                                                .asset_path(),
+                                            )
+                                            .size(crate::theme::ui_rem(14.)),
+                                    ),
                             )
                             .child(
                                 div()
+                                    .min_w_0()
                                     .truncate()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(project.name.clone()),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if !this.expanded_projects.remove(&id) {
-                                    this.expanded_projects.insert(id);
-                                    this.refresh_project(row_project.clone(), window, cx);
-                                }
-                                cx.notify();
-                            })),
+                            ),
                     )
-                    .when_some(
-                        self.archive_counts
-                            .get(&id)
-                            .copied()
-                            .filter(|count| *count > 0),
-                        |row, count| {
-                            let project = project.clone();
-                            row.child(
-                                icon_control(
-                                    SharedString::from(format!("scan-{id}")),
-                                    LucideIcon::Archive,
-                                    "Revisar sugestões",
-                                )
-                                .label(count.to_string())
-                                .tooltip("Revisar sugestões de arquivamento")
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.review_archive_batch(project.clone(), window, cx)
-                                    },
-                                )),
-                            )
-                        },
-                    )
-                    .child(
-                        icon_control(
-                            SharedString::from(format!("project-menu-{id}")),
-                            LucideIcon::Ellipsis,
-                            "Ações do projeto",
-                        )
-                        .dropdown_menu_with_anchor(
-                            Anchor::TopRight,
-                            move |menu, _, _| {
-                                let create = target.clone();
-                                let edit = target.clone();
-                                let import = target.clone();
-
-                                let hide = target.clone();
-                                let archives = target.clone();
-                                let batch = target.clone();
-                                let new_project = menu_project.clone();
-                                let edit_project = menu_project.clone();
-                                let archive_project = menu_project.clone();
-                                let batch_project = menu_project.clone();
-                                menu.item(PopupMenuItem::new("Novo workspace…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = create.update(cx, |this, cx| {
-                                            this.begin_project_worktree(
-                                                new_project.clone(),
-                                                window,
-                                                cx,
-                                            )
-                                        });
-                                    },
-                                ))
-                                .item(PopupMenuItem::new("Preferências…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = edit.update(cx, |this, cx| {
-                                            this.select_project(edit_project.clone(), window, cx);
-                                            this.edit_project_preferences(
-                                                &edit_project,
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ))
-                                .item(PopupMenuItem::new("Importar worktree…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = import.update(cx, |this, cx| {
-                                            this.import_project_checkout(id, window, cx)
-                                        });
-                                    },
-                                ))
-                                .item(PopupMenuItem::new("Arquivados e ausentes…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = archives.update(cx, |this, cx| {
-                                            this.select_project(
-                                                archive_project.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                            this.show_archived = true;
-                                            cx.notify();
-                                        });
-                                    },
-                                ))
-                                .item(
-                                    PopupMenuItem::new("Revisar arquivamento em lote…").on_click(
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if !this.expanded_projects.remove(&id) {
+                            this.expanded_projects.insert(id);
+                            this.refresh_project(row_project.clone(), window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .suffix(move |_, cx| {
+                        let target = target.clone();
+                        let menu_project = menu_project.clone();
+                        div()
+                            .id(SharedString::from(format!("project-actions-{id}")))
+                            .flex()
+                            .items_center()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .when_some(archive_count, |actions, count| {
+                                let target = target.clone();
+                                let project = menu_project.clone();
+                                actions.child(
+                                    icon_control(
+                                        SharedString::from(format!("scan-{id}")),
+                                        LucideIcon::Archive,
+                                        "Revisar sugestões",
+                                    )
+                                    .custom(ButtonCustomVariant::new(cx))
+                                    .xsmall()
+                                    .label(count.to_string())
+                                    .tooltip("Revisar sugestões de arquivamento")
+                                    .on_click(
                                         move |_, window, cx| {
-                                            let _ = batch.update(cx, |this, cx| {
+                                            let _ = target.update(cx, |this, cx| {
                                                 this.review_archive_batch(
-                                                    batch_project.clone(),
+                                                    project.clone(),
                                                     window,
                                                     cx,
                                                 )
@@ -570,24 +680,150 @@ impl Workspace {
                                         },
                                     ),
                                 )
-                                .item(
-                                    PopupMenuItem::new("Ocultar da barra lateral").on_click(
-                                        move |_, window, cx| {
-                                            let _ = hide.update(cx, |this, cx| {
-                                                this.hide_project(id, window, cx)
-                                            });
-                                        },
+                            })
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("project-menu-action-{id}")))
+                                    .when(!selected, |action| {
+                                        action
+                                            .invisible()
+                                            .group_hover(PROJECT_ROW_GROUP, |style| style.visible())
+                                    })
+                                    .child(
+                                        icon_control(
+                                            SharedString::from(format!("project-menu-{id}")),
+                                            LucideIcon::Ellipsis,
+                                            "Ações do projeto",
+                                        )
+                                        .custom(ButtonCustomVariant::new(cx))
+                                        .xsmall()
+                                        .tooltip("Ações do projeto")
+                                        .dropdown_menu_with_anchor(
+                                            Anchor::TopRight,
+                                            move |menu, _, _| {
+                                                let create = target.clone();
+                                                let edit = target.clone();
+                                                let import = target.clone();
+
+                                                let hide = target.clone();
+                                                let archives = target.clone();
+                                                let batch = target.clone();
+                                                let new_project = menu_project.clone();
+                                                let edit_project = menu_project.clone();
+                                                let archive_project = menu_project.clone();
+                                                let batch_project = menu_project.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new("Novo workspace…")
+                                                        .icon(Icon::default().path(
+                                                            LucideIcon::GitBranchPlus.asset_path(),
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                create.update(cx, |this, cx| {
+                                                                    this.begin_project_worktree(
+                                                                        new_project.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    )
+                                                                });
+                                                        }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Preferências…")
+                                                        .icon(Icon::default().path(
+                                                            LucideIcon::Settings.asset_path(),
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = edit.update(cx, |this, cx| {
+                                                                this.select_project(
+                                                                    edit_project.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                                this.edit_project_preferences(
+                                                                    &edit_project,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Importar worktree…")
+                                                        .icon(Icon::default().path(
+                                                            LucideIcon::FolderInput.asset_path(),
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                import.update(cx, |this, cx| {
+                                                                    this.import_project_checkout(
+                                                                        id, window, cx,
+                                                                    )
+                                                                });
+                                                        }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Arquivados e ausentes…")
+                                                        .icon(
+                                                            Icon::default().path(
+                                                                LucideIcon::Archive.asset_path(),
+                                                            ),
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                archives.update(cx, |this, cx| {
+                                                                    this.select_project(
+                                                                        archive_project.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                    this.show_archived = true;
+                                                                    cx.notify();
+                                                                });
+                                                        }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new(
+                                                        "Revisar arquivamento em lote…",
+                                                    )
+                                                    .icon(
+                                                        Icon::default().path(
+                                                            LucideIcon::ListChecks.asset_path(),
+                                                        ),
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = batch.update(cx, |this, cx| {
+                                                            this.review_archive_batch(
+                                                                batch_project.clone(),
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        });
+                                                    }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new("Ocultar da barra lateral")
+                                                        .icon(
+                                                            Icon::default().path(
+                                                                LucideIcon::EyeOff.asset_path(),
+                                                            ),
+                                                        )
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = hide.update(cx, |this, cx| {
+                                                                this.hide_project(id, window, cx)
+                                                            });
+                                                        }),
+                                                )
+                                            },
+                                        ),
                                     ),
-                                )
-                            },
-                        ),
-                    ),
+                            )
+                    }),
             )
             .when(expanded, |row| {
                 row.child(
                     div()
-                        .ml_3()
-                        .pl_2()
+                        .ml(spacing::SIDEBAR_INDENT)
                         .children(match self.project_checkouts.get(&id) {
                             Some(Ok(checkouts)) => checkouts
                                 .iter()
@@ -625,6 +861,7 @@ impl Workspace {
         checkout: &crate::git::Checkout,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        const WORKSPACE_CARD_GROUP: &str = "workspace-card";
         let id = project.id;
         let path = checkout.path.clone();
         let menu_path = path.clone();
@@ -686,28 +923,33 @@ impl Workspace {
         };
         let title = label;
         let header = div()
+            .id(SharedString::from(format!("checkout-header-{id}-{index}")))
+            .group(WORKSPACE_CARD_GROUP)
             .flex()
             .items_center()
-            .gap_1()
+            .gap_2()
+            .p(spacing::SIDEBAR_INSET)
+            .rounded_md()
+            .when(available && !active, |row| {
+                row.hover(|row| row.bg(rgb(HOVER)))
+            })
             .child(
                 div()
                     .id(SharedString::from(format!("checkout-{id}-{index}")))
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
                     .flex_col()
                     .items_start()
                     .gap_1()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_1p5()
                             .w_full()
+                            .text_sm()
+                            .line_height(rems(1.25))
                             .child(
                                 div()
                                     .min_w_0()
@@ -723,6 +965,7 @@ impl Workspace {
                                         .px_1()
                                         .bg(rgb(CHROME))
                                         .text_size(crate::theme::ui_rem(10.))
+                                        .line_height(rems(1.))
                                         .text_color(rgb(MUTED))
                                         .child(badge),
                                 )
@@ -731,20 +974,22 @@ impl Workspace {
                     .child(
                         div()
                             .flex()
-                            .gap_1()
+                            .gap_1p5()
                             .w_full()
                             .items_center()
+                            .text_xs()
+                            .line_height(rems(1.))
                             .text_color(rgb(MUTED))
                             .child(
                                 Icon::default()
                                     .path(LucideIcon::GitBranch.asset_path())
-                                    .size(px(11.)),
+                                    .size(crate::theme::ui_rem(12.))
+                                    .flex_shrink_0(),
                             )
                             .child(div().truncate().child(branch)),
                     )
                     .when(available, |row| {
                         row.cursor_pointer()
-                            .hover(|row| row.bg(rgb(HOVER)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_checkout_terminal(
                                     open_project.clone(),
@@ -771,6 +1016,8 @@ impl Workspace {
                             "Abrir agente padrão",
                         )
                         .tooltip(format!("Abrir {}", agent.name))
+                        .custom(ButtonCustomVariant::new(cx))
+                        .xsmall()
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.open_checkout_agent(
@@ -785,86 +1032,105 @@ impl Workspace {
                     )
                 })
                 .child(
-                    icon_control(
-                        SharedString::from(format!("checkout-menu-{id}-{index}")),
-                        LucideIcon::Ellipsis,
-                        "Ações do workspace",
-                    )
-                    .dropdown_menu_with_anchor(
-                        Anchor::TopRight,
-                        move |menu, _, _| {
-                            let archive = target.clone();
-                            let archive_project = menu_project.clone();
-                            let archive_path = menu_path.clone();
-                            let menu = if can_archive {
-                                menu.item(PopupMenuItem::new("Arquivar…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = archive.update(cx, |this, cx| {
-                                            this.select_project(
-                                                archive_project.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                            this.preview_archive(
-                                                archive_project.clone(),
-                                                archive_path.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ))
-                            } else {
-                                menu
-                            };
-                            let menu = std::iter::once((
-                                "Mostrar no gerenciador de arquivos".to_owned(),
-                                None,
-                            ))
-                            .chain(
-                                editor_apps.iter().map(|app| {
-                                    (format!("Abrir com {}", app.name), Some(app.clone()))
-                                }),
+                    div()
+                        .id(SharedString::from(format!(
+                            "checkout-menu-action-{id}-{index}"
+                        )))
+                        .flex_shrink_0()
+                        .when(!active, |action| {
+                            action
+                                .invisible()
+                                .group_hover(WORKSPACE_CARD_GROUP, |style| style.visible())
+                        })
+                        .child(
+                            icon_control(
+                                SharedString::from(format!("checkout-menu-{id}-{index}")),
+                                LucideIcon::Ellipsis,
+                                "Ações do workspace",
                             )
-                            .fold(menu, |menu, (label, editor)| {
-                                let target = target.clone();
-                                let project = menu_project.clone();
-                                let path = menu_path.clone();
-                                menu.item(PopupMenuItem::new(label).on_click(
-                                    move |_, window, cx| {
-                                        let _ = target.update(cx, |this, cx| {
-                                            this.open_checkout_externally(
-                                                project.clone(),
-                                                path.clone(),
-                                                editor.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ))
-                            });
-                            accounts.iter().fold(menu, |menu, account| {
-                                let target = target.clone();
-                                let path = menu_path.clone();
-                                let account_id = account.id.clone();
-                                menu.item(
-                                    PopupMenuItem::new(format!("Abrir agente · {}", account.name))
-                                        .on_click(move |_, window, cx| {
-                                            let _ = target.update(cx, |this, cx| {
-                                                this.open_checkout_agent(
-                                                    id,
-                                                    path.clone(),
-                                                    account_id.clone(),
-                                                    window,
-                                                    cx,
-                                                )
-                                            });
-                                        }),
-                                )
-                            })
-                        },
-                    ),
+                            .custom(ButtonCustomVariant::new(cx))
+                            .xsmall()
+                            .tooltip("Ações do workspace")
+                            .dropdown_menu_with_anchor(
+                                Anchor::TopRight,
+                                move |menu, _, _| {
+                                    let archive = target.clone();
+                                    let archive_project = menu_project.clone();
+                                    let archive_path = menu_path.clone();
+                                    let menu = if can_archive {
+                                        menu.item(PopupMenuItem::new("Arquivar…").on_click(
+                                            move |_, window, cx| {
+                                                let _ = archive.update(cx, |this, cx| {
+                                                    this.select_project(
+                                                        archive_project.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                    this.preview_archive(
+                                                        archive_project.clone(),
+                                                        archive_path.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                });
+                                            },
+                                        ))
+                                    } else {
+                                        menu
+                                    };
+                                    let menu = std::iter::once((
+                                        "Mostrar no gerenciador de arquivos".to_owned(),
+                                        None,
+                                    ))
+                                    .chain(editor_apps.iter().map(|app| {
+                                        (format!("Abrir com {}", app.name), Some(app.clone()))
+                                    }))
+                                    .fold(
+                                        menu,
+                                        |menu, (label, editor)| {
+                                            let target = target.clone();
+                                            let project = menu_project.clone();
+                                            let path = menu_path.clone();
+                                            menu.item(PopupMenuItem::new(label).on_click(
+                                                move |_, window, cx| {
+                                                    let _ = target.update(cx, |this, cx| {
+                                                        this.open_checkout_externally(
+                                                            project.clone(),
+                                                            path.clone(),
+                                                            editor.clone(),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                },
+                                            ))
+                                        },
+                                    );
+                                    accounts.iter().fold(menu, |menu, account| {
+                                        let target = target.clone();
+                                        let path = menu_path.clone();
+                                        let account_id = account.id.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(format!(
+                                                "Abrir agente · {}",
+                                                account.name
+                                            ))
+                                            .on_click(move |_, window, cx| {
+                                                let _ = target.update(cx, |this, cx| {
+                                                    this.open_checkout_agent(
+                                                        id,
+                                                        path.clone(),
+                                                        account_id.clone(),
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            }),
+                                        )
+                                    })
+                                },
+                            ),
+                        ),
                 )
             });
         div()
@@ -878,28 +1144,24 @@ impl Workspace {
                 card.children(sessions.into_iter().map(|(session, account)| {
                     let account_id = account.id.clone();
                     let path = checkout.path.clone();
-                    let live = self.layout.active_checkouts.get(&account_id) == Some(&session.id)
-                        && matches!(self.agents.get(&account_id), Some(AgentState::Ready { .. }));
+                    let status = (self.layout.active_checkouts.get(&account_id) == Some(&session.id))
+                        .then(|| self.agent_turn_status(&account_id))
+                        .unwrap_or_default();
                     div()
                         .id(SharedString::from(format!(
                             "checkout-session-{}",
                             session.id
                         )))
                         .cursor_pointer()
-                        .px_2()
-                        .py_1()
+                        .ml(spacing::SIDEBAR_INDENT)
+                        .p(spacing::CONTROL_INSET)
                         .flex()
                         .items_center()
                         .gap_2()
                         .text_xs()
                         .text_color(rgb(MUTED))
                         .hover(|row| row.bg(rgb(HOVER)))
-                        .child(div().size(px(6.)).rounded_full().bg(rgb(if live {
-                            SUCCESS
-                        } else {
-                            MUTED
-                        })))
-                        .child(div().truncate().child(account.name.clone()))
+                        .child(agent_title(account, status))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_checkout_agent(
                                 id,
@@ -913,7 +1175,15 @@ impl Workspace {
             })
     }
 
-    fn agent_row(&self, account: &Account, compact: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn agent_turn_status(&self, id: &AccountId) -> TurnStatus {
+        match self.agents.get(id) {
+            Some(AgentState::Ready { turn_status, .. }) => *turn_status,
+            _ => TurnStatus::Idle,
+        }
+    }
+
+    fn agent_row(&self, account: &Account, cx: &Context<Self>) -> impl IntoElement {
+        const AGENT_ROW_GROUP: &str = "agent-row";
         let id = account.id.clone();
         let selected = self.active.as_ref() == Some(&Tab::Agent(id.clone()));
         let status = match self.agents.get(&id) {
@@ -922,80 +1192,50 @@ impl Workspace {
             Some(AgentState::Failed(_)) => "Falha na sessão",
             None => "Sessão fechada",
         };
-        let status_color = match self.agents.get(&id) {
-            Some(AgentState::Starting { .. }) => WARNING,
-            Some(AgentState::Ready { .. }) => SUCCESS,
-            Some(AgentState::Failed(_)) => ERROR,
-            None => MUTED,
-        };
-        let label = if compact {
-            account
-                .name
-                .chars()
-                .next()
-                .map(|letter| letter.to_uppercase().to_string())
-                .unwrap_or_default()
-        } else {
-            account.name.clone()
-        };
         let menu = self.agent_menu(account, cx);
-        div()
-            .id((ElementId::from("agent-row"), SharedString::from(id.clone())))
-            .flex()
-            .items_center()
+        let trigger_menu = menu.clone();
+        let menu_id = SharedString::from(account.id.clone());
+        let status_tooltip = format!("{} · {status}", account.name);
+        ListItem::new((ElementId::from("agent-row"), SharedString::from(id.clone())))
+            .group(AGENT_ROW_GROUP)
+            .accessibility_label(account.name.clone())
+            .cursor_pointer()
             .my_0p5()
+            .min_h(rems(2.))
+            .p(spacing::SIDEBAR_INSET)
+            .text_sm()
             .rounded_md()
-            .when(selected, |row| row.bg(rgb(SELECTED)))
-            .when(!selected, |row| row.hover(|row| row.bg(rgb(HOVER))))
-            .when(!compact, |row| {
-                row.child(
-                    div()
-                        .ml_2()
-                        .size(px(6.))
-                        .flex_shrink_0()
-                        .rounded_full()
-                        .bg(rgb(status_color)),
-                )
-            })
-            .child(
-                div().flex_1().min_w_0().child(
-                    control(
-                        (
-                            ElementId::from("open-agent"),
-                            SharedString::from(id.clone()),
-                        ),
-                        "",
-                    )
-                    .accessibility_label(account.name.clone())
-                    .w_full()
-                    .child(
-                        div()
-                            .w_full()
-                            .truncate()
-                            .when(compact, |row| row.text_center())
-                            .child(label),
-                    )
-                    .overflow_hidden()
-                    .tooltip(format!("{} · {status}", account.name))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_agent(id.clone(), window, cx)
-                    })),
-                ),
+            .selected(selected)
+            .child(agent_title(account, self.agent_turn_status(&id)).w_full())
+            .tooltip(move |window, cx| Tooltip::new(status_tooltip.clone()).build(window, cx))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.open_agent(id.clone(), window, cx)),
             )
-            .when(!compact, |row| {
-                let menu = menu.clone();
-                row.child(
-                    icon_control(
-                        (
-                            ElementId::from("agent-menu"),
-                            SharedString::from(account.id.clone()),
-                        ),
-                        LucideIcon::Ellipsis,
-                        "Ações do agente",
+            .suffix(move |_, cx| {
+                let menu = trigger_menu.clone();
+                div()
+                    .id((ElementId::from("agent-menu-action"), menu_id.clone()))
+                    .flex()
+                    .items_center()
+                    .when(!selected, |action| {
+                        action
+                            .invisible()
+                            .group_hover(AGENT_ROW_GROUP, |style| style.visible())
+                    })
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        icon_control(
+                            (ElementId::from("agent-menu"), menu_id.clone()),
+                            LucideIcon::Ellipsis,
+                            "Ações do agente",
+                        )
+                        .custom(ButtonCustomVariant::new(cx))
+                        .xsmall()
+                        .tooltip("Ações do agente")
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
+                            menu(popup)
+                        }),
                     )
-                    .tooltip("Ações do agente")
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| menu(popup)),
-                )
             })
             .context_menu(move |popup, _, _| menu(popup))
     }
@@ -1015,15 +1255,16 @@ impl Workspace {
         move |popup| {
             let popup = if inspector_enabled {
                 [
-                    ("Histórico", Inspector::History),
-                    ("Atividade", Inspector::Activity),
+                    ("Histórico", LucideIcon::Clock, Inspector::History),
+                    ("Atividade", LucideIcon::Activity, Inspector::Activity),
                 ]
                 .into_iter()
-                .fold(popup, |popup, (label, pane)| {
+                .fold(popup, |popup, (label, icon, pane)| {
                     let weak = weak.clone();
                     let id = id.clone();
                     popup.item(
                         PopupMenuItem::new(label)
+                            .icon(Icon::default().path(icon.asset_path()))
                             .checked(inspector == Some(pane))
                             .on_click(move |_, window, cx| {
                                 let _ = weak.update(cx, |this, cx| {
@@ -1037,15 +1278,22 @@ impl Workspace {
                 popup
             };
             popup
-                .item(PopupMenuItem::new("Abrir sessão").on_click({
-                    let weak = weak.clone();
-                    let id = id.clone();
-                    move |_, window, cx| {
-                        let _ = weak.update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
-                    }
-                }))
+                .item(
+                    PopupMenuItem::new("Abrir sessão")
+                        .icon(Icon::default().path(LucideIcon::Terminal.asset_path()))
+                        .on_click({
+                            let weak = weak.clone();
+                            let id = id.clone();
+                            move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
+                            }
+                        }),
+                )
                 .item(
                     PopupMenuItem::new(if pinned { "Desafixar aba" } else { "Fixar aba" })
+                        .icon(Icon::default().path(
+                            if pinned { LucideIcon::PinOff } else { LucideIcon::Pin }.asset_path(),
+                        ))
                         .checked(pinned)
                         .on_click({
                             let weak = weak.clone();
@@ -1057,15 +1305,20 @@ impl Workspace {
                         }),
                 )
                 .separator()
-                .item(PopupMenuItem::new("Renomear").on_click({
-                    let weak = weak.clone();
-                    let id = id.clone();
-                    move |_, window, cx| {
-                        let _ = weak.update(cx, |this, cx| this.edit(id.clone(), window, cx));
-                    }
-                }))
+                .item(
+                    PopupMenuItem::new("Renomear")
+                        .icon(Icon::default().path(LucideIcon::Pencil.asset_path()))
+                        .on_click({
+                            let weak = weak.clone();
+                            let id = id.clone();
+                            move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| this.edit(id.clone(), window, cx));
+                            }
+                        }),
+                )
                 .item(
                     PopupMenuItem::new("Fechar aba")
+                        .icon(Icon::default().path(LucideIcon::X.asset_path()))
                         .disabled(pinned || !open)
                         .on_click({
                             let weak = weak.clone();
@@ -1079,7 +1332,12 @@ impl Workspace {
         }
     }
 
-    fn tab_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn tab_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        const TAB_GROUP: &str = "session-tab";
+        const TITLE_WIDTH: Rems = rems(10.);
+        let font = window.text_style().font();
+        let font_size = rems(0.875).to_pixels(window.rem_size());
+        let title_width = TITLE_WIDTH.to_pixels(window.rem_size());
         div()
             .id("session-tabs")
             .h(crate::theme::ui_rem(46.))
@@ -1092,46 +1350,102 @@ impl Workspace {
             .border_b_1()
             .border_color(rgb(BORDER))
             .children(self.tabs.iter().filter_map(|tab| {
-                let (id, name) = match tab {
-                    Tab::Agent(id) => (format!("agent-{id}"), self.agent(id)?.name.clone()),
+                let (id, name, account) = match tab {
+                    Tab::Agent(id) => {
+                        let account = self.agent(id)?;
+                        let label = match self.agents.get(id) {
+                            Some(AgentState::Ready { conversation_title: Some(title), .. }) => {
+                                title.trim().to_owned()
+                            }
+                            _ => "Conversa sem título".to_owned(),
+                        };
+                        (format!("agent-{id}"), label, Some(account))
+                    }
                     Tab::Terminal(id) => (
                         id.to_string(),
                         self.terminals.iter().find(|row| row.0 == *id)?.1.clone(),
+                        None,
                     ),
                 };
                 let id = SharedString::from(id);
                 let selected = self.active.as_ref() == Some(tab);
                 let select = tab.clone();
                 let close = tab.clone();
-                Some(
-                    div()
-                        .flex()
-                        .items_center()
-                        .flex_shrink_0()
-                        .rounded_md()
-                        .when(selected, |tab| tab.bg(rgb(SELECTED)))
-                        .child(
-                            control((ElementId::from("select-tab"), id.clone()), name)
-                                .max_w(crate::theme::ui_rem(200.))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.activate(select.clone(), window, cx)
-                                })),
+                let name = SharedString::from(name.split_whitespace().collect::<Vec<_>>().join(" "));
+                let run = TextRun {
+                    len: name.len(),
+                    font: font.clone(),
+                    color: rgb(TEXT).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let runs = [run];
+                let truncated = window
+                    .text_system()
+                    .shape_line(name.clone(), font_size, &runs, None)
+                    .width > title_width;
+                let title = div().min_w_0().max_w(TITLE_WIDTH).truncate().child(name.clone());
+                let label = match account {
+                    Some(account) => provider_title(
+                        account.provider(),
+                        self.agent_turn_status(&account.id),
+                        title,
+                    ),
+                    None => title,
+                };
+                let content = div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_1()
+                    .child(label)
+                    .when(!self.is_pinned(tab), |content| {
+                        content.child(
+                            div()
+                                .id((ElementId::from("close-tab-action"), id.clone()))
+                                .flex()
+                                .items_center()
+                                .flex_shrink_0()
+                                .when(!selected, |action| {
+                                    action.invisible().group_hover(TAB_GROUP, |style| style.visible())
+                                })
+                                .child(
+                                    icon_control(
+                                        (ElementId::from("close-tab"), id.clone()),
+                                        LucideIcon::X,
+                                        "Fechar aba",
+                                    )
+                                    .custom(ButtonCustomVariant::new(cx))
+                                    .xsmall()
+                                    .tooltip("Fechar aba")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.close(close.clone(), window, cx);
+                                    })),
+                                ),
                         )
-                        .when(!self.is_pinned(tab), |tab| {
-                            tab.child(
-                                icon_control(
-                                    (ElementId::from("close-tab"), id),
-                                    LucideIcon::X,
-                                    "Fechar aba",
-                                )
-                                .tooltip("Fechar aba")
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.close(close.clone(), window, cx)
-                                    },
-                                )),
-                            )
-                        }),
+                    });
+                Some(
+                    ListItem::new((ElementId::from("select-tab"), id.clone()))
+                        .group(TAB_GROUP)
+                        .accessibility_label(name.clone())
+                        .when(truncated, |item| {
+                            item.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                        })
+                        .cursor_pointer()
+                        .flex_shrink_0()
+                        .h(rems(1.875))
+                        .p(spacing::CONTROL_INSET)
+                        .rounded_md()
+                        .text_sm()
+                        .line_height(rems(1.25))
+                        .selected(selected)
+                        .when(selected, |item| item.bg(rgb(SELECTED)))
+                        .child(content)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.activate(select.clone(), window, cx)
+                        })),
                 )
             }))
             .child(
@@ -1173,7 +1487,7 @@ impl Workspace {
                     .justify_end()
                     .border_b_1()
                     .border_color(rgb(BORDER))
-                    .px_2()
+                    .p(spacing::CONTROL_INSET)
                     .when(main.is_some() || split.is_some(), |bar| {
                         bar.child(self.terminal_search(cx))
                     })
@@ -1513,8 +1827,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_3()
-                    .py_2()
+                    .p(spacing::PANEL_INSET)
                     .child(div().text_sm().child(title))
                     .child(
                         icon_control(
@@ -1544,7 +1857,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_3()
+                    .p(spacing::PANEL_INSET)
                     .children(
                         details
                             .and_then(|details| details.error.as_ref())
@@ -1602,7 +1915,7 @@ impl Workspace {
                         .flex_wrap()
                         .items_center()
                         .gap_2()
-                        .py_2()
+                        .p(spacing::SIDEBAR_INSET)
                         .child(
                             div()
                                 .w(crate::theme::ui_rem(230.))
@@ -1668,6 +1981,21 @@ impl Workspace {
                                 }
                             })),
                         )
+                        .child(
+                            icon_control(
+                                (ElementId::from("automatic-usage-window"), SharedString::from(id.clone())),
+                                LucideIcon::Timer,
+                                "Configurar janela automática",
+                            )
+                            .selected(self.layout.automatic_usage_windows.contains_key(&id))
+                            .tooltip("Configurar janela automática")
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, window, cx| {
+                                    this.edit_usage_schedule(&id, window, cx);
+                                }
+                            })),
+                        )
                         .when_some(self.browser_logins.get(&id), |row, result| match result {
                             None => row.child(
                                 div()
@@ -1721,6 +2049,239 @@ impl Workspace {
                 })),
         )
     }
+
+    fn edit_usage_schedule(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.agent(id) else { return };
+        let home = account.home.clone();
+        let title = format!("Janela automática · {}", account.name);
+        let target = self.layout.usage_window_targets.get(id).copied();
+        let input = cx.new(|cx| {
+            let mut input = gpui_kit::component::input::InputState::new(window, cx).placeholder("23:00");
+            if let Some(target) = target {
+                input.set_value(format!("{:02}:{:02}", target / 60, target % 60), window, cx);
+            }
+            input
+        });
+        self.usage_schedule_error = None;
+        let id = id.clone();
+        let owner = cx.weak_entity();
+        let dialog_id = id.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let height = window.viewport_size().height * 0.68;
+            let body = owner.update(cx, |this, cx| {
+                this.agent(&dialog_id)
+                    .map(|account| this.usage_schedule_panel(account, &input, cx))
+            }).ok().flatten();
+            dialog.centered()
+                .w(px(520.).min(window.viewport_size().width * 0.9))
+                .overlay(true)
+                .keyboard(true)
+                .overlay_closable(true)
+                .close_button(true)
+                .title(title.clone())
+                .on_ok(|_, _, _| false)
+                .child(
+                    div().id("usage-schedule-dialog-content").max_h(height)
+                        .overflow_y_scroll().children(body),
+                )
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move { automatic_window::history(&home) }).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if let Ok(records) = result {
+                    this.usage_schedule_history.entry(id).or_insert(records);
+                    cx.notify();
+                }
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn usage_schedule_panel(
+        &self,
+        account: &Account,
+        input: &Entity<gpui_kit::component::input::InputState>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = account.id.clone();
+        let enabled = self.layout.automatic_usage_windows.contains_key(&id);
+        let target = self.layout.usage_window_targets.get(&id).copied();
+        let immediate = enabled && target.is_none();
+        let switch_id = id.clone();
+        let save_id = id.clone();
+        let stop_id = id.clone();
+        let input = input.clone();
+        div().flex().flex_col().gap_3()
+            .child(
+                Switch::new("usage-window-immediate")
+                    .label("Enviar assim que a janela terminar")
+                    .checked(immediate)
+                    .cursor_pointer()
+                    .on_change(cx.listener(move |this, enabled: &bool, _, cx| {
+                        this.layout.usage_window_targets.remove(&switch_id);
+                        if *enabled {
+                            this.layout.automatic_usage_windows.insert(switch_id.clone(), crate::usage::now());
+                        } else {
+                            this.layout.automatic_usage_windows.remove(&switch_id);
+                        }
+                        this.usage_schedule_error = None;
+                        this.persist(cx);
+                    })),
+            )
+            .when(!immediate, |panel| {
+                panel.child(
+                    div().flex().flex_col().gap_2()
+                        .p(spacing::PANEL_INSET)
+                        .rounded_md().border_1().border_color(rgb(BORDER))
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Horário-alvo"))
+                        .child(div().text_xs().text_color(rgb(MUTED)).child(
+                            "O Angelos usa o horário do computador e checa a cada 5 horas antes do alvo.",
+                        ))
+                        .child(div().flex().flex_wrap().items_center().gap_2()
+                            .child(div().w(rems(5.)).child(Input::new(&input)))
+                            .child(
+                                action_button("save-usage-window-target")
+                                    .small().primary().label("Salvar horário")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let value = input.read(cx).value();
+                                        let Some(minute) = automatic_window::parse_target(value.trim()) else {
+                                            this.usage_schedule_error = Some("Use um horário de 00:00 a 23:59.".into());
+                                            cx.notify();
+                                            return;
+                                        };
+                                        this.layout.usage_window_targets.insert(save_id.clone(), minute);
+                                        this.layout.automatic_usage_windows.insert(save_id.clone(), crate::usage::now());
+                                        this.usage_schedule_error = None;
+                                        this.persist(cx);
+                                    })),
+                            )
+                            .when_some(target.filter(|_| enabled), |row, minute| {
+                                row.child(div().text_xs().text_color(rgb(MUTED))
+                                    .child(format!("Ativo às {:02}:{:02}", minute / 60, minute % 60)))
+                                   .child(control("stop-usage-window-target", "Desativar")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.layout.usage_window_targets.remove(&stop_id);
+                                            this.layout.automatic_usage_windows.remove(&stop_id);
+                                            this.usage_schedule_error = None;
+                                            this.persist(cx);
+                                        })))
+                            })),
+                )
+            })
+            .child(div().text_xs().text_color(rgb(MUTED)).child(
+                "O envio roda em segundo plano com a sessão aberta e consome uso da conta.",
+            ))
+            .children(self.usage_schedule_error.as_ref().map(|error| {
+                div().text_sm().text_color(rgb(ERROR)).child(error.clone())
+            }))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Histórico de checagens"))
+            .children(self.usage_schedule_history.get(&id).into_iter().flatten().take(10).map(|record| {
+                let outcome = match record.outcome {
+                    Outcome::Completed => "Mensagem concluída".to_owned(),
+                    Outcome::ActiveUntil(end) => format!("Janela ativa até {}", automatic_window::local_slot(end)),
+                    Outcome::Busy => "Conta ocupada".to_owned(),
+                    Outcome::Closed => "Sessão fechada".to_owned(),
+                    Outcome::WeeklyUnavailable => "Cota semanal indisponível".to_owned(),
+                    Outcome::Unconfirmed => "Janela não confirmada".to_owned(),
+                    Outcome::AlreadyAttempted => "Janela já verificada".to_owned(),
+                    Outcome::Checking => "Tentativa sem confirmação".to_owned(),
+                    Outcome::CheckFailed => "Falha na consulta de uso".to_owned(),
+                    Outcome::Failed => "Turno sem confirmação".to_owned(),
+                };
+                div().text_xs().text_color(rgb(MUTED))
+                    .child(format!("{} / {outcome}", automatic_window::local_slot(record.slot)))
+            }))
+    }
+}
+
+fn profile_menu_action(label: &'static str, icon: LucideIcon, enabled: bool, external: bool) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| {
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .gap_2()
+            .when(enabled, |row| {
+                row.child(div().absolute().inset_0().cursor_pointer())
+            })
+            .child(div().flex_1().child(label))
+            .when(external, |row| {
+                row.child(Icon::default().path(LucideIcon::ExternalLink.asset_path())
+                    .text_color(rgb(MUTED)).xsmall())
+            })
+    })
+    .accessibility_label(label)
+    .icon(Icon::default().path(icon.asset_path()))
+    .disabled(!enabled)
+}
+
+fn profile_avatar(name: &str, photo: Option<std::sync::Arc<Image>>, size: Rems) -> Div {
+    let avatar = div()
+        .size(size)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(rgb(SELECTED))
+        .text_color(rgb(TEXT));
+    match photo {
+        Some(photo) => avatar.child(
+            img(photo).size_full().rounded_full().object_fit(ObjectFit::Cover),
+        ),
+        None => {
+            let initial: String = name.trim().chars().next().unwrap_or('A').to_uppercase().collect();
+            avatar.text_xs().font_weight(FontWeight::SEMIBOLD).child(initial)
+        }
+    }
+}
+
+fn provider_icon(provider: Provider) -> Icon {
+    let path = match provider {
+        Provider::Codex => "icons/angelos-openai.svg",
+    };
+    Icon::default().path(path).size(crate::theme::ui_rem(13.))
+}
+
+fn agent_title(account: &Account, status: TurnStatus) -> Div {
+    provider_title(
+        account.provider(),
+        status,
+        div().min_w_0().truncate().child(account.name.clone()),
+    )
+}
+
+fn provider_title(provider: Provider, status: TurnStatus, title: impl IntoElement) -> Div {
+    let indicator = match status {
+        TurnStatus::Working => Some(
+            Spinner::new()
+                .icon(Icon::default().path(LucideIcon::LoaderCircle.asset_path()))
+                .color(rgb(crate::theme::WARNING).into())
+                .xsmall()
+                .into_any_element(),
+        ),
+        TurnStatus::Completed => Some(
+            Icon::default()
+                .path(LucideIcon::CircleCheck.asset_path())
+                .text_color(rgb(SUCCESS))
+                .xsmall()
+                .into_any_element(),
+        ),
+        TurnStatus::Idle => None,
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_start()
+        .min_w_0()
+        .gap_1p5()
+        .children(indicator.map(|icon| div().flex().items_center().flex_shrink_0().child(icon)))
+        .child(
+            div().flex().items_center().justify_center().flex_shrink_0()
+                .child(provider_icon(provider)),
+        )
+        .child(title)
 }
 
 fn control(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {

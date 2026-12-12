@@ -9,10 +9,11 @@ use uuid::Uuid;
 
 use crate::{
     accounts::{self, Account, AccountId, WorkspaceState},
+    automatic_window::{self, CheckRecord, Connector},
     chat::{self, Timeline},
     live::{self, Conversation, LiveSession},
     settings::SettingsPage,
-    updates::{self, UpdateCheck},
+    updates::{self, UpdateCheck, UpdateCheckSource},
     usage::{self, ProfileUsage},
 };
 
@@ -87,6 +88,8 @@ pub(crate) enum AgentState {
     Ready {
         terminal: Entity<Terminal>,
         live: LiveSession,
+        conversation_title: Option<String>,
+        turn_status: live::TurnStatus,
         _subscription: Subscription,
     },
     Failed(String),
@@ -157,6 +160,14 @@ pub(crate) struct Workspace {
     pub(crate) settings_page: Option<SettingsPage>,
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
+    pub(crate) usage_schedule_error: Option<String>,
+    pub(crate) usage_schedule_history: std::collections::HashMap<AccountId, Vec<CheckRecord>>,
+    usage_schedule_running: std::collections::HashSet<AccountId>,
+    pub(crate) local_profile_name: Entity<InputState>,
+    pub(crate) local_profile_email: Entity<InputState>,
+    pub(crate) local_profile_photo: Option<std::sync::Arc<Image>>,
+    pub(crate) local_profile_photo_pending: bool,
+    pub(crate) local_profile_error: Option<String>,
     pub(crate) update_check: UpdateCheck,
     pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
@@ -269,6 +280,16 @@ impl Workspace {
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
         let settings_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar configurações"));
+        let local_profile_name = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("Seu nome");
+            input.set_value(layout.local_profile_name.clone(), window, cx);
+            input
+        });
+        let local_profile_email = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("seu@email.com");
+            input.set_value(layout.local_profile_email.clone(), window, cx);
+            input
+        });
         if layout.start_without_unpinned_tabs {
             layout.tabs.retain(|id| {
                 accounts
@@ -342,6 +363,14 @@ impl Workspace {
                 settings_page: None,
                 terminal_font_picker: None,
                 settings_search,
+                usage_schedule_error: None,
+                usage_schedule_history: Default::default(),
+                usage_schedule_running: Default::default(),
+                local_profile_name,
+                local_profile_email,
+                local_profile_photo: crate::local_profile::load_photo(),
+                local_profile_photo_pending: false,
+                local_profile_error: None,
                 update_check: UpdateCheck::default(),
                 history_search,
                 history_loading: false,
@@ -432,10 +461,13 @@ impl Workspace {
             })
             .detach();
             Self::watch_usage(window, cx).detach();
+            Self::watch_usage_schedule(window, cx).detach();
+            Self::watch_conversation_titles(window, cx).detach();
+            Self::watch_turn_status(window, cx).detach();
             Self::watch_git_turns(window, cx).detach();
             this.schedule_workspace_scans(cx);
             Self::watch_notifications(window, cx).detach();
-            this.check_updates(true, window, cx);
+            this.check_updates(UpdateCheckSource::Startup, window, cx);
             if let Some(project) = this
                 .projects
                 .iter()
@@ -542,10 +574,138 @@ impl Workspace {
         })
     }
 
+    fn watch_turn_status(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                if this.update_in(cx, |this, _, cx| {
+                    let mut changed = false;
+                    for state in this.agents.values_mut() {
+                        if let AgentState::Ready { live, turn_status, .. } = state {
+                            let latest = live.turn_status();
+                            changed |= *turn_status != latest;
+                            *turn_status = latest;
+                        }
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                }).is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn watch_conversation_titles(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut cached = std::collections::HashMap::new();
+            loop {
+                let Ok(sources) = this.update_in(cx, |this, _, _| {
+                    this.tabs
+                        .iter()
+                        .filter_map(|tab| {
+                            let Tab::Agent(id) = tab else { return None };
+                            let AgentState::Ready { terminal, live, .. } = this.agents.get(id)? else {
+                                return None;
+                            };
+                            Some((id.clone(), terminal.entity_id(), live.conversation_title_source()))
+                        })
+                        .collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                let (next, titles) = cx.background_spawn(async move {
+                    let mut next = std::collections::HashMap::new();
+                    let mut titles = Vec::with_capacity(sources.len());
+                    for (id, entity, source) in sources {
+                        let mut state: live::ConversationTitle = cached.remove(&entity).unwrap_or_default();
+                        if source.refresh(&mut state).is_ok() {
+                            titles.push((id, entity, state.title.clone()));
+                        }
+                        next.insert(entity, state);
+                    }
+                    (next, titles)
+                }).await;
+                cached = next;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    for (id, entity, title) in titles {
+                        if let Some(AgentState::Ready { terminal, conversation_title, .. }) =
+                            this.agents.get_mut(&id)
+                            && terminal.entity_id() == entity
+                            && *conversation_title != title
+                        {
+                            *conversation_title = title;
+                            cx.notify();
+                        }
+                    }
+                });
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            }
+        })
+    }
+
+    fn watch_usage_schedule(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        let started_at = usage::now();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                if this.update_in(cx, |this, window, cx| {
+                    this.check_usage_schedules(started_at, window, cx);
+                }).is_err() {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_secs(10)).await;
+            }
+        })
+    }
+
+    fn check_usage_schedules(&mut self, started_at: u64, window: &Window, cx: &mut Context<Self>) {
+        let now = chrono::Local::now();
+        let policy = live::CodexAutomaticWindow.policy();
+        for account in &self.accounts {
+            let id = &account.id;
+            let Some(&target) = self.layout.usage_window_targets.get(id) else { continue };
+            let Some(&enabled_at) = self.layout.automatic_usage_windows.get(id) else { continue };
+            let Some(slot) = automatic_window::due_slot(
+                now, target, policy.short_minutes, started_at.max(enabled_at),
+            ) else { continue };
+            if self.usage_schedule_history.get(id).is_some_and(|records| {
+                records.iter().any(|record| record.slot == slot && !record.retry)
+            }) || !self.usage_schedule_running.insert(id.clone()) {
+                continue;
+            }
+            let ready = matches!(self.agents.get(id), Some(AgentState::Ready { .. }));
+            let id = id.clone();
+            let home = account.home.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = cx.background_spawn(async move {
+                    automatic_window::check_scheduled(&live::CodexAutomaticWindow, &home, slot, ready)
+                }).await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.usage_schedule_running.remove(&id);
+                    match result {
+                        Ok(records) => {
+                            if this.usage_schedule_history.get(&id) != Some(&records) {
+                                this.usage_schedule_history.insert(id, records);
+                                cx.notify();
+                            }
+                        }
+                        Err(error) => {
+                            diagnostics::event("usage.scheduled_window.history_failed", json!({
+                                "profile": id, "error_kind": format!("{:?}", error.kind())
+                            }));
+                        }
+                    }
+                });
+            }).detach();
+        }
+    }
+
     fn watch_usage(window: &Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             let mut attempted = std::collections::HashMap::new();
             let mut failures = std::collections::HashMap::new();
+            let mut identities = std::collections::HashMap::new();
             loop {
                 let now = usage::now();
                 let Ok((profiles, manual)) = this.update_in(cx, |this, _, _| {
@@ -557,46 +717,60 @@ impl Workspace {
                                 this.agents.get(&account.id),
                                 Some(AgentState::Ready { .. })
                             );
-                            (account.id.clone(), account.home.clone(), ready)
+                            (
+                                account.id.clone(),
+                                account.home.clone(),
+                                ready,
+                                (!this.layout.usage_window_targets.contains_key(&account.id))
+                                    .then(|| this.layout.automatic_usage_windows.get(&account.id).copied())
+                                    .flatten(),
+                            )
                         })
                         .collect::<Vec<_>>();
                     (profiles, std::mem::take(&mut this.usage_manual))
                 }) else {
                     break;
                 };
-                let (latest, attempts, errors) = cx
+                let (latest, attempts, errors, account_identities) = cx
                     .background_spawn(async move {
                         let mut latest = std::collections::HashMap::new();
-                        for (id, home, ready) in profiles {
-                            if ready {
-                                let due = attempted
-                                    .get(&id)
-                                    .is_none_or(|at: &u64| now.saturating_sub(*at) >= 60);
-                                if manual || due {
-                                    attempted.insert(id.clone(), now);
-                                    match usage::refresh(&home, manual) {
-                                        Ok(()) => {
-                                            failures.remove(&id);
-                                        }
-                                        Err(error) => {
-                                            failures.insert(id.clone(), error.to_string());
-                                        }
+                        for (id, home, ready, automatic_window) in profiles {
+                            if ready && let Some(enabled_at) = automatic_window {
+                                crate::automatic_window::run_due(&live::CodexAutomaticWindow, &home, enabled_at);
+                            }
+                            let due = attempted.get(&id).is_none_or(|at: &u64| {
+                                now.saturating_sub(*at) >= usage::REFRESH_SECONDS
+                            });
+                            if manual || due {
+                                attempted.insert(id.clone(), now);
+                                let result = if ready {
+                                    if let Ok(identity) = live::read_account_identity(&home) {
+                                        identities.insert(id.clone(), identity);
                                     }
+                                    usage::refresh(&home, manual)
+                                } else {
+                                    usage::refresh_inactive(&home, manual)
+                                };
+                                match result {
+                                    Ok(()) => { failures.remove(&id); }
+                                    Err(error) => { failures.insert(id.clone(), error.to_string()); }
                                 }
-                            } else {
-                                attempted.remove(&id);
-                                failures.remove(&id);
                             }
                             let thread = ready.then(|| live::usage_thread(&home)).flatten();
                             let mut value = usage::read(&home, thread.as_deref());
+                            value.identity = identities.get(&id).cloned().flatten();
                             value.error = failures.get(&id).cloned();
                             latest.insert(id, value);
                         }
-                        (latest, attempted, failures)
+                        identities.retain(|id, _| latest.contains_key(id));
+                        attempted.retain(|id, _| latest.contains_key(id));
+                        failures.retain(|id, _| latest.contains_key(id));
+                        (latest, attempted, failures, identities)
                     })
                     .await;
                 attempted = attempts;
                 failures = errors;
+                identities = account_identities;
                 if this
                     .update_in(cx, |this, _, cx| {
                         let minute_changed = this.usage_now / 60 != now / 60;
@@ -988,7 +1162,9 @@ impl Workspace {
                                 );
                                 AgentState::Ready {
                                     terminal,
+                                    turn_status: live.turn_status(),
                                     live,
+                                    conversation_title: None,
                                     _subscription: subscription,
                                 }
                             }
@@ -1408,7 +1584,7 @@ impl Workspace {
 
     pub(crate) fn check_updates(
         &mut self,
-        at_startup: bool,
+        source: UpdateCheckSource,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1416,20 +1592,20 @@ impl Workspace {
             return;
         }
         self.update_check = UpdateCheck::Checking;
-        diagnostics::event("workspace.updates.check", json!({"startup": at_startup}));
+        diagnostics::event("workspace.updates.check", json!({"startup": source == UpdateCheckSource::Startup}));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async { updates::check() }).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                use gpui_kit::component::{WindowExt, notification::Notification};
+
                 this.update_check = match result {
                     Ok(Some(release)) => {
                         diagnostics::event(
                             "workspace.updates.available",
                             json!({"version": release.tag_name}),
                         );
-                        if at_startup {
-                            use gpui_kit::component::{WindowExt, notification::Notification};
-
+                        if source != UpdateCheckSource::Settings {
                             let workspace = cx.weak_entity();
                             window.push_notification(
                                 Notification::info(format!(
@@ -1439,7 +1615,7 @@ impl Workspace {
                                 .title("Atualização do Angelos")
                                 .action(move |_, _, cx| {
                                     let workspace = workspace.clone();
-                                    crate::ui::action_button("view-startup-update")
+                                    crate::ui::action_button("view-available-update")
                                         .label("Ver atualização")
                                         .on_click(cx.listener(move |toast, _, window, cx| {
                                             let _ = workspace.update(cx, |this, cx| {
@@ -1459,10 +1635,19 @@ impl Workspace {
                     }
                     Ok(None) => {
                         diagnostics::event("workspace.updates.current", json!({}));
+                        if source == UpdateCheckSource::ProfileMenu {
+                            window.push_notification(Notification::success("O Angelos está atualizado."), cx);
+                        }
                         UpdateCheck::Current
                     }
                     Err(error) => {
                         diagnostics::event("workspace.updates.failed", json!({"reason": error}));
+                        if source == UpdateCheckSource::ProfileMenu {
+                            window.push_notification(
+                                Notification::warning(error).title("Falha ao verificar atualizações"),
+                                cx,
+                            );
+                        }
                         UpdateCheck::Failed(error)
                     }
                 };
@@ -2725,6 +2910,7 @@ impl Workspace {
         self.search
             .update(cx, |input, cx| input.focus_handle(cx).focus(window, cx));
     }
+
 }
 impl Workspace {
     pub(crate) fn toggle_inspector(

@@ -1,13 +1,13 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{self, BufRead},
+    io::{self, BufRead, Write},
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime},
@@ -71,10 +71,51 @@ impl CheckoutIdentity {
 type Approvals = Mutex<HashMap<String, Option<&'static str>>>;
 static COMPLETED_TURN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TurnStatus {
+    #[default]
+    Idle,
+    Working,
+    Completed,
+}
+
+impl TurnStatus {
+    fn storage_path(home: &Path, thread: &str) -> Option<PathBuf> {
+        let thread = Uuid::parse_str(thread).ok()?;
+        Some(home.join("angelos-turn-status").join(format!("{thread}.json")))
+    }
+
+    fn restore(home: &Path, thread: &str) -> Option<Self> {
+        let bytes = fs::read(Self::storage_path(home, thread)?).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn save(self, home: &Path, thread: &str) {
+        let Some(path) = Self::storage_path(home, thread) else {
+            return;
+        };
+        let result = path.parent().map_or(Ok(()), crate::platform::create_data_dir)
+            .and_then(|()| accounts::write_atomic(&path, &serde_json::to_vec(&self)?));
+        if let Err(error) = result {
+            diagnostics::event("codex.turn_status.save_failed", json!({"thread": thread, "error_kind": format!("{:?}", error.kind())}));
+        }
+    }
+
+    fn from_turn(turn: &Value) -> Self {
+        match turn["status"].as_str() {
+            Some("completed") => Self::Completed,
+            Some("inProgress") => Self::Working,
+            _ => Self::Idle,
+        }
+    }
+}
+
 pub struct LiveSession {
     pub(crate) checkout_guard: Option<fs::File>,
     approvals: Arc<Approvals>,
     completed_turn: Arc<AtomicU64>,
+    turn_status: Arc<AtomicU8>,
     server: Child,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
@@ -90,6 +131,21 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
+    pub(crate) fn turn_status(&self) -> TurnStatus {
+        match self.turn_status.load(Ordering::Relaxed) {
+            value if value == TurnStatus::Working as u8 => TurnStatus::Working,
+            value if value == TurnStatus::Completed as u8 => TurnStatus::Completed,
+            _ => TurnStatus::Idle,
+        }
+    }
+
+    pub(crate) fn conversation_title_source(&self) -> ConversationTitleSource {
+        ConversationTitleSource {
+            binding: self.endpoint.active_thread_path(),
+            index: self.registration.with_file_name("session_index.jsonl"),
+        }
+    }
+
     pub(crate) fn completed_turn_at(&self, checkout: &Path) -> Option<u64> {
         self.cwd
             .as_deref()
@@ -214,6 +270,7 @@ impl LiveSession {
             terminal_address,
             relay: None,
             completed_turn: Arc::new(AtomicU64::new(0)),
+            turn_status: Arc::new(AtomicU8::new(TurnStatus::Idle as u8)),
             _profile_lock: profile_lock,
         };
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -297,6 +354,10 @@ impl LiveSession {
                 }
             }
         };
+        if let Some(thread) = &live.resume_thread {
+            let status = TurnStatus::restore(home, thread).unwrap_or_default();
+            live.turn_status.store(status as u8, Ordering::Relaxed);
+        }
         accounts::write_atomic(&live.registration, &serde_json::to_vec(&live.endpoint)?)?;
         let relay: Endpoint = live.endpoint.clone();
         let home = home.to_owned();
@@ -304,6 +365,7 @@ impl LiveSession {
         let stop_signal = stopped.clone();
         let approvals = live.approvals.clone();
         let completed_turn = live.completed_turn.clone();
+        let turn_status = live.turn_status.clone();
         let cwd = live.cwd.clone();
         let task = std::thread::Builder::new()
             .name("angelos-codex-relay".into())
@@ -318,6 +380,7 @@ impl LiveSession {
                     &stop_signal,
                     &approvals,
                     &completed_turn,
+                    &turn_status,
                 )
             })?;
         live.relay = Some((stopped, task));
@@ -387,6 +450,42 @@ pub struct Conversation {
     pub title: String,
 }
 
+pub(crate) struct ConversationTitleSource {
+    binding: PathBuf,
+    index: PathBuf,
+}
+
+#[derive(Default)]
+pub(crate) struct ConversationTitle {
+    stamp: Option<(String, SystemTime, u64)>,
+    pub(crate) title: Option<String>,
+}
+
+impl ConversationTitleSource {
+    pub(crate) fn refresh(&self, state: &mut ConversationTitle) -> io::Result<()> {
+        let Some(thread) = read_thread_id(&self.binding)? else {
+            *state = ConversationTitle::default();
+            return Ok(());
+        };
+        let metadata = match fs::metadata(&self.index) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                *state = ConversationTitle::default();
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let stamp = (thread, metadata.modified()?, metadata.len());
+        if state.stamp.as_ref() != Some(&stamp) {
+            state.title = read_conversation_titles(&self.index)?
+                .remove(&stamp.0)
+                .filter(|title| !title.trim().is_empty());
+            state.stamp = Some(stamp);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn prepare_history_switch(
     home: &Path,
     target: &str,
@@ -419,10 +518,9 @@ pub(crate) fn prepare_history_switch(
     Ok(true)
 }
 
-pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Vec<Conversation>> {
-    let checkout = checkout.map(Path::canonicalize).transpose()?;
+fn read_conversation_titles(index: &Path) -> io::Result<HashMap<String, String>> {
     let mut titles = HashMap::new();
-    match fs::File::open(home.join("session_index.jsonl")) {
+    match fs::File::open(index) {
         Ok(file) => {
             for line in io::BufReader::new(file).lines() {
                 let line = line?;
@@ -437,7 +535,12 @@ pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Ve
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    Ok(titles)
+}
 
+pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Vec<Conversation>> {
+    let checkout = checkout.map(Path::canonicalize).transpose()?;
+    let titles = read_conversation_titles(&home.join("session_index.jsonl"))?;
     let mut directories = vec![home.join("sessions")];
     let mut conversations = Vec::new();
     while let Some(directory) = directories.pop() {
@@ -560,6 +663,20 @@ fn checkpoint_path(home: &Path, checkout: Option<uuid::Uuid>) -> PathBuf {
 
 #[cfg(test)]
 #[test]
+fn turn_status_is_restored_by_conversation() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let first = Uuid::new_v4().to_string();
+    let second = Uuid::new_v4().to_string();
+    TurnStatus::Working.save(home.path(), &first);
+    assert!(TurnStatus::restore(home.path(), &first) == Some(TurnStatus::Working));
+    assert!(TurnStatus::restore(home.path(), &second).is_none());
+    TurnStatus::Completed.save(home.path(), &first);
+    assert!(TurnStatus::restore(home.path(), &first) == Some(TurnStatus::Completed));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn workspace_checkpoints_and_checkout_identity_are_separate() -> io::Result<()> {
     let directory = tempfile::tempdir()?;
     let root = directory.path().canonicalize()?;
@@ -612,6 +729,7 @@ fn run_relay(
     stopped: &AtomicBool,
     approvals: &Approvals,
     completed_turn: &AtomicU64,
+    turn_status: &AtomicU8,
 ) {
     while !stopped.load(Ordering::Acquire) {
         match listener.accept() {
@@ -626,6 +744,7 @@ fn run_relay(
                     stopped,
                     approvals,
                     completed_turn,
+                    turn_status,
                 ) && !stopped.load(Ordering::Acquire)
                 {
                     diagnostics::event(
@@ -662,6 +781,7 @@ fn relay_terminal(
     stopped: &AtomicBool,
     approvals: &Approvals,
     completed_turn: &AtomicU64,
+    turn_status: &AtomicU8,
 ) -> io::Result<()> {
     let bearer = format!(
         "Bearer {}",
@@ -762,10 +882,22 @@ fn relay_terminal(
                         };
                         thread.observe_rollout(record);
                         thread.checkpoint(&checkpoint_path)?;
+                        if selected.as_ref().is_none_or(|previous| previous.id != thread.id) {
+                            let saved = TurnStatus::restore(home, &thread.id);
+                            let status = record["turns"].as_array().and_then(|turns| turns.last())
+                                .map(TurnStatus::from_turn)
+                                .or(saved)
+                                .unwrap_or_default();
+                            if saved.unwrap_or_default() != status {
+                                status.save(home, &thread.id);
+                            }
+                            turn_status.store(status as u8, Ordering::Relaxed);
+                        }
                         selected = Some(thread);
                         next_checkpoint = None;
                     } else if record["id"].is_string() {
                         selected = None;
+                        turn_status.store(TurnStatus::Idle as u8, Ordering::Relaxed);
                         checkpoint_id = None;
                         next_checkpoint = None;
                     }
@@ -787,10 +919,15 @@ fn relay_terminal(
                     && response["params"]["threadId"] == thread.id
                 {
                     record_activity(endpoint, &response["params"]);
-                    if response["method"] == "turn/completed" {
+                    let status = if response["method"] == "turn/completed" {
                         let sequence = COMPLETED_TURN_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
                         completed_turn.store(sequence, Ordering::Relaxed);
-                    }
+                        TurnStatus::from_turn(&response["params"]["turn"])
+                    } else {
+                        TurnStatus::Working
+                    };
+                    status.save(home, &thread.id);
+                    turn_status.store(status as u8, Ordering::Relaxed);
                     thread.checkpoint(&checkpoint_path)?;
                     if !thread.checkpointed {
                         next_checkpoint = Some(Instant::now());
@@ -969,10 +1106,166 @@ fn live_endpoint(home: &Path) -> io::Result<Endpoint> {
     Ok(endpoint)
 }
 
+pub(crate) fn read_account_identity(home: &Path) -> io::Result<Option<crate::usage::AccountIdentity>> {
+    let endpoint = live_endpoint(home)?;
+    let mut rpc = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(2))?;
+    let response = rpc.call("account/read", json!({"refreshToken": false}))?;
+    let account = &response["account"];
+    if account["type"] != "chatgpt" {
+        return Ok(None);
+    }
+    serde_json::from_value(account.clone()).map(Some).map_err(io::Error::other)
+}
+
 pub(crate) fn read_rate_limits(home: &Path) -> io::Result<Value> {
     let endpoint = live_endpoint(home)?;
     let mut rpc = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(4))?;
     rpc.call("account/rateLimits/read", Value::Null)
+}
+
+pub(crate) fn read_inactive_profile_limits(home: &Path) -> io::Result<Value> {
+    let mut command = accounts::codex(home);
+    command.args(["app-server", "--listen", "stdio://"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn()?;
+    let result = (|| {
+        #[cfg(windows)]
+        let _job = crate::platform::attach_kill_on_close_job(&child)?;
+        let input = child.stdin.take().ok_or_else(|| io::Error::other("Entrada do Codex indisponível."))?;
+        let output = child.stdout.take().ok_or_else(|| io::Error::other("Saída do Codex indisponível."))?;
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let worker = std::thread::Builder::new().name("angelos-usage-probe".into()).spawn(move || {
+            let _ = sender.send(read_limits_over_stdio(input, io::BufReader::new(output)));
+        })?;
+        let result = receiver.recv_timeout(Duration::from_secs(8))
+            .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))
+            .and_then(|result| result);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = worker.join();
+        result
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+fn read_limits_over_stdio(mut input: impl Write, mut output: impl BufRead) -> io::Result<Value> {
+    fn response(output: &mut impl BufRead, id: u64) -> io::Result<Value> {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if output.read_line(&mut line)? == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "O Codex encerrou a consulta de uso."));
+            }
+            if let Ok(packet) = serde_json::from_str::<Value>(&line) && packet["id"] == id {
+                if packet.get("error").is_some() {
+                    return Err(io::Error::other("O Codex rejeitou a consulta de uso."));
+                }
+                return Ok(packet["result"].clone());
+            }
+        }
+    }
+    writeln!(input, "{}", json!({
+        "jsonrpc":"2.0", "id":1, "method":"initialize",
+        "params":{"clientInfo":{"name":"angelos","version":env!("CARGO_PKG_VERSION")}}
+    }))?;
+    input.flush()?;
+    response(&mut output, 1)?;
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","method":"initialized"}))?;
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read"}))?;
+    input.flush()?;
+    response(&mut output, 2)
+}
+
+pub(crate) struct CodexAutomaticWindow;
+
+impl crate::automatic_window::Connector for CodexAutomaticWindow {
+    fn policy(&self) -> crate::automatic_window::WindowPolicy {
+        crate::automatic_window::WindowPolicy { short_minutes: 300, longer_minutes: 10_080 }
+    }
+
+    fn check(
+        &self,
+        home: &Path,
+        expected_expiry: Option<u64>,
+        deadline: u64,
+    ) -> io::Result<crate::automatic_window::Outcome> {
+        use crate::automatic_window::{self, Outcome};
+        let endpoint = live_endpoint(home)?;
+        let mut rpc = Rpc::connect(&endpoint)?;
+        let binding = endpoint.binding_lock()?;
+        let active = endpoint.active_thread()?;
+        let state = rpc.call("thread/read", json!({"threadId": active, "includeTurns": false}))?;
+        if state["thread"]["status"]["type"] != "idle" {
+            return Ok(Outcome::Busy);
+        }
+        let response = rpc.call("account/rateLimits/read", Value::Null)?;
+        let limits = response["rateLimitsByLimitId"].get("codex").unwrap_or(&response["rateLimits"]);
+        let windows = [&limits["primary"], &limits["secondary"]]
+            .into_iter()
+            .filter_map(|raw| serde_json::from_value(raw.clone()).ok());
+        let now = crate::usage::now();
+        let expiry = match automatic_window::assess(self.policy(), windows, expected_expiry, now) {
+            Ok(expiry) => expiry,
+            Err(outcome) => return Ok(outcome),
+        };
+        if now >= deadline {
+            return Ok(Outcome::Unconfirmed);
+        }
+        if !automatic_window::reserve(home, expiry)? {
+            return Ok(Outcome::AlreadyAttempted);
+        }
+        drop(binding);
+        let attempt = (|| {
+            let directory = tempfile::tempdir()?;
+            rpc.deadline = Instant::now() + Duration::from_secs(10);
+            let response = rpc.call("thread/start", json!({
+                "cwd": directory.path(),
+                "ephemeral": true,
+                "approvalPolicy": "never",
+                "sandbox": "read-only",
+                "developerInstructions": "Reply only with OK. Do not use tools or read any files."
+            }))?;
+            let thread = response["thread"]["id"].as_str()
+                .ok_or_else(|| io::Error::other("O Codex não retornou a conversa temporária."))?;
+            let result = if response["thread"]["ephemeral"] == true {
+                if crate::usage::now() < deadline {
+                    rpc.run_automatic_window_turn(thread)
+                } else {
+                    Err(io::Error::new(io::ErrorKind::TimedOut, "O horário da checagem passou."))
+                }
+            } else {
+                let _ = rpc.call("thread/archive", json!({"threadId": thread}));
+                Err(io::Error::other("Esta versão do Codex não confirmou uma conversa efêmera."))
+            };
+            rpc.deadline = Instant::now() + Duration::from_secs(2);
+            let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread}));
+            drop(rpc);
+            let refreshed = crate::usage::refresh(home, true);
+            diagnostics::event("usage.automatic_window.finished", json!({
+                "profile": diagnostics::profile(home), "window_end": expiry,
+                "turn_completed": result.is_ok(), "usage_refreshed": refreshed.is_ok(),
+            }));
+            result
+        })();
+        Ok(match attempt {
+            Ok(()) => Outcome::Completed,
+            Err(error) => {
+                diagnostics::event("usage.automatic_window.turn_failed", json!({
+                    "profile": diagnostics::profile(home),
+                    "window_end": expiry,
+                    "error_kind": format!("{:?}", error.kind()),
+                }));
+                Outcome::Failed
+            }
+        })
+    }
 }
 
 pub(crate) fn usage_thread(home: &Path) -> Option<String> {
@@ -1348,6 +1641,41 @@ fn connect_socket(endpoint: &Endpoint) -> io::Result<WebSocket<TcpStream>> {
 }
 
 impl Rpc {
+    fn run_automatic_window_turn(&mut self, thread: &str) -> io::Result<()> {
+        self.deadline = Instant::now() + Duration::from_secs(25);
+        self.next_id += 1;
+        let request = self.next_id;
+        self.write(json!({
+            "jsonrpc": "2.0", "id": request, "method": "turn/start",
+            "params": {"threadId": thread, "input": [{"type": "text", "text": "OK?", "text_elements": []}]}
+        }))?;
+        let mut turn_id = None;
+        let result = loop {
+            let packet = match self.read() {
+                Ok(packet) => packet,
+                Err(error) => break Err(error),
+            };
+            if packet["id"] == request {
+                if packet.get("error").is_some() {
+                    break Err(io::Error::other("O Codex rejeitou o turno automático."));
+                }
+                turn_id = packet["result"]["turn"]["id"].as_str().map(str::to_owned);
+            }
+            if packet["method"] == "turn/completed" && packet["params"]["threadId"] == thread {
+                break if packet["params"]["turn"]["status"] == "completed" {
+                    Ok(())
+                } else {
+                    Err(io::Error::other("O turno automático não foi concluído."))
+                };
+            }
+        };
+        if result.is_err() && let Some(turn) = turn_id {
+            self.deadline = Instant::now() + Duration::from_secs(2);
+            let _ = self.call("turn/interrupt", json!({"threadId": thread, "turnId": turn}));
+        }
+        result
+    }
+
     fn connect(endpoint: &Endpoint) -> io::Result<Self> {
         Self::connect_until(endpoint, Instant::now() + Duration::from_secs(2))
     }
@@ -1417,6 +1745,23 @@ impl Rpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inactive_usage_probe_only_reads_limits() -> io::Result<()> {
+        let mut input = Vec::new();
+        let output = br#"{"id":1,"result":{}}
+{"method":"account/updated","params":{}}
+{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":23}}}}
+"#;
+        let result = read_limits_over_stdio(&mut input, output.as_slice())?;
+        assert_eq!(result["rateLimits"]["primary"]["usedPercent"], 23);
+        let methods: Vec<Value> = input.split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice::<Value>(line).unwrap()["method"].clone())
+            .collect();
+        assert_eq!(methods, ["initialize", "initialized", "account/rateLimits/read"]);
+        Ok(())
+    }
 
     #[test]
     fn queue_ticket_cleanup_unblocks_the_next_delegation() -> io::Result<()> {
