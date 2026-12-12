@@ -45,6 +45,17 @@ fn strip_host_terminal_env_removes_host_identity_vars() {
 }
 
 #[test]
+fn a_new_pty_advertises_color_and_allows_explicit_overrides() {
+    let command = PtyCommand::new("/bin/sh").to_builder();
+    assert_eq!(command.get_env("TERM"), Some(std::ffi::OsStr::new("xterm-256color")));
+    assert_eq!(command.get_env("COLORTERM"), Some(std::ffi::OsStr::new("truecolor")));
+    assert_eq!(command.get_env("NO_COLOR"), None);
+
+    let command = PtyCommand::new("/bin/sh").env("NO_COLOR", "1").to_builder();
+    assert_eq!(command.get_env("NO_COLOR"), Some(std::ffi::OsStr::new("1")));
+}
+
+#[test]
 fn an_explicit_env_wins_over_the_strip() {
     let command = PtyCommand::new("/bin/sh").env("TERM_PROGRAM", "Knot")
                                             .to_builder();

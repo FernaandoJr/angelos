@@ -55,6 +55,8 @@ cargo +1.100.1 run --locked
 
 If your change affects distribution, use the packaging commands for [Windows](README.md#pacotes-para-windows) and [Linux](README.md#pacote-para-linux). Include `Cargo.lock` updates when you intentionally change dependencies.
 
+For subsystem regression checks, isolated desktop runs, and log troubleshooting, see the [development playbook](docs/development-playbook.md). Automated contributors should also read [AGENTS.md](AGENTS.md).
+
 ## Code map
 
 | Area | Files |

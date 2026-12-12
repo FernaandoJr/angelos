@@ -10,12 +10,13 @@ use gpui_kit::*;
 
 use crate::accounts::{Account, AccountId};
 use crate::workspace::{
-    AgentState, CloseTab, CreateWorkspace, Inspector, NextWorkspace, PreviousWorkspace,
-    SearchAgents, ShowAccounts, Tab, ToggleSidebar, Workspace,
+    AgentState, CloseTab, CreateWorkspace, ExpandTerminal, FindTerminal, FocusOtherTerminal,
+    Inspector, NextWorkspace, PreviousWorkspace, SearchAgents, ShowAccounts, SplitDirection,
+    SplitTerminalDown, SplitTerminalRight, Tab, ToggleSidebar, Workspace,
 };
 
 use crate::theme::{
-    BORDER, CANVAS, CHROME, ERROR, HOVER, INFO, MUTED, SELECTED, SUCCESS, SURFACE, TEXT, WARNING,
+    BORDER, CANVAS, CHROME, ERROR, HOVER, MUTED, SELECTED, SUCCESS, SURFACE, TEXT, WARNING,
 };
 
 #[derive(Clone)]
@@ -27,8 +28,18 @@ impl Render for SidebarDrag {
     }
 }
 
+#[derive(Clone)]
+struct TerminalDivider;
+
+impl Render for TerminalDivider {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(px(16. * f32::from(self.ui_zoom()) / 100.));
         self.sync_project_dialog(window, cx);
         if let Some(page) = self.settings_page {
             return div()
@@ -39,9 +50,14 @@ impl Render for Workspace {
                 .text_color(rgb(TEXT))
                 .child(self.title_bar(cx))
                 .child(div().flex_1().min_h_0().child(self.settings_view(page, cx)))
+                .when(!self.layout.hide_usage_bar, |root| {
+                    root.child(self.usage_bar(cx))
+                })
                 .into_any_element();
         }
-        let compact = if window.viewport_size().width < px(720.) {
+        let compact = if window.viewport_size().width
+            < crate::theme::ui_rem(720.).to_pixels(window.rem_size())
+        {
             !self.narrow_sidebar_open
         } else {
             self.layout.sidebar_collapsed
@@ -49,6 +65,26 @@ impl Render for Workspace {
         let workspace = div()
             .key_context("Angelos")
             .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &gpui_terminal::OpenLinkSettings, window, cx| {
+                    this.show_settings_page(crate::settings::SettingsPage::Terminal, window, cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SplitTerminalRight, window, cx| {
+                this.open_split_terminal(SplitDirection::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitTerminalDown, window, cx| {
+                this.open_split_terminal(SplitDirection::Down, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusOtherTerminal, window, cx| {
+                this.change_split_focus(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExpandTerminal, window, cx| {
+                this.toggle_expanded_terminal(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FindTerminal, window, cx| {
+                this.open_terminal_search(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CreateWorkspace, window, cx| {
                 this.create_from_selection(window, cx)
             }))
@@ -76,9 +112,11 @@ impl Render for Workspace {
             .text_color(rgb(TEXT))
             .on_drag_move::<SidebarDrag>(cx.listener(
                 |this, event: &DragMoveEvent<SidebarDrag>, window, cx| {
-                    let max = (window.viewport_size().width.as_f32() - 430.).clamp(200., 360.);
+                    let scale = f32::from(this.ui_zoom()) / 100.;
+                    let max =
+                        (window.viewport_size().width.as_f32() / scale - 430.).clamp(200., 360.);
                     this.layout.sidebar_width =
-                        Some(event.event.position.x.as_f32().clamp(200., max));
+                        Some((event.event.position.x.as_f32() / scale).clamp(200., max));
                     cx.notify();
                 },
             ))
@@ -88,7 +126,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .id("sidebar-resize")
-                        .w(px(4.))
+                        .w(crate::theme::ui_rem(4.))
                         .flex_shrink_0()
                         .cursor_col_resize()
                         .hover(|style| style.bg(rgb(BORDER)))
@@ -180,7 +218,7 @@ impl Render for Workspace {
 impl Workspace {
     fn git_sidebar(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
         div()
-            .w(px(if compact { 275. } else { 344. }))
+            .w(crate::theme::ui_rem(if compact { 275. } else { 344. }))
             .flex_shrink_0()
             .min_h_0()
             .flex()
@@ -190,7 +228,7 @@ impl Workspace {
             .border_color(rgb(BORDER))
             .child(
                 div()
-                    .h(px(36.))
+                    .h(crate::theme::ui_rem(36.))
                     .px_3()
                     .flex()
                     .items_center()
@@ -272,7 +310,6 @@ impl Workspace {
 
     fn sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let primary = self.layout.primary.as_ref().and_then(|id| self.agent(id));
         let workspace = cx.weak_entity();
         let projects = self.projects.clone();
         let add_project = icon_control("add-project", LucideIcon::Plus, "Adicionar projeto")
@@ -311,7 +348,7 @@ impl Workspace {
                 })
             });
         div()
-            .w(px(if compact {
+            .w(crate::theme::ui_rem(if compact {
                 54.
             } else {
                 self.layout.sidebar_width.unwrap_or(248.)
@@ -323,26 +360,7 @@ impl Workspace {
             .border_r_1()
             .border_color(rgb(BORDER))
             .when(!compact, |sidebar| {
-                sidebar
-                    .child(div().mx_3().mt_3().mb_3().child(Input::new(&self.search)))
-                    .when_some(primary, |sidebar, account| {
-                        let id = account.id.clone();
-                        sidebar.child(
-                            div()
-                                .mx_3()
-                                .mb_4()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(SURFACE))
-                                .child(div().text_xs().text_color(rgb(INFO)).child("Principal"))
-                                .child(control("open-primary", account.name.clone()).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.open_agent(id.clone(), window, cx)
-                                    }),
-                                )),
-                        )
-                    })
+                sidebar.child(div().mx_3().mt_3().mb_3().child(Input::new(&self.search)))
             })
             .child(
                 div()
@@ -488,7 +506,7 @@ impl Workspace {
                                 let create = target.clone();
                                 let edit = target.clone();
                                 let import = target.clone();
-                                let locate = target.clone();
+
                                 let hide = target.clone();
                                 let archives = target.clone();
                                 let batch = target.clone();
@@ -552,13 +570,6 @@ impl Workspace {
                                         },
                                     ),
                                 )
-                                .item(PopupMenuItem::new("Localizar repositório…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = locate.update(cx, |this, cx| {
-                                            this.locate_project(id, window, cx)
-                                        });
-                                    },
-                                ))
                                 .item(
                                     PopupMenuItem::new("Ocultar da barra lateral").on_click(
                                         move |_, window, cx| {
@@ -617,6 +628,7 @@ impl Workspace {
         let id = project.id;
         let path = checkout.path.clone();
         let menu_path = path.clone();
+        let editor_apps = self.layout.open_in_apps.clone();
         let target = cx.weak_entity();
         let open_project = project.clone();
         let menu_project = project.clone();
@@ -710,7 +722,7 @@ impl Workspace {
                                         .rounded_sm()
                                         .px_1()
                                         .bg(rgb(CHROME))
-                                        .text_size(px(10.))
+                                        .text_size(crate::theme::ui_rem(10.))
                                         .text_color(rgb(MUTED))
                                         .child(badge),
                                 )
@@ -748,7 +760,6 @@ impl Workspace {
                     .preferences
                     .default_agent
                     .as_ref()
-                    .or(self.layout.primary.as_ref())
                     .and_then(|id| self.agent(id));
                 row.when_some(default_agent, |row, agent| {
                     let path = checkout.path.clone();
@@ -806,11 +817,15 @@ impl Workspace {
                             } else {
                                 menu
                             };
-                            let menu = [
-                                ("Mostrar no gerenciador de arquivos", false),
-                                ("Abrir no editor…", true),
-                            ]
-                            .into_iter()
+                            let menu = std::iter::once((
+                                "Mostrar no gerenciador de arquivos".to_owned(),
+                                None,
+                            ))
+                            .chain(
+                                editor_apps.iter().map(|app| {
+                                    (format!("Abrir com {}", app.name), Some(app.clone()))
+                                }),
+                            )
                             .fold(menu, |menu, (label, editor)| {
                                 let target = target.clone();
                                 let project = menu_project.clone();
@@ -821,7 +836,7 @@ impl Workspace {
                                             this.open_checkout_externally(
                                                 project.clone(),
                                                 path.clone(),
-                                                editor,
+                                                editor.clone(),
                                                 window,
                                                 cx,
                                             );
@@ -992,10 +1007,35 @@ impl Workspace {
     ) -> impl Fn(PopupMenu) -> PopupMenu + Clone + 'static {
         let id = account.id.clone();
         let pinned = account.pinned;
-        let principal = self.layout.primary.as_ref() == Some(&id);
         let open = self.tabs.contains(&Tab::Agent(id.clone()));
         let weak = cx.entity().downgrade();
+        let inspector_enabled = self.active.as_ref() == Some(&Tab::Agent(id.clone()))
+            && matches!(self.agents.get(&id), Some(AgentState::Ready { .. }));
+        let inspector = self.inspector;
         move |popup| {
+            let popup = if inspector_enabled {
+                [
+                    ("Histórico", Inspector::History),
+                    ("Atividade", Inspector::Activity),
+                ]
+                .into_iter()
+                .fold(popup, |popup, (label, pane)| {
+                    let weak = weak.clone();
+                    let id = id.clone();
+                    popup.item(
+                        PopupMenuItem::new(label)
+                            .checked(inspector == Some(pane))
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.toggle_inspector(&id, pane, window, cx)
+                                });
+                            }),
+                    )
+                })
+                .separator()
+            } else {
+                popup
+            };
             popup
                 .item(PopupMenuItem::new("Abrir sessão").on_click({
                     let weak = weak.clone();
@@ -1004,21 +1044,6 @@ impl Workspace {
                         let _ = weak.update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
                     }
                 }))
-                .item(
-                    PopupMenuItem::new(if principal {
-                        "Principal"
-                    } else {
-                        "Tornar principal"
-                    })
-                    .checked(principal)
-                    .on_click({
-                        let weak = weak.clone();
-                        let id = id.clone();
-                        move |_, _, cx| {
-                            let _ = weak.update(cx, |this, cx| this.set_primary(id.clone(), cx));
-                        }
-                    }),
-                )
                 .item(
                     PopupMenuItem::new(if pinned { "Desafixar aba" } else { "Fixar aba" })
                         .checked(pinned)
@@ -1057,7 +1082,7 @@ impl Workspace {
     fn tab_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("session-tabs")
-            .h(px(46.))
+            .h(crate::theme::ui_rem(46.))
             .overflow_x_scroll()
             .flex()
             .items_center()
@@ -1087,7 +1112,7 @@ impl Workspace {
                         .when(selected, |tab| tab.bg(rgb(SELECTED)))
                         .child(
                             control((ElementId::from("select-tab"), id.clone()), name)
-                                .max_w(px(200.))
+                                .max_w(crate::theme::ui_rem(200.))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.activate(select.clone(), window, cx)
                                 })),
@@ -1120,23 +1145,273 @@ impl Workspace {
         let Some(tab) = &self.active else {
             return self.welcome(cx).into_any_element();
         };
-        match tab {
+        let content = match tab {
             Tab::Terminal(id) => self.terminals.iter().find(|row| row.0 == *id).map_or_else(
                 || div().into_any_element(),
                 |row| match &row.2 {
-                    Ok(terminal) => div().size_full().child(terminal.clone()).into_any_element(),
+                    Ok(terminal) => self.terminal_surface(terminal).into_any_element(),
                     Err(error) => message(error.clone()).into_any_element(),
                 },
             ),
             Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
-        }
+        };
+        let main = self.main_terminal(tab);
+        let split = self
+            .split_terminals
+            .iter()
+            .find(|split| &split.owner == tab);
+        let vertical = split.is_some_and(|split| split.direction == SplitDirection::Down);
+        let expanded = split.and_then(|split| split.expanded);
+        let ratio = split.map_or(0.5, |split| split.ratio);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .px_2()
+                    .when(main.is_some() || split.is_some(), |bar| {
+                        bar.child(self.terminal_search(cx))
+                    })
+                    .when(split.is_none(), |bar| {
+                        bar.child(
+                            icon_control(
+                                "open-split-terminal",
+                                LucideIcon::PanelRightOpen,
+                                "Dividir terminal à direita",
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_split_terminal(SplitDirection::Right, window, cx)
+                                },
+                            )),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .flex_1()
+                    .flex()
+                    .when(vertical, |row| row.flex_col())
+                    .on_drag_move::<TerminalDivider>(cx.listener(
+                        |this, event: &DragMoveEvent<TerminalDivider>, _, cx| {
+                            let Some(split) = this
+                                .split_terminals
+                                .iter_mut()
+                                .find(|split| this.active.as_ref() == Some(&split.owner))
+                            else {
+                                return;
+                            };
+                            let (offset, size) = match split.direction {
+                                SplitDirection::Right => (
+                                    event.event.position.x - event.bounds.origin.x,
+                                    event.bounds.size.width,
+                                ),
+                                SplitDirection::Down => (
+                                    event.event.position.y - event.bounds.origin.y,
+                                    event.bounds.size.height,
+                                ),
+                            };
+                            if size > px(0.) {
+                                split.ratio = (offset / size).clamp(0.23, 0.77);
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .when(expanded != Some(true), |row| {
+                        row.child(
+                            div()
+                                .min_w_0()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .when(split.is_some() && expanded.is_none(), |pane| {
+                                    pane.flex_shrink_0()
+                                        .when(vertical, |pane| pane.h(relative(ratio)))
+                                        .when(!vertical, |pane| pane.w(relative(ratio)))
+                                })
+                                .when(split.is_none() || expanded.is_some(), |pane| pane.flex_1())
+                                .child(content),
+                        )
+                    })
+                    .when_some(split.filter(|_| expanded != Some(false)), |row, split| {
+                        let view = &split.view;
+                        row.when(expanded.is_none(), |row| {
+                            row.child(
+                                div()
+                                    .id("terminal-divider")
+                                    .when(vertical, |divider| {
+                                        divider.h(crate::theme::ui_rem(4.)).cursor_row_resize()
+                                    })
+                                    .when(!vertical, |divider| {
+                                        divider.w(crate::theme::ui_rem(4.)).cursor_col_resize()
+                                    })
+                                    .flex_shrink_0()
+                                    .bg(rgb(BORDER))
+                                    .hover(|style| style.bg(rgb(SELECTED)))
+                                    .on_drag(TerminalDivider, |drag, _, _, cx| {
+                                        cx.new(|_| drag.clone())
+                                    }),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div().flex().justify_end().flex_shrink_0().px_2().child(
+                                        icon_control(
+                                            "close-split-terminal",
+                                            LucideIcon::X,
+                                            "Fechar terminal auxiliar",
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.close_split_terminal(window, cx)
+                                            }),
+                                        ),
+                                    ),
+                                )
+                                .child(div().flex_1().min_h_0().child(self.terminal_surface(view))),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn terminal_search(&self, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("terminal-search")
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_1()
+            .child(
+                icon_control("find-terminal", LucideIcon::Search, "Buscar no terminal").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        if this.terminal_find_target.is_some() {
+                            this.close_terminal_search(window, cx);
+                        } else {
+                            this.open_terminal_search(window, cx);
+                        }
+                    }),
+                ),
+            )
+            .when(self.terminal_find_target.is_some(), |bar| {
+                bar.child(
+                    div()
+                        .w(crate::theme::ui_rem(150.))
+                        .child(Input::new(&self.terminal_find)),
+                )
+                .child(
+                    action_button("terminal-search-case")
+                        .small()
+                        .ghost()
+                        .label("Aa")
+                        .tooltip("Diferenciar maiúsculas e minúsculas")
+                        .selected(self.terminal_find_case)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.terminal_find_case = !this.terminal_find_case;
+                            this.find_terminal_text(false, true, cx);
+                        })),
+                )
+                .child(
+                    action_button("terminal-search-regex")
+                        .small()
+                        .ghost()
+                        .label(".*")
+                        .tooltip("Expressão regular")
+                        .selected(self.terminal_find_regex)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.terminal_find_regex = !this.terminal_find_regex;
+                            this.find_terminal_text(false, true, cx);
+                        })),
+                )
+                .child(
+                    icon_control(
+                        "previous-terminal-match",
+                        LucideIcon::ChevronUp,
+                        "Resultado anterior",
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.find_terminal_text(true, false, cx)),
+                    ),
+                )
+                .child(
+                    icon_control(
+                        "next-terminal-match",
+                        LucideIcon::ChevronDown,
+                        "Próximo resultado",
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.find_terminal_text(false, false, cx)),
+                    ),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                    self.terminal_find_error.clone().unwrap_or_else(|| {
+                        self.terminal_match
+                            .map(|(index, total)| format!("{index}/{total}"))
+                            .unwrap_or_else(|| "0 resultados".to_owned())
+                    }),
+                ))
+            })
+    }
+
+    fn terminal_surface(&self, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
+        let snippets = self
+            .layout
+            .terminal_snippets
+            .iter()
+            .filter(|item| item.project.is_none() || item.project == self.selected_project)
+            .cloned()
+            .collect::<Vec<_>>();
+        let target = terminal.clone();
+        div()
+            .size_full()
+            .p(crate::theme::ui_rem(8.))
+            .bg(rgb(CANVAS))
+            .child(terminal.clone())
+            .context_menu(move |menu, _, _| {
+                let menu = snippets.iter().fold(menu, |menu, snippet| {
+                    let text = snippet.text.clone();
+                    let target = target.clone();
+                    menu.item(
+                        PopupMenuItem::new(format!("Inserir {}", snippet.label)).on_click(
+                            move |_, window, cx| {
+                                target.update(cx, |view, cx| {
+                                    view.focus_handle(cx).focus(window, cx);
+                                    view.insert_snippet(&text, cx);
+                                });
+                            },
+                        ),
+                    )
+                });
+                let reset = target.clone();
+                menu.item(PopupMenuItem::new("Restaurar modos de entrada").on_click(
+                    move |_, window, cx| {
+                        reset.update(cx, |view, cx| {
+                            view.focus_handle(cx).focus(window, cx);
+                            view.reset_input_modes(cx);
+                        });
+                    },
+                ))
+            })
     }
 
     fn agent_view(&self, id: &AccountId, cx: &Context<Self>) -> impl IntoElement {
         let status = self.agents.get(id);
         let content = match status {
             Some(AgentState::Ready { terminal, .. }) => {
-                div().size_full().child(terminal.clone()).into_any_element()
+                self.terminal_surface(terminal).into_any_element()
             }
             Some(AgentState::Failed(error)) => {
                 let retry_id = id.clone();
@@ -1162,7 +1437,7 @@ impl Workspace {
                                 }
                                 Ok(conversations) => div()
                                     .id("recovery-list")
-                                    .max_h(px(300.))
+                                    .max_h(crate::theme::ui_rem(300.))
                                     .overflow_y_scroll()
                                     .flex()
                                     .flex_col()
@@ -1195,90 +1470,19 @@ impl Workspace {
             }
             _ => message("Abrindo sessão do Codex…").into_any_element(),
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .when_some(self.agent(id), |view, account| {
-                let menu = self.agent_menu(account, cx);
-                view.child(
-                    div()
-                        .h(px(48.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_4()
-                        .border_b_1()
-                        .border_color(rgb(BORDER))
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(account.name.clone()),
-                        )
-                        .child(div().text_xs().text_color(rgb(MUTED)).child("Codex"))
-                        .when(self.layout.primary.as_ref() == Some(id), |header| {
-                            header.child(div().text_xs().text_color(rgb(INFO)).child("Principal"))
-                        })
-                        .child(div().flex_1())
-                        .when(matches!(status, Some(AgentState::Ready { .. })), |header| {
-                            header
-                                .child(self.inspector_button(
-                                    id,
-                                    Inspector::History,
-                                    "Histórico",
-                                    cx,
-                                ))
-                                .child(self.inspector_button(
-                                    id,
-                                    Inspector::Activity,
-                                    "Atividade",
-                                    cx,
-                                ))
-                        })
-                        .child(
-                            icon_control(
-                                "active-agent-menu",
-                                LucideIcon::Ellipsis,
-                                "Ações da sessão",
-                            )
-                            .tooltip("Ações da sessão")
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
-                                menu(popup)
-                            }),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .overflow_hidden()
-                    .child(div().flex_1().min_w_0().overflow_hidden().child(content))
-                    .when_some(
-                        self.inspector
-                            .filter(|_| matches!(status, Some(AgentState::Ready { .. }))),
-                        |body, pane| body.child(self.inspector_view(id, pane, cx)),
-                    ),
-            )
-    }
-
-    fn inspector_button(
-        &self,
-        id: &AccountId,
-        pane: Inspector,
-        title: &'static str,
-        cx: &Context<Self>,
-    ) -> Button {
-        let id = id.clone();
-        control(title, title)
-            .selected(self.inspector == Some(pane))
-            .on_click(
-                cx.listener(move |this, _, window, cx| {
-                    this.toggle_inspector(&id, pane, window, cx)
-                }),
-            )
+        div().size_full().flex().flex_col().child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .overflow_hidden()
+                .child(div().flex_1().min_w_0().overflow_hidden().child(content))
+                .when_some(
+                    self.inspector
+                        .filter(|_| matches!(status, Some(AgentState::Ready { .. }))),
+                    |body, pane| body.child(self.inspector_view(id, pane, cx)),
+                ),
+        )
     }
 
     fn inspector_view(
@@ -1296,7 +1500,7 @@ impl Workspace {
             Inspector::Activity => "Delegações recebidas",
         };
         div()
-            .w(px(306.))
+            .w(crate::theme::ui_rem(306.))
             .max_w(relative(0.48))
             .flex_shrink_0()
             .flex()
@@ -1376,7 +1580,7 @@ impl Workspace {
     pub(crate) fn accounts_view(&self, cx: &Context<Self>) -> impl IntoElement {
         div().id("accounts-view").w_full().child(
             div()
-                .max_w(px(660.))
+                .max_w(crate::theme::ui_rem(660.))
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -1399,7 +1603,11 @@ impl Workspace {
                         .items_center()
                         .gap_2()
                         .py_2()
-                        .child(div().w(px(230.)).child(Input::new(&self.account_name)))
+                        .child(
+                            div()
+                                .w(crate::theme::ui_rem(230.))
+                                .child(Input::new(&self.account_name)),
+                        )
                         .child(
                             control(
                                 "save-account",
@@ -1444,13 +1652,15 @@ impl Workspace {
                                 }),
                         )
                         .child(
-                            action_button((
-                                ElementId::from("check-profile"),
-                                SharedString::from(id.clone()),
-                            ))
-                            .label("Testar perfil")
-                            .small()
-                            .ghost()
+                            icon_control(
+                                (
+                                    ElementId::from("check-profile"),
+                                    SharedString::from(id.clone()),
+                                ),
+                                LucideIcon::RefreshCw,
+                                "Testar perfil",
+                            )
+                            .tooltip("Testar perfil")
                             .on_click(cx.listener({
                                 let id = id.clone();
                                 move |this, _, window, cx| {
@@ -1458,15 +1668,42 @@ impl Workspace {
                                 }
                             })),
                         )
-                        .child(
-                            control(
-                                (ElementId::from("login"), SharedString::from(id.clone())),
-                                "Entrar pelo navegador",
-                            )
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.login(&id, window, cx)),
+                        .when_some(self.browser_logins.get(&id), |row, result| match result {
+                            None => row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child("Aguardando login no navegador…"),
                             ),
-                        )
+                            Some(true) => row
+                                .child(div().text_xs().text_color(rgb(SUCCESS)).child("Conectado")),
+                            Some(false) => row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(ERROR))
+                                            .child("Login não concluído"),
+                                    )
+                                    .child(
+                                        control(
+                                            (
+                                                ElementId::from("retry-login"),
+                                                SharedString::from(id.clone()),
+                                            ),
+                                            "Tentar novamente",
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.login(&id, window, cx)
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                        })
                         .child(
                             icon_control(
                                 (

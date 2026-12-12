@@ -2,7 +2,7 @@ use crate::diagnostics;
 use serde_json::json;
 use std::{env, io, path::PathBuf};
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use gpui_terminal::{PtyCommand, PtyTransport, TerminalBuilder, TerminalEvent, TerminalView};
 use uuid::Uuid;
@@ -16,7 +16,23 @@ use crate::{
     usage::{self, ProfileUsage},
 };
 
-type Terminal = TerminalView<PtyTransport>;
+const CODEX_PROMPT_INPUT: gpui_terminal::PromptInput = gpui_terminal::PromptInput {
+    bordered_prompt_background: Some(0x3b3b3b),
+    newline: if cfg!(windows) { b"\x1b\r" } else { b"\n" },
+    bracket_multiline_paste: true,
+    accept_file_paths: true,
+    accept_clipboard_images: true,
+};
+
+pub(crate) type Terminal = TerminalView<PtyTransport>;
+
+fn adjusted_zoom(current: u16, step: i8) -> u16 {
+    if step == 0 {
+        100
+    } else {
+        (current as i16 + i16::from(step) * 10).clamp(75, 160) as u16
+    }
+}
 
 struct CheckoutTerminal {
     project: Uuid,
@@ -33,6 +49,11 @@ actions!(
         ToggleSidebar,
         ShowAccounts,
         CreateWorkspace,
+        FindTerminal,
+        SplitTerminalRight,
+        SplitTerminalDown,
+        FocusOtherTerminal,
+        ExpandTerminal,
         PreviousWorkspace,
         NextWorkspace
     ]
@@ -42,6 +63,21 @@ actions!(
 pub(crate) enum Tab {
     Agent(AccountId),
     Terminal(Uuid),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplitDirection {
+    Right,
+    Down,
+}
+
+pub(crate) struct TerminalSplit {
+    pub(crate) owner: Tab,
+    pub(crate) view: Entity<Terminal>,
+    pub(crate) direction: SplitDirection,
+    pub(crate) ratio: f32,
+    pub(crate) expanded: Option<bool>,
+    _guard: Option<std::fs::File>,
 }
 
 pub(crate) enum AgentState {
@@ -119,8 +155,10 @@ pub(crate) struct Workspace {
     pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, String>)>,
     history_switch_pending: bool,
     pub(crate) settings_page: Option<SettingsPage>,
+    pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
     pub(crate) update_check: UpdateCheck,
+    pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
@@ -134,6 +172,16 @@ pub(crate) struct Workspace {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
+    pub(crate) snippet_name: Entity<InputState>,
+    pub(crate) snippet_text: Entity<TextareaState>,
+    pub(crate) snippet_project_only: bool,
+    pub(crate) terminal_find: Entity<InputState>,
+    pub(crate) terminal_find_target: Option<Entity<Terminal>>,
+    pub(crate) terminal_find_case: bool,
+    pub(crate) terminal_find_regex: bool,
+    pub(crate) terminal_find_error: Option<String>,
+    pub(crate) terminal_match: Option<(usize, usize)>,
+    pub(crate) split_terminals: Vec<TerminalSplit>,
     pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, String>)>,
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
@@ -146,6 +194,11 @@ pub(crate) struct Workspace {
 impl Workspace {
     pub(crate) fn bind_keys(cx: &mut App) {
         cx.bind_keys([
+            KeyBinding::new("ctrl-shift-d", SplitTerminalRight, Some("Angelos")),
+            KeyBinding::new("alt-shift-d", SplitTerminalDown, Some("Angelos")),
+            KeyBinding::new("ctrl-shift-j", FocusOtherTerminal, Some("Angelos")),
+            KeyBinding::new("ctrl-shift-m", ExpandTerminal, Some("Angelos")),
+            KeyBinding::new("ctrl-f", FindTerminal, Some("Angelos")),
             KeyBinding::new("ctrl-n", CreateWorkspace, Some("Angelos")),
             KeyBinding::new("ctrl-shift-up", PreviousWorkspace, Some("Angelos")),
             KeyBinding::new("ctrl-shift-down", NextWorkspace, Some("Angelos")),
@@ -181,6 +234,11 @@ impl Workspace {
             "Sem prefixo",
         ]
         .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        if let Some(family) = &layout.terminal_font_family
+            && !cx.text_system().all_font_names().contains(family)
+        {
+            layout.terminal_font_family = None;
+        }
         let defaults = &layout.project_defaults;
         let default_inputs = [
             ("HEAD", defaults.base.clone()),
@@ -282,12 +340,14 @@ impl Workspace {
                 projects,
                 focus: cx.focus_handle(),
                 settings_page: None,
+                terminal_font_picker: None,
                 settings_search,
                 update_check: UpdateCheck::default(),
                 history_search,
                 history_loading: false,
                 history_rows: Vec::new(),
                 history_switch_pending: false,
+                browser_logins: Default::default(),
                 profile_checks: Default::default(),
                 usage: Default::default(),
                 usage_refreshing: false,
@@ -302,6 +362,21 @@ impl Workspace {
                 tabs,
                 active,
                 agents: Default::default(),
+                snippet_name: cx.new(|cx| InputState::new(window, cx).placeholder("Nome")),
+                snippet_text: cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .placeholder("Comando ou prompt")
+                        .auto_grow(2, 6)
+                }),
+                snippet_project_only: false,
+                terminal_find: cx
+                    .new(|cx| InputState::new(window, cx).placeholder("Buscar no terminal")),
+                terminal_find_target: None,
+                terminal_find_case: false,
+                terminal_find_regex: false,
+                terminal_find_error: None,
+                terminal_match: None,
+                split_terminals: Vec::new(),
                 terminals: Vec::new(),
                 account_name,
                 search,
@@ -310,6 +385,52 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
+            let zoom_owner = cx.weak_entity();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(step) = crate::welcome::zoom_step(&event.keystroke) else {
+                    return;
+                };
+                if zoom_owner
+                    .update(cx, |this, cx| this.zoom_focused_surface(step, window, cx))
+                    .unwrap_or(false)
+                {
+                    cx.stop_propagation();
+                }
+            })
+            .detach();
+            let search_owner = cx.weak_entity();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if event.keystroke.key.as_str() != "escape" {
+                    return;
+                }
+                let handled = search_owner
+                    .update(cx, |this, cx| {
+                        if this.terminal_find_target.is_some()
+                            && this
+                                .terminal_find
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window)
+                        {
+                            this.close_terminal_search(window, cx);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if handled {
+                    cx.stop_propagation();
+                }
+            })
+            .detach();
+            let input = this.terminal_find.clone();
+            cx.subscribe(&input, |this, _, event, cx| match event {
+                InputEvent::Change => this.find_terminal_text(false, true, cx),
+                InputEvent::PressEnter { shift, .. } => this.find_terminal_text(*shift, false, cx),
+                _ => {}
+            })
+            .detach();
             Self::watch_usage(window, cx).detach();
             Self::watch_git_turns(window, cx).detach();
             this.schedule_workspace_scans(cx);
@@ -679,6 +800,8 @@ impl Workspace {
             return;
         }
         self.settings_page = None;
+        self.terminal_find_target = None;
+        self.terminal_match = None;
         self.active = Some(tab.clone());
         self.sync_active_checkout(window, cx);
         let terminal = match &tab {
@@ -848,7 +971,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
                     let state = match result {
-                        Ok(live) => match terminal(live.terminal(), this.layout.terminal_font_size, cx) {
+                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), Some(CODEX_PROMPT_INPUT), cx) {
                             Ok(terminal) => {
                                 if this.settings_page.is_none() && this.active == Some(Tab::Agent(id.clone())) {
                                     terminal.focus_handle(cx).focus(window, cx);
@@ -921,6 +1044,7 @@ impl Workspace {
             return;
         };
         self.tabs.remove(index);
+        self.split_terminals.retain(|split| split.owner != tab);
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
             self.terminal_checkout_guards.remove(&id);
@@ -956,15 +1080,273 @@ impl Workspace {
         self.terminals.push((
             id,
             name,
-            terminal(command, self.layout.terminal_font_size, cx),
+            terminal(command, self.terminal_view_style(cx), None, cx),
         ));
         self.tabs.push(Tab::Terminal(id));
         self.activate(Tab::Terminal(id), window, cx);
     }
 
-    pub(crate) fn set_terminal_size(&mut self, size: Option<u16>, cx: &mut Context<Self>) {
-        self.layout.terminal_font_size = size;
-        let style = crate::theme::terminal_style(size, cx);
+    pub(crate) fn open_split_terminal(
+        &mut self,
+        direction: SplitDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active.clone() else {
+            return;
+        };
+        if self.split_terminals.iter().any(|split| split.owner == tab) {
+            return;
+        }
+        if self.archive_busy {
+            return;
+        }
+        let mut command = self.shell_command().1;
+        let mut guard = None;
+        if let Some(path) = self.layout.selected_checkout.as_ref()
+            && let Some(project) = self
+                .projects
+                .iter()
+                .find(|p| Some(p.id) == self.selected_project)
+        {
+            let checkout = crate::platform::data_dir().and_then(|data| {
+                let guard = project.session_guard(&data)?;
+                Ok((project.resolve_checkout(path)?, guard))
+            });
+            match checkout {
+                Ok((path, activity)) => {
+                    command = command.cwd(path);
+                    guard = Some(activity);
+                }
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        match terminal(command, self.terminal_view_style(cx), None, cx) {
+            Ok(view) => {
+                view.focus_handle(cx).focus(window, cx);
+                self.split_terminals.push(TerminalSplit {
+                    owner: tab,
+                    view,
+                    direction,
+                    ratio: 0.5,
+                    expanded: None,
+                    _guard: guard,
+                });
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn main_terminal(&self, tab: &Tab) -> Option<&Entity<Terminal>> {
+        match tab {
+            Tab::Agent(id) => match self.agents.get(id) {
+                Some(AgentState::Ready { terminal, .. }) => Some(terminal),
+                _ => None,
+            },
+            Tab::Terminal(id) => self
+                .terminals
+                .iter()
+                .find(|row| row.0 == *id)
+                .and_then(|row| row.2.as_ref().ok()),
+        }
+    }
+
+    pub(crate) fn open_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.as_ref() else {
+            return;
+        };
+        let focused_aux = self.split_terminals.iter().find(|split| {
+            &split.owner == tab
+                && (split.expanded == Some(true) || split.view.focus_handle(cx).is_focused(window))
+        });
+        let view = focused_aux
+            .map(|split| &split.view)
+            .or_else(|| self.main_terminal(tab));
+        if let Some(view) = view {
+            self.terminal_find_target = Some(view.clone());
+            self.find_terminal_text(false, true, cx);
+            self.terminal_find
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        }
+    }
+
+    pub(crate) fn close_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.terminal_find_target.take() {
+            let focus = view.focus_handle(cx);
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn find_terminal_text(
+        &mut self,
+        backwards: bool,
+        restart: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.terminal_find_target.as_ref() else {
+            return;
+        };
+        let query = self.terminal_find.read(cx).value();
+        let result = view.update(cx, |view, cx| {
+            view.find_text(
+                &query,
+                backwards,
+                self.terminal_find_regex,
+                self.terminal_find_case,
+                restart,
+                cx,
+            )
+        });
+        match result {
+            Ok(found) => {
+                self.terminal_match = found;
+                self.terminal_find_error = None;
+            }
+            Err(error) => {
+                self.terminal_match = None;
+                self.terminal_find_error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn change_split_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.as_ref() else {
+            return;
+        };
+        let Some(split) = self
+            .split_terminals
+            .iter_mut()
+            .find(|split| &split.owner == tab)
+        else {
+            return;
+        };
+        let main = split.view.focus_handle(cx).is_focused(window);
+        if split.expanded.is_some() {
+            split.expanded = Some(!main);
+        }
+        let auxiliary = split.view.clone();
+        let view = if main {
+            self.main_terminal(tab).cloned()
+        } else {
+            Some(auxiliary)
+        };
+        if let Some(view) = view {
+            view.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_expanded_terminal(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(split) = self
+            .split_terminals
+            .iter_mut()
+            .find(|split| self.active.as_ref() == Some(&split.owner))
+        {
+            split.expanded = if split.expanded.is_some() {
+                None
+            } else {
+                Some(split.view.focus_handle(cx).is_focused(window))
+            };
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.clone() else {
+            return;
+        };
+        if let Some(index) = self
+            .split_terminals
+            .iter()
+            .position(|split| split.owner == tab)
+        {
+            self.split_terminals.remove(index);
+            self.activate(tab, window, cx);
+        }
+    }
+
+    pub(crate) fn ui_zoom(&self) -> u16 {
+        self.layout.ui_zoom_percent.unwrap_or(100).clamp(75, 160)
+    }
+
+    pub(crate) fn change_ui_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
+        let current = self.ui_zoom();
+        let next = adjusted_zoom(current, step);
+        if current != next {
+            self.layout.ui_zoom_percent = Some(next);
+            self.persist(cx);
+        }
+    }
+
+    fn zoom_focused_surface(&mut self, step: i8, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.settings_page.is_none()
+            && !self.project_dialog_open
+            && let Some(tab) = self.active.as_ref()
+        {
+            let auxiliary = self
+                .split_terminals
+                .iter()
+                .find(|split| &split.owner == tab)
+                .map(|split| &split.view);
+            let terminal = auxiliary
+                .into_iter()
+                .chain(self.main_terminal(tab))
+                .find(|view| view.focus_handle(cx).is_focused(window));
+            if let Some(view) = terminal {
+                view.update(cx, |terminal, cx| terminal.zoom_font(step, cx));
+                return true;
+            }
+        }
+        self.change_ui_zoom(step, cx);
+        true
+    }
+
+    pub(crate) fn terminal_view_style(&self, cx: &App) -> gpui_terminal::TerminalStyle {
+        let mut style = crate::theme::terminal_style(
+            self.layout.terminal_font_family.as_deref(),
+            self.terminal_zoom(cx),
+            cx,
+        );
+        style.link_click = match self.layout.terminal_link_click {
+            accounts::TerminalLinkClick::Menu => gpui_terminal::LinkClick::Menu,
+            accounts::TerminalLinkClick::Open => gpui_terminal::LinkClick::Open,
+            accounts::TerminalLinkClick::Modifier => gpui_terminal::LinkClick::Modifier,
+        };
+        style.clipboard_writes = self.layout.terminal_clipboard_writes;
+        style
+    }
+
+    pub(crate) fn terminal_zoom(&self, cx: &App) -> u16 {
+        self.layout.terminal_zoom_percent.unwrap_or_else(|| {
+            self.layout.terminal_font_size.map_or(100, |size| {
+                let base = gpui_kit::component::Theme::global(cx).mono_font_size.as_f32();
+                (100. * f32::from(size.clamp(10, 24)) / base).round() as u16
+            })
+        }).clamp(75, 160)
+    }
+
+    pub(crate) fn change_terminal_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
+        let current = self.terminal_zoom(cx);
+        let next = adjusted_zoom(current, step);
+        if current != next {
+            self.layout.terminal_zoom_percent = Some(next);
+            self.layout.terminal_font_size = None;
+            self.apply_terminal_preferences(cx);
+        }
+    }
+
+    pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
+        let style = self.terminal_view_style(cx);
         for terminal in self
             .agents
             .values()
@@ -972,6 +1354,7 @@ impl Workspace {
                 AgentState::Ready { terminal, .. } => Some(terminal),
                 _ => None,
             })
+            .chain(self.split_terminals.iter().map(|split| &split.view))
             .chain(
                 self.terminals
                     .iter()
@@ -994,17 +1377,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         diagnostics::event("workspace.terminal_tab", json!({}));
-        #[cfg(windows)]
-        let (label, command) = if self.layout.terminal_cmd {
-            ("Prompt de Comando", PtyCommand::new("cmd.exe").arg("/Q"))
-        } else {
-            (
-                "PowerShell",
-                PtyCommand::new("powershell.exe").arg("-NoLogo"),
-            )
-        };
-        #[cfg(not(windows))]
-        let (label, command) = ("Terminal", PtyCommand::new(crate::platform::shell()));
+        let (label, command) = self.shell_command();
         let (label, command) = match checkout {
             Some(path) => {
                 let name = path
@@ -1016,6 +1389,21 @@ impl Workspace {
             None => (label.into(), command),
         };
         self.open_terminal(label, command, window, cx);
+    }
+
+    fn shell_command(&self) -> (&'static str, PtyCommand) {
+        #[cfg(windows)]
+        let (label, command) = if self.layout.terminal_cmd {
+            ("Prompt de Comando", PtyCommand::new("cmd.exe").arg("/Q"))
+        } else {
+            (
+                "PowerShell",
+                PtyCommand::new("powershell.exe").arg("-NoLogo"),
+            )
+        };
+        #[cfg(not(windows))]
+        let (label, command) = ("Terminal", PtyCommand::new(crate::platform::shell()));
+        (label, command)
     }
 
     pub(crate) fn check_updates(
@@ -1110,16 +1498,55 @@ impl Workspace {
         .detach();
     }
 
-    pub(crate) fn login(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        diagnostics::event("workspace.login", json!({"profile": id}));
-        if let Some(account) = self.agent(id) {
-            self.open_terminal(
-                format!("Login · {}", account.name),
-                codex_terminal(&account.home).arg("login"),
-                window,
-                cx,
-            );
+    pub(crate) fn login(&mut self, id: &AccountId, window: &Window, cx: &mut Context<Self>) {
+        if self.browser_logins.get(id) == Some(&None) {
+            return;
         }
+        let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
+            return;
+        };
+        diagnostics::event("workspace.login", json!({"profile": id}));
+        self.browser_logins.insert(id.clone(), None);
+        cx.notify();
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let mut command = accounts::codex(&home);
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        command.creation_flags(0x08000000);
+                    }
+                    command
+                        .arg("login")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                let ok = result.as_ref().is_ok_and(|status| status.success());
+                diagnostics::event(
+                    "workspace.login.finished",
+                    json!({
+                        "profile": id,
+                        "ok": ok,
+                        "exit_code": result.as_ref().ok().and_then(|status| status.code()),
+                        "error_kind": result.err().map(|error| format!("{:?}", error.kind())),
+                    }),
+                );
+                if this.agent(&id).is_some() {
+                    this.browser_logins.insert(id, Some(ok));
+                    if ok {
+                        this.request_usage_refresh(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn save_project_defaults(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1917,56 +2344,18 @@ impl Workspace {
         &mut self,
         project: crate::projects::Project,
         path: PathBuf,
-        choose_editor: bool,
+        editor: Option<crate::accounts::EditorApp>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = choose_editor.then(|| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("Selecionar executável do editor".into()),
-            })
-        });
+        let choose_editor = editor.is_some();
         cx.spawn_in(window, async move |this, cx| {
-            let editor = if let Some(picker) = picker {
-                match picker.await {
-                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                    Ok(Err(error)) => {
-                        let _ = this.update_in(cx, |this, _, cx| {
-                            this.error = Some(error.to_string());
-                            cx.notify();
-                        });
-                        return;
-                    }
-                    _ => return,
-                }
-            } else {
-                None
-            };
             let project_id = project.id;
             let result = cx
                 .background_spawn(async move {
                     let path = project.resolve_checkout(&path)?;
                     if let Some(editor) = editor {
-                        #[cfg(windows)]
-                        if !editor
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                        {
-                            return Err(io::Error::other(
-                                "Selecione um executável .exe do editor.",
-                            ));
-                        }
-                        let mut child = std::process::Command::new(editor)
-                            .arg(&path)
-                            .current_dir(&path)
-                            .spawn()?;
-                        std::thread::spawn(move || {
-                            let _ = child.wait();
-                        });
+                        launch_editor(&editor, &path, &path)?;
                         Ok(None)
                     } else {
                         Ok::<_, io::Error>(Some(path))
@@ -2118,50 +2507,6 @@ impl Workspace {
         .detach();
     }
 
-    pub(crate) fn locate_project(&mut self, id: Uuid, window: &Window, cx: &mut Context<Self>) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Localizar repositório original".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = match picker.await {
-                Ok(Ok(Some(paths))) => {
-                    let Some(path) = paths.into_iter().next() else {
-                        return;
-                    };
-                    cx.background_spawn(async move {
-                        let directory = crate::platform::data_dir()?;
-                        let project = crate::projects::relocate_in(&directory, id, &path)?;
-                        Ok::<_, io::Error>((project, crate::projects::list()?))
-                    })
-                    .await
-                }
-                Ok(Err(error)) => Err(io::Error::other(error)),
-                _ => return,
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((project, projects)) => {
-                        this.projects = projects;
-                        this.schedule_workspace_scans(cx);
-                        this.error = None;
-                        this.git_preview = None;
-                        this.select_project(project.clone(), window, cx);
-                        if let Some(path) = this.layout.selected_checkout.clone() {
-                            let path = project.current_checkout(&path).to_owned();
-                            this.inspect_checkout(project, path, window, cx);
-                        }
-                    }
-                    Err(error) => this.error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(crate) fn hide_project(&mut self, id: Uuid, window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -2266,13 +2611,16 @@ impl Workspace {
         }
     }
 
-    fn show_settings_page(
+    pub(crate) fn show_settings_page(
         &mut self,
         page: SettingsPage,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.settings_page = Some(page);
+        if page == SettingsPage::Terminal {
+            self.prepare_terminal_font_picker(window, cx);
+        }
         self.settings_search.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus_handle(cx).focus(window, cx);
@@ -2355,17 +2703,9 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn set_primary(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        diagnostics::event("workspace.set_primary", json!({"profile": id}));
-        if self.agent(&id).is_some() {
-            self.layout.primary = Some(id);
-            self.persist(cx);
-        }
-    }
-
     pub(crate) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.toggle_sidebar", json!({}));
-        if window.viewport_size().width < px(720.) {
+        if window.viewport_size().width < crate::theme::ui_rem(720.).to_pixels(window.rem_size()) {
             self.narrow_sidebar_open = !self.narrow_sidebar_open;
             cx.notify();
             return;
@@ -2376,7 +2716,7 @@ impl Workspace {
 
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.focus_search", json!({}));
-        if window.viewport_size().width < px(720.) {
+        if window.viewport_size().width < crate::theme::ui_rem(720.).to_pixels(window.rem_size()) {
             self.narrow_sidebar_open = true;
             cx.notify();
         } else if self.layout.sidebar_collapsed {
@@ -2682,7 +3022,7 @@ fn start_agent(
     thread: Option<&str>,
     checkout: Option<(&std::path::Path, Uuid, &[PathBuf])>,
 ) -> io::Result<LiveSession> {
-    let instructions = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
+    let instructions = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
     let executable = env::current_exe()?;
     let config = [
         format!(
@@ -2703,6 +3043,27 @@ fn start_agent(
     ];
     LiveSession::start_with_thread(&account.home, &config, thread, checkout)
 }
+fn launch_editor(
+    editor: &crate::accounts::EditorApp,
+    target: &std::path::Path,
+    directory: &std::path::Path,
+) -> io::Result<()> {
+    let mut child = std::process::Command::new(&editor.command)
+        .arg(target)
+        .current_dir(directory)
+        .spawn()
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Não foi possível abrir {}: {error}", editor.name),
+            )
+        })?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 fn codex_terminal(home: &std::path::Path) -> PtyCommand {
     PtyCommand::new(crate::platform::CODEX)
         .arg("-c")
@@ -2715,15 +3076,20 @@ fn codex_terminal(home: &std::path::Path) -> PtyCommand {
 
 fn terminal(
     command: PtyCommand,
-    size: Option<u16>,
+    style: gpui_terminal::TerminalStyle,
+    prompt_input: Option<gpui_terminal::PromptInput>,
     cx: &mut App,
 ) -> Result<Entity<Terminal>, String> {
     TerminalBuilder::new()
         .connect(|sink| PtyTransport::spawn(&command, sink))
         .map(|terminal| {
             cx.new(|cx| {
-                TerminalView::new(terminal, crate::theme::terminal_style(size, cx), cx)
-                    .with_host_shortcuts(crate::welcome::workspace_shortcut)
+                let view = TerminalView::new(terminal, style, cx)
+                    .with_host_shortcuts(crate::welcome::workspace_shortcut);
+                match prompt_input {
+                    Some(capabilities) => view.with_prompt_editing(capabilities),
+                    None => view,
+                }
             })
         })
         .map_err(|error| format!("Falha ao abrir terminal: {error}"))

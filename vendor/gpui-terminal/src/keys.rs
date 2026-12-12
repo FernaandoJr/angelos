@@ -28,6 +28,19 @@ pub fn key_to_bytes(input: KeyInput<'_>) -> Option<Vec<u8>> {
         // Back-tab (CBT): what shells and editors read as Shift-Tab.
         return Some(b"\x1b[Z".to_vec());
     }
+    if input.control && !input.alt && !input.shift {
+        let editing: Option<&[u8]> = match input.key {
+            // Codex, Bash, and PSReadLine accept Ctrl+W for deleting a word.
+            "backspace" => Some(b"\x17"),
+            "left" => Some(b"\x1b[1;5D"),
+            "right" => Some(b"\x1b[1;5C"),
+            "delete" => Some(b"\x1b[3;5~"),
+            _ => None,
+        };
+        if let Some(bytes) = editing {
+            return Some(bytes.to_vec());
+        }
+    }
     if let Some(named) = named_key_bytes(input.key) {
         return Some(named);
     }
@@ -120,6 +133,20 @@ mod tests {
                    control: false,
                    alt: false,
                    shift: false }
+    }
+
+    #[test]
+    fn control_editing_chords_preserve_word_navigation_and_deletion() {
+        for (name, expected) in [
+            ("backspace", &b"\x17"[..]),
+            ("left", &b"\x1b[1;5D"[..]),
+            ("right", &b"\x1b[1;5C"[..]),
+            ("delete", &b"\x1b[3;5~"[..]),
+        ] {
+            let input = KeyInput { control: true, ..key(name) };
+            assert_eq!(key_to_bytes(input).as_deref(), Some(expected));
+        }
+        assert_eq!(key_to_bytes(key("backspace")).as_deref(), Some(&b"\x7f"[..]));
     }
 
     #[test]

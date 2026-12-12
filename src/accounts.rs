@@ -30,6 +30,15 @@ pub(crate) enum UsageDisplay {
     Used,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TerminalLinkClick {
+    #[default]
+    Menu,
+    Open,
+    Modifier,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
@@ -37,10 +46,13 @@ pub struct WorkspaceState {
     pub(crate) selected_checkout: Option<PathBuf>,
     pub(crate) project_defaults: crate::projects::ProjectPreferences,
     pub(crate) scan_workspaces: bool,
+    pub(crate) open_in_apps: Vec<EditorApp>,
+    pub(crate) terminal_link_click: TerminalLinkClick,
+    pub(crate) terminal_clipboard_writes: bool,
+    pub(crate) terminal_snippets: Vec<TerminalSnippet>,
     pub(crate) git_panel_open: Option<bool>,
     pub(crate) checkout_sessions: Vec<CheckoutSession>,
     pub(crate) active_checkouts: std::collections::HashMap<AccountId, uuid::Uuid>,
-    pub primary: Option<AccountId>,
     pub active: Option<AccountId>,
     pub tabs: Vec<AccountId>,
     pub sidebar_width: Option<f32>,
@@ -51,8 +63,26 @@ pub struct WorkspaceState {
     pub(crate) notify_delegation_success: bool,
     pub(crate) notify_delegation_failure: bool,
     pub(crate) notify_approval_pending: bool,
+    pub(crate) ui_zoom_percent: Option<u16>,
+    pub(crate) terminal_font_family: Option<String>,
+    pub(crate) terminal_zoom_percent: Option<u16>,
+    // Read the old absolute size until the user changes terminal zoom.
     pub(crate) terminal_font_size: Option<u16>,
     pub(crate) start_without_unpinned_tabs: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct TerminalSnippet {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) label: String,
+    pub(crate) text: String,
+    pub(crate) project: Option<uuid::Uuid>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct EditorApp {
+    pub(crate) name: String,
+    pub(crate) command: PathBuf,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -74,26 +104,10 @@ pub fn load_workspace(accounts: &[Account]) -> io::Result<WorkspaceState> {
 fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<WorkspaceState> {
     let mut state = match fs::read(root.join("workspace.json")) {
         Ok(bytes) => serde_json::from_slice::<WorkspaceState>(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let primary = legacy_coordinator(root)?.and_then(|value| {
-                accounts
-                    .iter()
-                    .find(|account| {
-                        account.home.as_os_str() == value.as_str() || account.name == value
-                    })
-                    .map(|account| account.id.clone())
-            });
-            WorkspaceState {
-                tabs: primary.iter().cloned().collect(),
-                active: primary.clone(),
-                primary,
-                ..WorkspaceState::default()
-            }
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => WorkspaceState::default(),
         Err(error) => return Err(error),
     };
     let exists = |id: &AccountId| accounts.iter().any(|account| &account.id == id);
-    state.primary = state.primary.filter(exists);
     let mut seen = std::collections::HashSet::new();
     state
         .tabs
@@ -112,25 +126,6 @@ pub fn save_workspace(state: &WorkspaceState) -> io::Result<()> {
     let root = root()?;
     crate::platform::create_data_dir(&root)?;
     write_atomic(&root.join("workspace.json"), &serde_json::to_vec(state)?)
-}
-
-fn legacy_coordinator(root: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(root.join("coordinator")) {
-        Ok(name) => Ok(Some(name)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-pub fn coordinator_name() -> io::Result<Option<String>> {
-    legacy_coordinator(&root()?)
-}
-
-pub fn set_coordinator(account: &Account) -> io::Result<()> {
-    write_atomic(
-        &root()?.join("coordinator"),
-        account.home.to_string_lossy().as_bytes(),
-    )
 }
 
 pub fn accounts() -> io::Result<Vec<Account>> {
@@ -187,9 +182,6 @@ pub fn rename_account(account: &Account, name: &str) -> io::Result<Account> {
             io::ErrorKind::AlreadyExists,
             "Já existe um agente com esse nome.",
         ));
-    }
-    if coordinator_name()?.as_deref() == Some(account.name.as_str()) {
-        set_coordinator(account)?;
     }
     let updated = Account {
         name: name.to_owned(),
@@ -341,24 +333,13 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_primary_and_pinned_accounts() -> io::Result<()> {
+    fn ignores_legacy_coordinator_and_restores_pinned_accounts() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         legacy_account(root.path(), "first", "First", true)?;
         legacy_account(root.path(), "second", "Second", false)?;
-        let coordinator = root.path().join("coordinator");
-        fs::write(&coordinator, "Second")?;
+        fs::write(root.path().join("coordinator"), "Second")?;
         let accounts = read_accounts(root.path())?;
         let state = load_workspace_from(root.path(), &accounts)?;
-        assert_eq!(state.primary.as_deref(), Some("second"));
-        assert_eq!(state.active.as_deref(), Some("second"));
-        assert_eq!(state.tabs, ["second", "first"]);
-
-        fs::write(
-            coordinator,
-            root.path().join("first").to_string_lossy().as_bytes(),
-        )?;
-        let state = load_workspace_from(root.path(), &accounts)?;
-        assert_eq!(state.primary.as_deref(), Some("first"));
         assert_eq!(state.tabs, ["first"]);
         Ok(())
     }
@@ -378,12 +359,23 @@ mod tests {
         let state = WorkspaceState {
             selected_project: Some(checkout.project),
             selected_checkout: Some(checkout.path.clone()),
+            terminal_link_click: TerminalLinkClick::Modifier,
+            terminal_clipboard_writes: true,
+            terminal_snippets: vec![TerminalSnippet {
+                id: uuid::Uuid::new_v4(),
+                label: "Review".into(),
+                text: "Read the diff".into(),
+                project: Some(checkout.project),
+            }],
+            open_in_apps: vec![EditorApp {
+                name: "VS Code".into(),
+                command: "code".into(),
+            }],
             git_panel_open: Some(true),
             project_defaults: Default::default(),
             scan_workspaces: true,
             active_checkouts: [(checkout.account.clone(), checkout.id)].into(),
             checkout_sessions: vec![checkout.clone()],
-            primary: Some(accounts[1].id.clone()),
             active: Some(accounts[1].id.clone()),
             tabs: vec![
                 "missing".into(),
@@ -398,6 +390,9 @@ mod tests {
             notify_delegation_success: true,
             notify_delegation_failure: false,
             notify_approval_pending: true,
+            ui_zoom_percent: Some(120),
+            terminal_font_family: Some("Cascadia Mono".into()),
+            terminal_zoom_percent: Some(110),
             terminal_font_size: Some(16),
             start_without_unpinned_tabs: true,
         };
@@ -410,11 +405,19 @@ mod tests {
         let reloaded = read_accounts(root.path())?;
         assert_eq!(reloaded[1].id, accounts[1].id);
         let restored = load_workspace_from(root.path(), &reloaded)?;
-        assert_eq!(restored.primary, state.primary);
+        assert!(restored.terminal_clipboard_writes);
+        assert_eq!(restored.terminal_link_click, TerminalLinkClick::Modifier);
+        assert_eq!(
+            restored.terminal_snippets[0].project,
+            Some(checkout.project)
+        );
+        assert_eq!(restored.terminal_snippets[0].text, "Read the diff");
         assert_eq!(restored.active, state.active);
         assert_eq!(restored.selected_project, state.selected_project);
         assert_eq!(restored.selected_checkout, state.selected_checkout);
         assert_eq!(restored.git_panel_open, Some(true));
+        assert_eq!(restored.open_in_apps[0].name, "VS Code");
+        assert_eq!(restored.open_in_apps[0].command, PathBuf::from("code"));
         assert!(restored.scan_workspaces);
         assert_eq!(restored.active_checkouts, state.active_checkouts);
         assert_eq!(restored.checkout_sessions[0].path, checkout.path);
@@ -426,6 +429,9 @@ mod tests {
         assert!(restored.terminal_cmd);
         assert!(restored.notify_delegation_success);
         assert!(restored.notify_approval_pending);
+        assert_eq!(restored.ui_zoom_percent, Some(120));
+        assert_eq!(restored.terminal_font_family.as_deref(), Some("Cascadia Mono"));
+        assert_eq!(restored.terminal_zoom_percent, Some(110));
         assert_eq!(restored.terminal_font_size, Some(16));
         assert!(restored.start_without_unpinned_tabs);
         Ok(())

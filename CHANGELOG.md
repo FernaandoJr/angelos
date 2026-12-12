@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Adjust a focused terminal with Ctrl+Plus, Ctrl+Minus, and Ctrl+0. Each split pane keeps its own font zoom until it closes.
+- Set persistent interface zoom in Appearance. The same shortcuts adjust the interface when focus is outside a terminal.
+
+- Configure prompt input capabilities per CLI. Codex supports multiline input and can insert dropped file paths or paths to temporary clipboard images.
+- Search terminal output as you type, with case sensitivity, regular expressions, and keyboard navigation.
+- Split terminals beside or below the current pane, switch focus with a shortcut, and expand one pane temporarily.
+- Save commands and prompts globally or per project and insert them from the terminal context menu.
+- Queue input for each PTY off the UI thread. Terminal settings also offer optional OSC 52 clipboard writes.
+
 ## v0.0.3
 
 Angelos now organizes repositories, worktrees, and agent conversations into projects. The right-hand Git panel follows the selected workspace.

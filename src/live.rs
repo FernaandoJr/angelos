@@ -338,7 +338,11 @@ impl LiveSession {
     }
 
     pub fn terminal(&self) -> gpui_terminal::PtyCommand {
+        // Angelos brackets clipboard pastes, so the TUI can show typed
+        // characters immediately instead of waiting for a burst to end.
         let command = gpui_terminal::PtyCommand::new(crate::platform::CODEX)
+            .arg("-c")
+            .arg("disable_paste_burst=true")
             .env(TOKEN_ENV, &self.token)
             .arg("--remote")
             .arg(&self.terminal_address)

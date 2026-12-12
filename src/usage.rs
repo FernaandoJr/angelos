@@ -32,12 +32,41 @@ struct LimitPair {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub(crate) struct Limits {
     pair: LimitPair,
+    #[serde(default)]
+    other_limits: BTreeMap<String, LimitPair>,
     pub(crate) observed_at: u64,
 }
 
 impl Limits {
     pub(crate) fn windows(&self) -> impl Iterator<Item = &LimitWindow> {
         self.pair.primary.iter().chain(self.pair.secondary.iter())
+    }
+
+    pub(crate) fn report(&self, now: u64) -> Value {
+        let groups = std::iter::once(("codex", &self.pair))
+            .chain(self.other_limits.iter().map(|(id, pair)| (id.as_str(), pair)))
+            .map(|(id, pair)| {
+                let windows: Vec<_> = [("primary", &pair.primary), ("secondary", &pair.secondary)]
+                    .into_iter()
+                    .filter_map(|(slot, window)| window.as_ref().map(|window| {
+                        serde_json::json!({
+                            "slot": slot,
+                            "used_percent": window.used_percent,
+                            "remaining_percent": 100 - window.used_percent.clamp(0, 100),
+                            "duration_minutes": window.window_duration_mins,
+                            "resets_at_unix_seconds": window.resets_at,
+                            "resets_in_seconds": window.resets_at.map(|reset| reset.saturating_sub(now)),
+                        })
+                    }))
+                    .collect();
+                serde_json::json!({"limit_id": id, "windows": windows})
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({
+            "observed_at_unix_seconds": (self.observed_at > 0).then_some(self.observed_at),
+            "stale": self.stale(now),
+            "groups": groups,
+        })
     }
 
     pub(crate) fn stale(&self, now: u64) -> bool {
@@ -115,7 +144,17 @@ pub(crate) fn refresh(home: &Path, manual: bool) -> io::Result<()> {
         let snapshot = response["rateLimitsByLimitId"]
             .get("codex")
             .unwrap_or(&response["rateLimits"]);
-        save_limits(home, snapshot, false)
+        let other_limits = response["rateLimitsByLimitId"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| id.as_str() != "codex")
+            .filter_map(|(id, value)| {
+                let pair: LimitPair = serde_json::from_value(value.clone()).ok()?;
+                (pair.primary.is_some() || pair.secondary.is_some()).then(|| (id.clone(), pair))
+            })
+            .collect();
+        save_limits(home, snapshot, false, other_limits)
     });
     diagnostics::event(
         "usage.refresh",
@@ -128,7 +167,12 @@ pub(crate) fn refresh(home: &Path, manual: bool) -> io::Result<()> {
     result
 }
 
-fn save_limits(home: &Path, snapshot: &Value, sparse: bool) -> io::Result<()> {
+fn save_limits(
+    home: &Path,
+    snapshot: &Value,
+    sparse: bool,
+    mut other_limits: BTreeMap<String, LimitPair>,
+) -> io::Result<()> {
     static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = SAVE.lock().unwrap_or_else(|error| error.into_inner());
     let mut pair: LimitPair = serde_json::from_value(snapshot.clone())?;
@@ -138,6 +182,7 @@ fn save_limits(home: &Path, snapshot: &Value, sparse: bool) -> io::Result<()> {
         let previous = read_file::<Limits>(home, LIMIT_FILE).unwrap_or_default();
         merge_window(&mut pair.primary, previous.pair.primary);
         merge_window(&mut pair.secondary, previous.pair.secondary);
+        other_limits = previous.other_limits;
         previous.observed_at
     } else {
         now()
@@ -149,7 +194,11 @@ fn save_limits(home: &Path, snapshot: &Value, sparse: bool) -> io::Result<()> {
     }
     accounts::write_atomic(
         &home.join(LIMIT_FILE),
-        &serde_json::to_vec(&Limits { pair, observed_at })?,
+        &serde_json::to_vec(&Limits {
+            pair,
+            observed_at,
+            other_limits,
+        })?,
     )
 }
 
@@ -174,7 +223,7 @@ pub(crate) fn observe(home: &Path, packet: &Value) {
             if snapshot["limitId"].as_str().is_some_and(|id| id != "codex") {
                 return;
             }
-            save_limits(home, snapshot, true)
+            save_limits(home, snapshot, true, BTreeMap::new())
         }
         Some("thread/tokenUsage/updated") => (|| {
             let Some(id) = params["threadId"].as_str() else {
@@ -240,11 +289,13 @@ mod tests {
                 "secondary": {"usedPercent": 82, "windowDurationMins": 10080}
             }),
             false,
+            BTreeMap::new(),
         )?;
         save_limits(
             second.path(),
             &json!({"primary": {"usedPercent": 4}}),
             false,
+            BTreeMap::new(),
         )?;
         observe(
             first.path(),

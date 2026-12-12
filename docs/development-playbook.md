@@ -1,0 +1,80 @@
+# Development playbook
+
+## Where to start
+
+| Change | Entry points and supporting code |
+| --- | --- |
+| Navigation, tabs, and settings | [ui.rs](../src/ui.rs), [settings.rs](../src/settings.rs), [workspace.rs](../src/workspace.rs), and [project_dialog.rs](../src/project_dialog.rs) |
+| Profiles, login, and saved state | [accounts.rs](../src/accounts.rs), [workspace.rs](../src/workspace.rs), and [platform.rs](../src/platform.rs) |
+| Codex conversations and history | [live.rs](../src/live.rs) and [chat.rs](../src/chat.rs) |
+| MCP and usage | [mcp.rs](../src/mcp.rs), [delegations.rs](../src/delegations.rs), [usage.rs](../src/usage.rs), and [usage_ui.rs](../src/usage_ui.rs) |
+| Projects, Git, and worktrees | [projects.rs](../src/projects.rs), [git.rs](../src/git.rs), and the [workspace design notes](projects-workspaces-git-plan.md) |
+| Terminal | [The vendored GPUI terminal](../vendor/gpui-terminal), [theme.rs](../src/theme.rs), and [welcome.rs](../src/welcome.rs) for chords reserved for the host |
+| Installers and updates | [Release workflow](../.github/workflows/release.yml), [packaging scripts](../scripts), and [updates.rs](../src/updates.rs) |
+
+## Test loop
+
+Run commands from the repository root with the toolchain described in [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+```sh
+cargo check --locked --tests
+cargo test --locked -- --test-threads=4
+cargo test --locked --test mcp_workspace
+cargo build --locked
+git diff --check
+```
+
+The Git tests use real temporary repositories. The MCP integration test starts the Angelos executable in server mode with temporary profiles and a local WebSocket fixture. It exercises turn routing, stale destination rejection, queued replies, and usage without provider credentials. The desktop run still matters for visible focus, resize, keyboard handling, and end-to-end login.
+
+The vendored dependency's own tests are separate from the app suite. For terminal changes, run `cargo test --manifest-path vendor/gpui-terminal/Cargo.toml` where its GPUI test dependencies are available. Run the desktop input checks below even if the grid tests pass.
+
+| Area | Smoke test |
+| --- | --- |
+| Profiles and sessions | Use a disposable profile and authorized test login. Verify the browser opens, the selected account supplies the quota, and reopening the app resumes the original thread. Check that a second profile stays independent. |
+| MCP | Send to an open receiver and confirm the request appears in its current conversation. Record source, destination, thread, and result. Check stale thread rejection and queued status. Verify the usage response identifies the caller and distinguishes stale or absent data. |
+| Git and workspace | Create a local repo and linked worktree. Verify the terminal and Git panel target the selected checkout. Stage a file there and confirm the primary index is unaffected. In archive tests, change a file after review and confirm the action is rejected. |
+| Terminal | Test ABNT2 on Windows with `/`, `?`, AltGr, dead keys, accented text, and paste. Check selection while the TUI captures the mouse, search of wrapped output, Ctrl+C, and Ctrl+Shift+C. Divide the panel, verify both working directories, drag the divider, and close the auxiliary shell while the original keeps running. Repeat shared behavior in a graphical Linux session. |
+| Layout and dialogs | Test a normal and narrow window. Verify focus enters a dialog, Esc closes it when allowed, and the original terminal can receive input again afterward. |
+
+## Isolated desktop runs
+
+Windows uses `%LOCALAPPDATA%\Angelos`. Linux uses `$XDG_DATA_HOME/angelos` or defaults to `~/.local/share/angelos`. Use a unique temporary data root to avoid modifying real accounts or conversations. The app enforces a single desktop window per user session even with a different data root. A process that exits shortly after launch may have found an existing instance. Check what is running and gracefully close the authorized preview before replacing it.
+
+For a Windows preview, use Developer PowerShell in a dedicated process or terminal so the environment override stays scoped to the test run.
+
+```powershell
+$angelosPreviewRoot = Join-Path ([IO.Path]::GetTempPath()) ("angelos-preview-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $angelosPreviewRoot | Out-Null
+$angelosOriginalLocalData = $env:LOCALAPPDATA
+try {
+    $env:LOCALAPPDATA = $angelosPreviewRoot
+    Start-Process -FilePath (Resolve-Path 'target/debug/angelos.exe').Path
+} finally {
+    $env:LOCALAPPDATA = $angelosOriginalLocalData
+}
+```
+
+For Linux, run `XDG_DATA_HOME="$(mktemp -d)" ./target/debug/angelos` in a graphical session. An isolated Xvfb display is useful for repeatable mouse, focus, and resize tests where the graphics stack supports it. Use temporary fixtures and avoid sending test prompts from the user's live conversations.
+
+## Terminal input by CLI
+
+The shared terminal view accepts a `PromptInput` profile from the code that launches a CLI. The Codex launcher supplies its newline sequence, multiline paste behavior, and file and image capabilities. Ordinary shells keep their own input behavior. A future provider declares its supported capabilities at launch. Verify these against the provider's real CLI before enabling them.
+
+A local PTY has a bounded FIFO input queue. Keep each bracketed paste in one message and attach the writer to the specific terminal. Sending to the queue and delivering bytes to the child are distinct events. Async write failures are surfaced by the original view. Inputs up to 1 MiB are accepted by the transport, with room for framing. A shell without bracketed-paste support rejects multiline insertion.
+
+The agent's file and screenshot actions insert paths in the prompt. A clipboard image is saved to a private temporary file owned by the view. Keep it available until the session closes. The clipboard setting for OSC 52 covers writes only and is off by default. Test paste on a split terminal to confirm it targets the focused pane, and verify that adding an attachment or inserting a saved prompt leaves the text ready for review.
+
+## Windows terminal repaint check
+
+Run `pwsh -File scripts/test-terminal-repaint.ps1 -AppProcessId <pid> -EraseTestInput` and focus an empty prompt in a disposable shell or Codex session. The probe sends native text events and samples the window while input is active. It never presses Enter. Report the number of text events, samples, and visual updates. Keep the window uncovered and avoid other activity during the sample. To reproduce sustained macro input, add `-Pattern 123456789 -IntervalMs 5`. The Codex launcher disables paste-burst detection because the terminal explicitly frames clipboard paste. This detects stalls during simulated repeat. For regressions involving the physical keyboard, repeat the check by holding a key in the same prompt.
+
+## Diagnose from logs
+
+Each desktop and MCP process writes structured events under the app data directory's `logs` folder. Match the time and PID to the reproduction. Search for an action event and its result before assuming where the workflow failed.
+
+- A click with no visible result can be traced from `workspace.*` events to the handler and any background operation. Check that the view was notified and that stale results were discarded.
+- For a Git operation, follow `projects.operation` by operation ID. Check stage, outcome, elapsed time, and error kind. Use `projects.git.preview` and `projects.git.index` for the panel.
+- For delivery problems, correlate `mcp.request` and `mcp.result` and check the sender, chosen recipient, and destination thread. Use `workspace.session.start_result` around session startup.
+- For login and usage, look for `workspace.login.finished` and `usage.refresh`. Usage can be absent or stale when a profile is offline.
+
+Keep diagnostics useful without logging credentials, authorization URLs, raw chat text, or terminal output. Redact sensitive data before sharing excerpts. When reporting a completed change, include the command results, smoke tests actually performed, and any known platform limitations.

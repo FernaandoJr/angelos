@@ -1,9 +1,10 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable,
+    Disableable, Icon, IndexPath, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    input::Input,
+    input::{Input, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
@@ -58,12 +59,12 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
             (
                 SettingsPage::General,
                 LucideIcon::SlidersHorizontal,
-                "inicialização restaurar abas fixadas comportamento projetos worktrees pasta base branch prefixo arquivamento revisão workspaces",
+                "inicialização restaurar abas fixadas comportamento projetos worktrees pasta base branch prefixo arquivamento revisão workspaces open in abrir com editor aplicativos",
             ),
             (
                 SettingsPage::Appearance,
                 LucideIcon::Palette,
-                "rodapé barra de uso porcentagem restante usado",
+                "rodapé barra de uso porcentagem restante usado zoom escala interface",
             ),
             (
                 SettingsPage::Shortcuts,
@@ -114,7 +115,91 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
+#[derive(Clone)]
+pub(crate) struct TerminalFontOption(SharedString);
+
+impl TerminalFontOption {
+    fn preview_label(&self) -> Div {
+        div()
+            .min_w_0()
+            .truncate()
+            .font_family(self.0.clone())
+            .child(self.title())
+    }
+}
+
+impl SelectItem for TerminalFontOption {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.0.clone()
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.preview_label()
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(self.preview_label().into_any_element())
+    }
+}
+
+type TerminalFontOptions = SearchableVec<TerminalFontOption>;
+pub(crate) type TerminalFontPicker = SelectState<TerminalFontOptions>;
+
 impl Workspace {
+    pub(crate) fn prepare_terminal_font_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal_font_picker.is_some() {
+            return;
+        }
+
+        let mut fonts = cx.text_system().all_font_names();
+        fonts.sort_by_cached_key(|name| name.to_lowercase());
+        fonts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let mut installed_fonts = fontdb::Database::new();
+        installed_fonts.load_system_fonts();
+        fonts.retain(|name| {
+            installed_fonts
+                .query(&fontdb::Query {
+                    families: &[fontdb::Family::Name(name)],
+                    ..Default::default()
+                })
+                .and_then(|id| installed_fonts.face(id))
+                .is_some_and(|face| face.monospaced)
+        });
+        let active_family = self.terminal_view_style(cx).font_family;
+        let selected = fonts
+            .iter()
+            .position(|name| name == active_family.as_str())
+            .map(IndexPath::new);
+        let options: Vec<_> = fonts.into_iter().map(|name| TerminalFontOption(name.into())).collect();
+        let picker = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(options),
+                selected,
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        cx.subscribe(&picker, |this, _, event, cx| {
+            let SelectEvent::Confirm(Some(name)) = event else {
+                return;
+            };
+            this.layout.terminal_font_family = Some(name.to_string());
+            this.apply_terminal_preferences(cx);
+        })
+        .detach();
+        self.terminal_font_picker = Some(picker);
+    }
     pub(crate) fn settings_view(&self, page: SettingsPage, cx: &Context<Self>) -> impl IntoElement {
         let query = fold(self.settings_search.read(cx).value().trim());
         let groups = GROUPS
@@ -135,6 +220,9 @@ impl Workspace {
                                     this.load_history(window, cx);
                                 }
                                 this.settings_page = Some(item);
+                                if item == SettingsPage::Terminal {
+                                    this.prepare_terminal_font_picker(window, cx);
+                                }
                                 crate::diagnostics::event(
                                     "workspace.settings.page",
                                     serde_json::json!({"page": item.title()}),
@@ -169,8 +257,8 @@ impl Workspace {
             .child(
                 div()
                     .w(relative(0.27))
-                    .min_w(px(140.))
-                    .max_w(px(224.))
+                    .min_w(crate::theme::ui_rem(140.))
+                    .max_w(crate::theme::ui_rem(224.))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -214,7 +302,7 @@ impl Workspace {
                             .items_center()
                             .justify_between()
                             .px_4()
-                            .h(px(42.))
+                            .h(crate::theme::ui_rem(42.))
                             .border_b_1()
                             .border_color(rgb(BORDER))
                             .child(
@@ -243,7 +331,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(px(700.))
+                                    .max_w(crate::theme::ui_rem(700.))
                                     .mx_auto()
                                     .p_4()
                                     .flex()
@@ -374,7 +462,7 @@ impl Workspace {
                                             .map(
                                                 |((label, help), input)| {
                                                     setting_row(label, help).child(
-                                                        div().w(px(240.)).child(Input::new(input)),
+                                                        div().w(crate::theme::ui_rem(240.)).child(Input::new(input)),
                                                     )
                                                 },
                                             ),
@@ -503,7 +591,7 @@ impl Workspace {
                             setting_row(row.title.clone(), row.path.display().to_string()).child(
                                 div()
                                     .text_xs()
-                                    .max_w(px(200.))
+                                    .max_w(crate::theme::ui_rem(200.))
                                     .text_color(rgb(MUTED))
                                     .child(status.to_owned()),
                             )
@@ -544,15 +632,9 @@ impl Workspace {
                 .agent(id)
                 .map(|agent| agent.name.clone())
                 .unwrap_or_else(|| "Conta indisponível".to_owned()),
-            None => self
-                .layout
-                .primary
-                .as_ref()
-                .and_then(|id| self.agent(id))
-                .map(|agent| format!("Principal · {}", agent.name))
-                .unwrap_or_else(|| "Usar principal".to_owned()),
+            None => "Sem agente padrão".to_owned(),
         };
-        let options = std::iter::once((None, "Usar principal".to_owned()))
+        let options = std::iter::once((None, "Sem agente padrão".to_owned()))
             .chain(
                 self.accounts
                     .iter()
@@ -580,6 +662,237 @@ impl Workspace {
                     })
                 }),
         )
+    }
+
+    fn terminal_snippets(&self, cx: &Context<Self>) -> Div {
+        section("Comandos e prompts rápidos")
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("Insira um texto salvo pelo menu do terminal. Revise antes de enviar."),
+            )
+            .child(Input::new(&self.snippet_name))
+            .child(Textarea::new(&self.snippet_text))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .when(self.selected_project.is_some(), |row| {
+                        row.child(
+                            crate::ui::action_button("snippet-scope")
+                                .label(if self.snippet_project_only {
+                                    "Este projeto"
+                                } else {
+                                    "Global"
+                                })
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.snippet_project_only = !this.snippet_project_only;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        crate::ui::action_button("save-terminal-snippet")
+                            .label("Adicionar")
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let label = this.snippet_name.read(cx).value().trim().to_owned();
+                                let text = this.snippet_text.read(cx).value().to_string();
+                                if label.is_empty() || text.trim().is_empty() {
+                                    return;
+                                }
+                                this.layout.terminal_snippets.push(
+                                    crate::accounts::TerminalSnippet {
+                                        id: uuid::Uuid::new_v4(),
+                                        label,
+                                        text,
+                                        project: this
+                                            .selected_project
+                                            .filter(|_| this.snippet_project_only),
+                                    },
+                                );
+                                this.snippet_name
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.snippet_text
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.persist(cx);
+                            })),
+                    ),
+            )
+            .children(self.layout.terminal_snippets.iter().map(|item| {
+                let id = item.id;
+                let scope = item.project.map_or_else(
+                    || "Global".to_owned(),
+                    |project| {
+                        self.projects
+                            .iter()
+                            .find(|item| item.id == project)
+                            .map_or_else(
+                                || "Projeto indisponível".to_owned(),
+                                |item| item.name.clone(),
+                            )
+                    },
+                );
+                setting_row(item.label.clone(), scope).child(
+                    crate::ui::action_button((
+                        ElementId::from("remove-snippet"),
+                        SharedString::from(id.to_string()),
+                    ))
+                    .label("Remover")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.layout.terminal_snippets.retain(|item| item.id != id);
+                        this.persist(cx);
+                    })),
+                )
+            }))
+    }
+
+    fn open_in_settings(&self, cx: &Context<Self>) -> Div {
+        let owner = cx.weak_entity();
+        let installed = self.layout.open_in_apps.clone();
+        let presets = [
+            ("VS Code", if cfg!(windows) { "code.cmd" } else { "code" }),
+            (
+                "Cursor",
+                if cfg!(windows) {
+                    "cursor.cmd"
+                } else {
+                    "cursor"
+                },
+            ),
+            ("Zed", "zed"),
+        ];
+        section("Abrir com").mt_4().child(
+            div()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(SURFACE))
+                .p_3()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Aplicativos"))
+                                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                                    "Escolha os aplicativos disponíveis no menu de cada workspace.",
+                                )),
+                        )
+                        .child(
+                            crate::ui::action_button("add-editor-app")
+                                .small()
+                                .label("Adicionar app")
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    let menu =
+                                        presets.into_iter().fold(menu, |menu, (name, command)| {
+                                            let owner = owner.clone();
+                                            let added = installed.iter().any(|app| {
+                                                app.command == std::path::Path::new(command)
+                                            });
+                                            menu.item(
+                                                PopupMenuItem::new(name).disabled(added).on_click(
+                                                    move |_, _, cx| {
+                                                        let _ = owner.update(cx, |this, cx| {
+                                                            this.add_editor_app(
+                                                                name.into(),
+                                                                command.into(),
+                                                                cx,
+                                                            )
+                                                        });
+                                                    },
+                                                ),
+                                            )
+                                        });
+                                    let owner = owner.clone();
+                                    menu.item(
+                                        PopupMenuItem::new("Aplicativo personalizado…").on_click(
+                                            move |_, window, cx| {
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.pick_editor_app(window, cx)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                }),
+                        ),
+                )
+                .children(
+                    self.layout
+                        .open_in_apps
+                        .iter()
+                        .enumerate()
+                        .map(|(index, app)| {
+                            let command = app.command.clone();
+                            setting_row(app.name.clone(), app.command.display().to_string()).child(
+                                crate::ui::action_button(("remove-editor-app", index))
+                                    .small()
+                                    .ghost()
+                                    .label("Remover")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.layout
+                                            .open_in_apps
+                                            .retain(|app| app.command != command);
+                                        this.persist(cx);
+                                    })),
+                            )
+                        }),
+                ),
+        )
+    }
+
+    fn add_editor_app(
+        &mut self,
+        name: String,
+        command: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .layout
+            .open_in_apps
+            .iter()
+            .any(|app| app.command == command)
+        {
+            self.layout
+                .open_in_apps
+                .push(crate::accounts::EditorApp { name, command });
+            self.persist(cx);
+        }
+    }
+
+    fn pick_editor_app(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Selecionar executável do aplicativo".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picker.await else {
+                return;
+            };
+            let Some(command) = paths.into_iter().next() else {
+                return;
+            };
+            let name = command
+                .file_stem()
+                .unwrap_or(command.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            let _ = this.update_in(cx, |this, _, cx| this.add_editor_app(name, command, cx));
+        })
+        .detach();
     }
 
     pub(crate) fn git_panel_content(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -912,7 +1225,7 @@ impl Workspace {
                 .children(["Referência base", "Pasta de worktrees", "Prefixo de branch"]
                     .into_iter().zip(&self.default_inputs).map(|(label, input)| {
                         setting_row(label, "Padrão para novos workspaces.")
-                            .child(div().w(px(245.)).child(Input::new(input)))
+                            .child(div().w(crate::theme::ui_rem(245.)).child(Input::new(input)))
                     }))
                 .child(div().flex().justify_end().child(crate::ui::action_button("save-project-defaults")
                     .label("Salvar padrões").small().on_click(cx.listener(|this, _, window, cx| {
@@ -936,8 +1249,11 @@ impl Workspace {
                             this.schedule_workspace_scans(cx);
                             this.persist(cx);
                         }))))
+                .child(self.open_in_settings(cx))
                 .into_any_element(),
-            SettingsPage::Appearance => section("Barra de status")
+            SettingsPage::Appearance => section("Aparência")
+                .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
+                    .child(zoom_buttons(self.ui_zoom(), Workspace::change_ui_zoom, cx)))
                 .child(
                     setting_row("Indicador de uso", "Mostrar os limites do Codex no rodapé.")
                         .child(
@@ -1000,32 +1316,58 @@ impl Workspace {
                 })
                 .child(
                     setting_row(
-                        "Tamanho da fonte",
-                        "Aplica a alteração aos terminais abertos.",
+                        "Fonte do terminal",
+                        "Escolha uma fonte instalada no seu sistema.",
                     )
-                    .child(
-                        div().flex().gap_1().children(
-                            [
-                                ("Padrão", None),
-                                ("12", Some(12)),
-                                ("14", Some(14)),
-                                ("16", Some(16)),
-                                ("18", Some(18)),
-                            ]
-                            .into_iter()
-                            .map(|(label, size)| {
-                                crate::ui::action_button(label)
-                                    .label(label)
-                                    .small()
-                                    .ghost()
-                                    .selected(self.layout.terminal_font_size == size)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_terminal_size(size, cx)
-                                    }))
-                            }),
-                        ),
-                    ),
+                    .children(self.terminal_font_picker.iter().map(|picker| {
+                        div().w(crate::theme::ui_rem(225.)).child(
+                            Select::new(picker)
+                                .id("terminal-font-family")
+                                .accessibility_label("Fonte do terminal")
+                                .placeholder(self.terminal_view_style(cx).font_family)
+                                .search_placeholder("Buscar fontes instaladas"),
+                        )
+                    })),
                 )
+                .child(
+                    setting_row(
+                        "Zoom do terminal",
+                        "Ajusta a escala dos terminais. Com um painel em foco, Ctrl +, Ctrl − e Ctrl 0 ajustam apenas aquele painel.",
+                    )
+                    .child(zoom_buttons(self.terminal_zoom(cx), Workspace::change_terminal_zoom, cx)),
+                )
+                .child({
+                    let style = self.terminal_view_style(cx);
+                    let palette = style.palette;
+                    div().mt_3().p_3().rounded_md().border_1().border_color(rgb(BORDER))
+                        .font_family(style.font_family).text_size(style.font_size)
+                        .bg(rgb(palette.background)).text_color(rgb(palette.foreground))
+                        .child(div().child("$ cargo test  |  0123456789"))
+                        .child(div().text_color(rgb(palette.ansi[2])).child("test result: ok"))
+                        .child(div().mt_2().flex().gap_1().children(palette.ansi.into_iter().map(|color| {
+                            div().size(px(14.)).rounded_sm().bg(rgb(color))
+                        })))
+                })
+                .child(setting_row("Ao clicar em um link", "Ctrl+clique abre direto no navegador.")
+                    .child(div().flex().flex_wrap().gap_1().children([
+                        ("Mostrar opções", crate::accounts::TerminalLinkClick::Menu),
+                        ("Abrir direto", crate::accounts::TerminalLinkClick::Open),
+                        ("Exigir Ctrl", crate::accounts::TerminalLinkClick::Modifier),
+                    ].into_iter().map(|(label, mode)| {
+                        crate::ui::action_button(label).small().ghost().label(label)
+                            .selected(self.layout.terminal_link_click == mode)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.layout.terminal_link_click = mode;
+                                this.apply_terminal_preferences(cx);
+                            }))
+                    }))))
+                .child(setting_row("Clipboard do terminal (OSC 52)", "Permite que programas no terminal copiem texto para o sistema.")
+                    .child(choice("terminal-osc52", self.layout.terminal_clipboard_writes)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.layout.terminal_clipboard_writes = !this.layout.terminal_clipboard_writes;
+                            this.apply_terminal_preferences(cx);
+                        }))))
+                .child(self.terminal_snippets(cx))
                 .into_any_element(),
             SettingsPage::Shortcuts => section("Teclado")
                 .children(
@@ -1034,6 +1376,11 @@ impl Workspace {
                         ("Buscar agentes", "Ctrl + K"),
                         ("Alternar barra lateral", "Ctrl + B"),
                         ("Fechar aba", "Ctrl + Shift + W"),
+                        ("Buscar no terminal", "Ctrl + F"),
+                        ("Dividir terminal à direita", "Ctrl + Shift + D"),
+                        ("Dividir terminal abaixo", "Alt + Shift + D"),
+                        ("Alternar foco dos terminais", "Ctrl + Shift + J"),
+                        ("Expandir ou restaurar terminal", "Ctrl + Shift + M"),
                         ("Criar workspace", "Ctrl + N"),
                         ("Workspace anterior", "Ctrl + Shift + ↑"),
                         ("Próximo workspace", "Ctrl + Shift + ↓"),
@@ -1126,6 +1473,25 @@ fn section(title: &'static str) -> Div {
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .child(title),
+    )
+}
+
+fn zoom_buttons(
+    percent: u16,
+    change: fn(&mut Workspace, i8, &mut Context<Workspace>),
+    cx: &Context<Workspace>,
+) -> Div {
+    div().flex().items_center().gap_2().children(
+        [("Diminuir zoom", "−", -1), ("Restaurar zoom", "", 0), ("Aumentar zoom", "+", 1)]
+            .into_iter()
+            .map(|(id, label, step)| {
+                let label = if step == 0 { format!("{percent}%") } else { label.to_owned() };
+                crate::ui::action_button(id)
+                    .small()
+                    .label(label)
+                    .tooltip(id)
+                    .on_click(cx.listener(move |this, _, _, cx| change(this, step, cx)))
+            }),
     )
 }
 

@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
@@ -66,6 +66,10 @@ impl PtyCommand {
             command.cwd(cwd);
         }
         strip_host_terminal_env(&mut command);
+        // Describe this PTY independently of the process that launched the app.
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        command.env_remove("NO_COLOR");
         for (key, value) in &self.env {
             command.env(key, value);
         }
@@ -95,7 +99,8 @@ fn strip_host_terminal_env(command: &mut CommandBuilder) {
 /// one, get SIGHUP, then SIGKILL if still there after a short grace
 /// (`pty::hangup`).
 pub struct PtyTransport {
-    writer: Box<dyn Write + Send>,
+    input: mpsc::SyncSender<Vec<u8>>,
+    input_stopped: Arc<AtomicBool>,
     /// Kills the child without touching it: the reader thread owns the
     /// child, and is blocked in its `wait` for as long as the child runs, so
     /// nothing that ends it may need the child itself.
@@ -132,9 +137,30 @@ impl PtyTransport {
         thread::Builder::new().name("gpui-terminal-pty".into())
                               .spawn({
                                   let exited = Arc::clone(&exited);
+                                  let sink = sink.clone();
                                   move || read_until_exit(reader, child, &exited, &sink)
                               })?;
-        Ok(Self { writer,
+        let (input, requests) = mpsc::sync_channel::<Vec<u8>>(32);
+        let input_stopped = Arc::new(AtomicBool::new(false));
+        thread::Builder::new().name("gpui-terminal-input".into()).spawn({
+            let stopped = Arc::clone(&input_stopped);
+            let sink = sink.clone();
+            let mut writer = writer;
+            move || {
+                while let Ok(bytes) = requests.recv() {
+                    if stopped.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Err(error) = writer.write_all(&bytes) {
+                        stopped.store(true, Ordering::Release);
+                        sink.input_failed(error.into());
+                        break;
+                    }
+                }
+            }
+        })?;
+        Ok(Self { input,
+                  input_stopped,
                   killer,
                   pid,
                   master: pair.master,
@@ -223,14 +249,23 @@ impl Drop for PtyTransport {
     fn drop(&mut self) {
         // Best effort: a child that already exited cannot be killed again,
         // and there is no caller left to tell.
+        self.input_stopped.store(true, Ordering::Release);
         let _ = self.end();
     }
 }
 
 impl Transport for PtyTransport {
     fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.writer.write_all(bytes)?;
-        Ok(())
+        if self.exited.load(Ordering::Acquire) || self.input_stopped.load(Ordering::Acquire) {
+            return Err(Error::Closed);
+        }
+        if bytes.len() > 1024 * 1024 + 16 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "terminal input exceeds 1 MiB").into());
+        }
+        self.input.try_send(bytes.to_vec()).map_err(|error| match error {
+            mpsc::TrySendError::Full(_) => std::io::Error::new(std::io::ErrorKind::WouldBlock, "terminal input queue is full").into(),
+            mpsc::TrySendError::Disconnected(_) => Error::Closed,
+        })
     }
 
     fn resize(&mut self, size: GridSize) -> Result<()> {
@@ -238,6 +273,7 @@ impl Transport for PtyTransport {
     }
 
     fn terminate(&mut self) -> Result<()> {
+        self.input_stopped.store(true, Ordering::Release);
         self.end()
     }
 

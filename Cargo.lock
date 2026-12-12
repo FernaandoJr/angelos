@@ -273,8 +273,9 @@ dependencies = [
 
 [[package]]
 name = "angelos"
-version = "0.0.3"
+version = "0.0.4"
 dependencies = [
+ "fontdb 0.23.0",
  "gpui-icons",
  "gpui-kit",
  "gpui-pre-reqwest",
@@ -3096,11 +3097,15 @@ version = "0.4.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
+ "gpui-icons",
  "gpui-kit",
  "libc",
  "parking_lot",
  "portable-pty",
+ "raw-window-handle",
+ "tempfile",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

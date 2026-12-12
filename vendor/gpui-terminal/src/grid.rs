@@ -7,11 +7,11 @@ use std::sync::mpsc;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 
 /// A terminal's visible size, in columns and rows. Scrollback beyond `rows`
 /// is tracked by the grid; [`Grid::scroll_display`] moves the visible rows
@@ -62,7 +62,11 @@ pub struct Grid {
 impl Grid {
     pub fn new(size: GridSize) -> Self {
         let (tx, rx) = mpsc::channel();
-        let term = Term::new(TermConfig::default(), &size, EventForwarder(tx));
+        let config = TermConfig {
+            default_cursor_style: CursorStyle { shape: CursorShape::Block, blinking: true },
+            ..TermConfig::default()
+        };
+        let term = Term::new(config, &size, EventForwarder(tx));
         Self { term,
                parser: Processor::new(),
                events: rx,
@@ -100,6 +104,17 @@ impl Grid {
         let (column, row) = self.cursor();
         let row = row + self.display_offset();
         (row < self.size().rows).then_some((column, row))
+    }
+
+    pub(crate) fn visible_cursor(&self) -> Option<(usize, usize)> {
+        (self.term.mode().contains(TermMode::SHOW_CURSOR)
+            && self.term.cursor_style().shape != CursorShape::Hidden)
+            .then(|| self.cursor_in_view())
+            .flatten()
+    }
+
+    pub(crate) fn cursor_blinks(&self) -> bool {
+        self.term.cursor_style().blinking
     }
 
     /// Moves the visible rows `lines` back into the scrollback (negative:
@@ -152,8 +167,17 @@ impl Grid {
     /// other. Cells are where they show, so a selection made scrolled back
     /// covers the scrollback rows it was made over.
     pub fn start_selection(&mut self, column: usize, row: usize) {
+        self.select_at(column, row, 1);
+    }
+
+    pub(crate) fn select_at(&mut self, column: usize, row: usize, clicks: usize) {
         let point = self.point_at(column, row);
-        self.term.selection = Some(Selection::new(SelectionType::Simple, point, Side::Left));
+        let kind = match clicks {
+            0 | 1 => SelectionType::Simple,
+            2 => SelectionType::Semantic,
+            _ => SelectionType::Lines,
+        };
+        self.term.selection = Some(Selection::new(kind, point, Side::Left));
         self.dirty = true;
     }
 
@@ -172,6 +196,51 @@ impl Grid {
         }
     }
 
+    pub(crate) fn hyperlink_at(&self, column: usize, row: usize) -> Option<String> {
+        self.term.grid()[self.point_at(column, row)].hyperlink().map(|link| link.uri().to_owned())
+    }
+
+    pub(crate) fn find_text(&mut self, query: &str, backwards: bool, regex: bool,
+                            match_case: bool) -> std::result::Result<Option<(usize, usize)>, String> {
+        use alacritty_terminal::term::search::{RegexIter, RegexSearch};
+        if query.is_empty() {
+            return Ok(None);
+        }
+        if query.len() > 512 {
+            return Err("O termo da busca excede 512 bytes.".into());
+        }
+        let mut expression = String::new();
+        for ch in query.chars() {
+            if !regex && r"\.^$|?*+()[]{}".contains(ch) {
+                expression.push('\\');
+            }
+            expression.push(ch);
+        }
+        let flags = if match_case { "(?-i:" } else { "(?i:" };
+        let mut pattern = RegexSearch::new(&format!("{flags}{expression})"))
+            .map_err(|_| "Expressão regular inválida.".to_owned())?;
+        let first = Point::new(self.term.topmost_line(), Column(0));
+        let last = Point::new(self.term.bottommost_line(), self.term.last_column());
+        let matches: Vec<_> = RegexIter::new(first, last, Direction::Right, &self.term, &mut pattern).collect();
+        if matches.is_empty() {
+            return Ok(None);
+        }
+        let previous = self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term));
+        let index = if backwards {
+            previous.and_then(|range| matches.iter().rposition(|found| *found.end() < range.start))
+                .unwrap_or(matches.len() - 1)
+        } else {
+            previous.and_then(|range| matches.iter().position(|found| *found.start() > range.end)).unwrap_or(0)
+        };
+        let found = &matches[index];
+        let mut selection = Selection::new(SelectionType::Simple, *found.start(), Side::Left);
+        selection.update(*found.end(), Side::Right);
+        self.term.selection = Some(selection);
+        self.term.scroll_to_point(*found.start());
+        self.dirty = true;
+        Ok(Some((index + 1, matches.len())))
+    }
+
     /// The selected text, or `None` for no selection or an empty one.
     pub fn selection_text(&self) -> Option<String> {
         self.term.selection_to_string()
@@ -179,11 +248,11 @@ impl Grid {
 
     /// Whether this cell is inside the selection, for drawing a highlight.
     pub fn is_selected(&self, column: usize, row: usize) -> bool {
-        self.term
-            .selection
-            .as_ref()
-            .and_then(|selection| selection.to_range(&self.term))
-            .is_some_and(|range| range.contains(self.point_at(column, row)))
+        self.selection_range().is_some_and(|range| range.contains(self.point_at(column, row)))
+    }
+
+    pub(crate) fn selection_range(&self) -> Option<alacritty_terminal::selection::SelectionRange> {
+        self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term))
     }
 
     /// A visible row's text, trailing blanks trimmed - scrolled back, a row of
@@ -217,7 +286,7 @@ impl Grid {
 impl Grid {
     /// The grid point a visible cell shows: `row` rows down from the top of
     /// the view, which is `display_offset` rows back into the scrollback.
-    fn point_at(&self, column: usize, row: usize) -> Point {
+    pub(crate) fn point_at(&self, column: usize, row: usize) -> Point {
         Point::new(Line(row as i32 - self.display_offset() as i32),
                    Column(column))
     }

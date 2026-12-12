@@ -42,14 +42,22 @@ fn sanitize(text: &str) -> String {
     text.replace("\r\n", "\r")
         .replace('\n', "\r")
         .replace(PASTE_END, "")
-        // A NUL cannot be typed and terminates a C string on the way through;
-        // nothing downstream is better off receiving one.
-        .replace('\0', "")
+        .chars()
+        .filter(|character| !character.is_control() || matches!(character, '\r' | '\t'))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{PASTE_END, PASTE_START, paste_payload};
+
+    #[test]
+    fn multiline_prompt_is_one_bracketed_paste_without_submit() {
+        assert_eq!(
+            paste_payload("ação\r\nsegunda\nterceira", true).as_deref(),
+            Some("\x1b[200~ação\rsegunda\rterceira\x1b[201~"),
+        );
+    }
 
     #[test]
     fn a_plain_paste_is_sent_as_written() {
@@ -98,6 +106,13 @@ mod tests {
         let payload = paste_payload(&format!("safe{PASTE_END}tail"), false).unwrap();
 
         assert_eq!(payload, "safetail");
+    }
+
+    #[test]
+    fn clipboard_control_bytes_cannot_reconstruct_a_paste_marker() {
+        let payload = paste_payload("safe\x1b[20\0\x011~tail", true).unwrap();
+        assert_eq!(payload.matches(PASTE_END).count(), 1);
+        assert!(!payload.contains('\0'));
     }
 
     #[test]

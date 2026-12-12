@@ -1,6 +1,7 @@
 //! The view entity: its state, its pump, and what a host can ask of it.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Pixels, Point, Subscription, Task,
@@ -11,6 +12,16 @@ use super::TerminalStyle;
 use super::metrics::CellMetrics;
 use crate::{Result, Terminal, TerminalEvent, Transport};
 
+/// Input capabilities of a CLI prompt, supplied by the application.
+#[derive(Clone, Copy)]
+pub struct PromptInput {
+    pub bordered_prompt_background: Option<u32>,
+    pub newline: &'static [u8],
+    pub bracket_multiline_paste: bool,
+    pub accept_file_paths: bool,
+    pub accept_clipboard_images: bool,
+}
+
 /// Draws a [`Terminal`] and routes input to it.
 ///
 /// Create it with `cx.new(|cx| TerminalView::new(terminal, style, cx))`, put
@@ -20,6 +31,8 @@ use crate::{Result, Terminal, TerminalEvent, Transport};
 pub struct TerminalView<T> {
     pub(super) terminal:         Terminal<T>,
     pub(super) focus:            FocusHandle,
+    base_font_size: Pixels,
+    font_offset: Option<Pixels>,
     pub(super) style:            TerminalStyle,
     /// Measured for `style`, on the first render after it changed. Input
     /// handlers read it too, which is sound: an event only reaches the view
@@ -27,12 +40,30 @@ pub struct TerminalView<T> {
     pub(super) metrics:          Option<CellMetrics>,
     /// Where the grid's top-left corner was last laid out, in window
     /// coordinates, for turning a mouse position into a cell.
+    #[cfg(windows)]
+    pub(super) paint_window: Option<raw_window_handle::Win32WindowHandle>,
     pub(super) origin:           Point<Pixels>,
     /// Scrolling that hasn't yet added up to a whole line (see `on_scroll`).
     pub(super) scroll_remainder: f32,
+    pub(super) selecting: bool,
+    pub(super) drag_scroll: Option<Task<()>>,
+    pub(super) drag_scroll_edge: Option<(i32, usize)>,
+    pub(super) pending_mouse_click: Option<Point<Pixels>>,
+    pub(super) link_press: Option<(Point<Pixels>, String, bool)>,
+    pub(super) link_menu: Option<(Point<Pixels>, String)>,
+    pub(super) hover_link: Option<(usize, usize)>,
+    cursor_blink: Option<Task<()>>,
+    cursor_on: bool,
+    last_cursor_input: Option<Instant>,
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
+    #[cfg(windows)]
+    pub(super) preedit: Option<(gpui_kit::SharedString, std::ops::Range<usize>)>,
+    pub(super) input_error: Option<gpui_kit::SharedString>,
+    pub(super) prompt_input: Option<PromptInput>,
+    pub(super) attachment_pending: bool,
+    pub(super) attachments: Vec<tempfile::TempPath>,
     host_shortcut:               Option<fn(&gpui_kit::Keystroke) -> bool>,
 }
 
@@ -46,18 +77,41 @@ impl<T: Transport> TerminalView<T> {
                              if view.update(cx, |view, cx| view.pump(cx)).is_err() {
                                  break;
                              }
+                             // Coalesce PTY output so a flood cannot keep the UI executor
+                             // running terminal work continuously.
+                             cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
                          }
                      });
         let focus = cx.focus_handle();
         let keys = Self::take_keys(focus.clone(), cx);
         Self { terminal,
                focus,
+               base_font_size: style.font_size,
+               font_offset: None,
                style,
                metrics: None,
+               #[cfg(windows)]
+               paint_window: None,
                origin: Point::default(),
                scroll_remainder: 0.,
+               selecting: false,
+               drag_scroll: None,
+               drag_scroll_edge: None,
+               pending_mouse_click: None,
+               link_press: None,
+               link_menu: None,
+               hover_link: None,
+               cursor_blink: None,
+               cursor_on: true,
+               last_cursor_input: None,
                exit_reported: false,
                _pump: pump,
+               #[cfg(windows)]
+               preedit: None,
+               input_error: None,
+               prompt_input: None,
+               attachment_pending: false,
+               attachments: Vec::new(),
                host_shortcut: None,
                _keys: keys }
     }
@@ -65,6 +119,13 @@ impl<T: Transport> TerminalView<T> {
     /// Reserve selected keystrokes for the host application's key bindings.
     pub fn with_host_shortcuts(mut self, predicate: fn(&gpui_kit::Keystroke) -> bool) -> Self {
         self.host_shortcut = Some(predicate);
+        self
+    }
+
+    /// Enable prompt editing for a command that accepts a dedicated newline
+    /// sequence and bracketed multi-line paste. Leave normal shell input alone.
+    pub fn with_prompt_editing(mut self, capabilities: PromptInput) -> Self {
+        self.prompt_input = Some(capabilities);
         self
     }
 
@@ -99,10 +160,60 @@ impl<T: Transport> TerminalView<T> {
         &self.style
     }
 
+    pub(super) fn show_cursor_phase(&mut self, blink: bool, cx: &mut Context<Self>) -> bool {
+        const INTERVAL: Duration = Duration::from_millis(500);
+        if !blink {
+            self.cursor_blink = None;
+            self.cursor_on = true;
+        } else if self.cursor_blink.is_none() {
+            self.cursor_blink = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(INTERVAL).await;
+                let _ = view.update(cx, |view, cx| {
+                    let recently_typed = view.last_cursor_input
+                        .is_some_and(|input| input.elapsed() < INTERVAL);
+                    view.cursor_on = recently_typed || !view.cursor_on;
+                    view.cursor_blink = None;
+                    cx.notify();
+                });
+            }));
+        }
+        self.cursor_on
+    }
+
+    pub(super) fn show_cursor_on_input(&mut self, cx: &mut Context<Self>) {
+        self.last_cursor_input = Some(Instant::now());
+        if !self.cursor_on {
+            self.cursor_on = true;
+            cx.notify();
+        }
+    }
+
     /// Changes the font, re-measuring and refitting on the next frame. A
     /// no-op when `style` is the one already in use, so a host may call it
     /// every frame.
-    pub fn set_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
+    pub fn set_style(&mut self, mut style: TerminalStyle, cx: &mut Context<Self>) {
+        self.base_font_size = style.font_size;
+        style.font_size = self.panel_font_size();
+        self.update_style(style, cx);
+    }
+
+    pub fn zoom_font(&mut self, step: i8, cx: &mut Context<Self>) {
+        self.font_offset = (step != 0).then(|| {
+            gpui_kit::px((self.style.font_size.as_f32() + f32::from(step)).clamp(8., 32.))
+                - self.base_font_size
+        });
+        let mut style = self.style.clone();
+        style.font_size = self.panel_font_size();
+        self.update_style(style, cx);
+    }
+
+    fn panel_font_size(&self) -> Pixels {
+        self.font_offset.map_or(self.base_font_size, |offset| {
+            gpui_kit::px((self.base_font_size + offset).as_f32().clamp(8., 32.))
+        })
+    }
+
+    fn update_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
         if self.style != style {
             self.style = style;
             self.metrics = None;
@@ -115,8 +226,29 @@ impl<T: Transport> TerminalView<T> {
     fn pump(&mut self, cx: &mut Context<Self>) {
         if self.terminal.take_dirty() {
             cx.notify();
+            #[cfg(windows)]
+            if let Some(window) = self.paint_window {
+                use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_PAINT};
+                // A synthesized WM_PAINT is dispatched only when the Windows
+                // message queue is idle. Post one after invalidating so
+                // keyboard and PTY traffic cannot starve presentation.
+                unsafe {
+                    PostMessageW(window.hwnd.get() as _, WM_PAINT, 0, 0);
+                }
+            }
         }
-        for event in self.terminal.drain_events() {
+        if let Some(error) = self.terminal.take_input_error() {
+            self.input_error = Some(error.to_string().into());
+            cx.emit(TerminalEvent::TransportFailed(error));
+            cx.notify();
+        }
+        for event in self.terminal.drain_events(&self.style.palette) {
+            if self.style.clipboard_writes
+                && let TerminalEvent::ClipboardStore(text) = &event
+                && text.len() <= 1024 * 1024
+            {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
+            }
             cx.emit(event);
         }
         if !self.exit_reported

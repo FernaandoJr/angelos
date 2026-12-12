@@ -4,6 +4,7 @@
 //! font enumeration. Cell measurement is memoised on the view.
 
 use alacritty_terminal::term::cell::Flags;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     Styled, Window, canvas, div, px, rgb,
@@ -14,9 +15,22 @@ use crate::{Grid, Transport};
 
 impl<T: Transport> Render for TerminalView<T> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(windows)]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            self.paint_window = HasWindowHandle::window_handle(_window).ok().and_then(|handle| {
+                match handle.as_raw() {
+                    RawWindowHandle::Win32(handle) => Some(handle),
+                    _ => None,
+                }
+            });
+        }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
-        let rows = self.terminal.with_grid(|grid| rows(grid, &colors));
+        let blink = self.focus.is_focused(_window) && _window.is_window_active()
+            && self.terminal.with_grid(|grid| grid.cursor_blinks() && grid.visible_cursor().is_some());
+        let show_cursor = self.show_cursor_phase(blink, cx);
+        let rows = self.terminal.with_grid(|grid| rows(grid, show_cursor, &colors, self.prompt_input.and_then(|input| input.bordered_prompt_background), self.hover_link, self.style.proportional_font));
         let view = cx.weak_entity();
         #[cfg(windows)]
         let native_input = (self.focus.clone(), super::native_input::NativeInput(view.clone()));
@@ -32,12 +46,25 @@ impl<T: Transport> Render for TerminalView<T> {
                          }).absolute()
                                          .size_full();
 
+        #[cfg(windows)]
+        let preedit = self.preedit.as_ref().zip(self.terminal.with_grid(|grid| grid.cursor_in_view()))
+            .filter(|_| self.focus.is_focused(_window))
+            .map(|((text, _), (column, row))| {
+                div().absolute().left(px(column as f32 * metrics.width)).top(px(row as f32 * metrics.height))
+                    .bg(rgb(colors.background)).text_color(rgb(colors.foreground)).underline()
+                    .child(text.clone())
+            });
+        #[cfg(not(windows))]
+        let preedit: Option<Div> = None;
+
+        let link_menu = self.link_popover(cx);
         div().relative()
              .flex()
              .flex_col()
              .size_full()
              .overflow_hidden()
              .track_focus(&self.focus)
+             .when(self.hover_link.is_some(), |pane| pane.cursor_pointer())
              .font_family(self.style.font_family.clone())
              .text_size(self.style.font_size)
              // Rows exactly one measured cell tall, whatever line height the
@@ -49,14 +76,34 @@ impl<T: Transport> Render for TerminalView<T> {
              .on_mouse_up(MouseButton::Left, cx.listener(Self::on_left_up))
              .on_mouse_move(cx.listener(Self::on_mouse_move))
              .on_scroll(cx.listener(Self::on_scroll))
+             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                 if this.prompt_input.is_some_and(|profile| profile.accept_file_paths) {
+                     this.focus.focus(window, cx);
+                     this.paste_paths(paths.paths(), cx);
+                 }
+             }))
              .child(fit)
-             .children(rows)
+             .children(rows.into_iter().map(|spans| {
+                 div().flex().flex_row().w_full().h(px(metrics.height)).flex_shrink_0().children(spans.into_iter().map(|span| {
+                     render_span(span, metrics.width, &self.style, _window)
+                 }))
+             }))
+             .children(preedit)
+             .children(link_menu)
+             .children(self.input_error.iter().map(|error| {
+                 div().absolute().bottom_0().right_0().max_w_full().px_2().py_1()
+                     .bg(rgb(0x583039)).text_color(rgb(0xffffff)).child(error.clone())
+             }))
     }
 }
 
 /// One run of cells that share colours and attributes.
 struct Span {
     text:       String,
+    cells:      usize,
+    ascii:      bool,
+    horizontal_rule: bool,
+    hovered: bool,
     foreground: u32,
     background: u32,
     flags:      Flags,
@@ -64,10 +111,47 @@ struct Span {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, colors: &TerminalPalette) -> Vec<Div> {
-    let cursor = grid.cursor_in_view();
-    (0..grid.size().rows).map(|row| render_row(grid, row, cursor, colors))
-                         .collect()
+fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>, proportional_font: bool) -> Vec<Vec<Span>> {
+    let cursor = if show_cursor { grid.visible_cursor() } else { None };
+    let selection = grid.selection_range();
+    let prompt = prompt_background.and_then(|background| {
+        let (_, cursor_row) = grid.cursor_in_view()?;
+        if grid.display_offset() != 0 {
+            return None;
+        }
+        let rule = |row| {
+            let text = grid.row_text(row);
+            let text = text.trim();
+            text.starts_with('─')
+                && text.chars().take(8).count() == 8
+                && text.chars().all(|ch| ch == '─')
+        };
+        let top = (0..cursor_row).rev().find(|&row| rule(row))?;
+        let bottom = (cursor_row + 1..grid.size().rows).find(|&row| rule(row))?;
+        let opening = grid.row_text(top + 1);
+        opening.trim_start().starts_with('›').then_some((top..=bottom, background))
+    });
+    (0..grid.size().rows).map(|row| {
+        let mut palette = *colors;
+        if let Some((range, background)) = &prompt
+            && range.contains(&row)
+        {
+            if row == *range.start() || row == *range.end() {
+                return vec![Span {
+                    text: String::new(),
+                    cells: grid.size().columns,
+                    ascii: true,
+                    horizontal_rule: false,
+                    hovered: false,
+                    foreground: colors.foreground,
+                    background: *background,
+                    flags: Flags::empty(),
+                }];
+            }
+            palette.background = *background;
+        }
+        row_spans(grid, row, cursor, selection, &palette, hover.filter(|(_, y)| *y == row).and_then(|(x, _)| super::links::link_at(grid, x, row).map(|link| link.columns)), proportional_font)
+    }).collect()
 }
 
 /// A cell's foreground and background: its own, inverted when it asks to
@@ -96,8 +180,9 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
     (foreground, background)
 }
 
-fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>, colors: &TerminalPalette)
-              -> Div {
+fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
+              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>, proportional_font: bool)
+              -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     for (column, cell) in grid.row_cells(row).enumerate() {
         // The second column of a wide character is a placeholder; the glyph
@@ -109,39 +194,105 @@ fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>, colors: &
                                                    palette::resolve(cell.bg, false, colors),
                                                    cell.flags.contains(Flags::INVERSE),
                                                    Some((column, row)) == cursor,
-                                                   grid.is_selected(column, row),
+                                                   selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
                                                    colors);
+        let hovered = hover.as_ref().is_some_and(|range| range.contains(&column));
+        let foreground = if hovered { 0x91bcff } else { foreground };
+        let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+        // Proportional glyphs need their own spans so each starts on a grid column.
+        let ascii = (!proportional_font || cell.c == ' ')
+            && cell.c.is_ascii() && cells == 1 && cell.zerowidth().is_none();
+        let horizontal_rule = cell.c == '─' && cells == 1 && cell.zerowidth().is_none();
         match spans.last_mut() {
+            Some(span) if horizontal_rule && span.horizontal_rule
+                && span.foreground == foreground && span.background == background =>
+            {
+                span.cells += 1;
+            }
             Some(span)
-                if span.foreground == foreground
+                if !span.ascii && !span.horizontal_rule && span.cells < 2
+                   && cell.c == ' ' && ascii
+                   && (!proportional_font || !span.text.is_ascii())
                    && span.background == background
-                   && span.flags == cell.flags =>
+                   && !cell.flags.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE | Flags::STRIKEOUT)
+                   && Some((column, row)) != cursor
+                   && !selection.is_some_and(|range| range.contains(grid.point_at(column, row))) =>
+            {
+                // Give a narrow fallback glyph the adjacent blank cell.
+                // Keep its text separate so the blank cannot affect shaping.
+                span.cells += 1;
+            }
+            Some(span)
+                if ascii && span.ascii
+                   && span.foreground == foreground
+                   && span.background == background
+                   && span.flags == cell.flags
+                   && span.hovered == hovered =>
             {
                 span.text.push(cell.c);
+                span.cells += cells;
             }
-            _ => spans.push(Span { text: cell.c.to_string(),
+            _ => {
+                let mut text = cell.c.to_string();
+                if let Some(suffix) = cell.zerowidth() {
+                    text.extend(suffix);
+                }
+                spans.push(Span { text,
+                                   cells,
+                                   ascii,
+                                   horizontal_rule,
+                                   hovered,
                                    foreground,
                                    background,
-                                   flags: cell.flags }),
+                                   flags: cell.flags });
+            }
         }
     }
-    div().flex()
-         .flex_row()
-         .w_full()
-         .children(spans.into_iter().map(render_span))
+    spans
 }
 
-fn render_span(span: Span) -> Div {
-    let mut element = div().text_color(rgb(span.foreground))
+fn render_span(span: Span, cell_width: f32, style: &super::TerminalStyle, window: &Window) -> Div {
+    // Terminal cells own layout width. A fallback glyph, such as a warning
+    // symbol or emoji, must not push the following text past the pane edge.
+    let width = px(span.cells as f32 * cell_width);
+    // A box-drawing rule spans the full cell. Font fallback and zoom
+    // can give the glyph a narrower ink width and leave gaps.
+    if span.horizontal_rule {
+        return div().w(width).flex_shrink_0().flex().items_center()
+            .bg(rgb(span.background))
+            .child(div().w_full().h(px(1.)).bg(rgb(span.foreground)));
+    }
+    let text = gpui_kit::SharedString::from(span.text);
+    let mut element = div().w(width)
+                           .flex_shrink_0()
+                           .whitespace_nowrap()
+                           .text_color(rgb(span.foreground))
                            .bg(rgb(span.background))
-                           .child(span.text);
+                           .child(text.clone());
+    if !span.ascii {
+        let mut font = gpui_kit::font(style.font_family.clone());
+        if span.flags.contains(Flags::BOLD) {
+            font.weight = FontWeight::BOLD;
+        }
+        if span.flags.contains(Flags::ITALIC) {
+            font.style = gpui_kit::FontStyle::Italic;
+        }
+        let run = gpui_kit::TextRun {
+            len: text.len(), font, color: rgb(span.foreground).into(),
+            background_color: None, underline: None, strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(text, style.font_size, &[run], None);
+        if let Some(scale) = glyph_fit_scale(shaped.width.as_f32(), width.as_f32()) {
+            element = element.text_size(px(style.font_size.as_f32() * scale));
+        }
+    }
     if span.flags.contains(Flags::BOLD) {
         element = element.font_weight(FontWeight::BOLD);
     }
     if span.flags.contains(Flags::ITALIC) {
         element = element.italic();
     }
-    if span.flags
+    if span.hovered || span.flags
            .intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE)
     {
         element = element.underline();
@@ -150,6 +301,14 @@ fn render_span(span: Span) -> Div {
         element = element.line_through();
     }
     element
+}
+
+fn glyph_fit_scale(advance: f32, cell_width: f32) -> Option<f32> {
+    // Accented letters often occupy exactly one cell. Subtracting the padding
+    // before checking overflow shrinks these letters and changes their baseline.
+    // Allow for rounding between the font metrics and the shaped advance.
+    (advance - cell_width > 1. / 64.)
+        .then(|| (cell_width - 0.5).max(1.) / advance)
 }
 
 #[cfg(test)]

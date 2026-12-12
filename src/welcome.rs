@@ -5,47 +5,69 @@ use crate::{diagnostics, workspace::Workspace};
 
 use crate::theme::{BORDER, CANVAS, CHROME, HOVER, MUTED, SELECTED, SURFACE, TEXT};
 
-pub(crate) fn workspace_shortcut(key: &Keystroke) -> bool {
+pub(crate) fn zoom_step(key: &Keystroke) -> Option<i8> {
     let m = key.modifiers;
-    m.control
-        && !m.alt
-        && !m.platform
-        && matches!(
-            (m.shift, key.key.as_str()),
-            (false, "n") | (true, "up" | "down" | "w")
-        )
+    if !m.control || m.alt || m.platform {
+        return None;
+    }
+    match key.key.as_str() {
+        "+" | "=" | "add" | "numpadadd" => Some(1),
+        "-" | "subtract" | "numpadsubtract" if !m.shift => Some(-1),
+        "0" | "numpad0" if !m.shift => Some(0),
+        _ => None,
+    }
+}
+
+pub(crate) fn workspace_shortcut(key: &Keystroke) -> bool {
+    if zoom_step(key).is_some() {
+        return true;
+    }
+    let m = key.modifiers;
+    !m.platform
+        && ((m.control
+            && !m.alt
+            && matches!(
+                (m.shift, key.key.as_str()),
+                (false, "n" | "f") | (true, "up" | "down" | "w" | "d" | "j" | "m")
+            ))
+            || (!m.control && m.alt && m.shift && key.key == "d"))
 }
 
 fn shortcut(label: &'static str, direction: Option<LucideIcon>) -> Div {
     let cap = || {
         div()
-            .h(px(20.))
-            .min_w(px(21.))
-            .px(px(5.))
+            .h(crate::theme::ui_rem(20.))
+            .min_w(crate::theme::ui_rem(21.))
+            .px(crate::theme::ui_rem(5.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.))
+            .rounded(crate::theme::ui_rem(4.))
             .border_1()
             .border_color(rgb(BORDER))
             .bg(rgb(SURFACE))
-            .text_size(px(11.))
+            .text_size(crate::theme::ui_rem(11.))
             .text_color(rgb(MUTED))
     };
-    let plus = || div().text_size(px(11.)).text_color(rgb(MUTED)).child("+");
+    let plus = || {
+        div()
+            .text_size(crate::theme::ui_rem(11.))
+            .text_color(rgb(MUTED))
+            .child("+")
+    };
     div()
         .flex()
         .items_center()
         .justify_between()
         .w_full()
-        .text_size(px(13.))
+        .text_size(crate::theme::ui_rem(13.))
         .text_color(rgb(MUTED))
         .child(label)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(crate::theme::ui_rem(6.))
                 .child(cap().child("Ctrl"))
                 .child(plus())
                 .when_some(direction, |row, arrow| {
@@ -66,20 +88,20 @@ fn shortcut(label: &'static str, direction: Option<LucideIcon>) -> Div {
 fn welcome_button(id: &'static str, icon: LucideIcon, text: &'static str) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(36.))
-        .px(px(14.))
+        .h(crate::theme::ui_rem(36.))
+        .px(crate::theme::ui_rem(14.))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(6.))
+        .gap(crate::theme::ui_rem(6.))
         .cursor_pointer()
-        .rounded(px(7.))
+        .rounded(crate::theme::ui_rem(7.))
         .border_1()
         .border_color(rgb(BORDER))
         .bg(rgb(SURFACE))
         .hover(|button| button.bg(rgb(HOVER)))
         .active(|button| button.bg(rgb(SELECTED)))
-        .text_size(px(13.))
+        .text_size(crate::theme::ui_rem(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(Icon::default().path(icon.asset_path()).size(px(14.)))
         .child(text)
@@ -104,15 +126,15 @@ impl Workspace {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .py(px(18.))
-                    .px(px(10.))
+                    .py(crate::theme::ui_rem(18.))
+                    .px(crate::theme::ui_rem(10.))
                     .child(
                         div()
                             .size(px(73.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(px(16.))
+                            .rounded(crate::theme::ui_rem(16.))
                             .border_1()
                             .border_color(rgb(BORDER))
                             .bg(rgb(CHROME))
@@ -125,16 +147,16 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .mt(px(12.))
-                            .text_size(px(34.))
+                            .mt(crate::theme::ui_rem(12.))
+                            .text_size(crate::theme::ui_rem(34.))
                             .line_height(px(41.))
                             .font_weight(FontWeight::BOLD)
                             .child("ANGELOS"),
                     )
                     .child(
                         div()
-                            .mt(px(12.))
-                            .text_size(px(13.))
+                            .mt(crate::theme::ui_rem(12.))
+                            .text_size(crate::theme::ui_rem(13.))
                             .line_height(px(20.))
                             .text_color(rgb(MUTED))
                             .text_center()
@@ -142,11 +164,11 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .mt(px(13.))
+                            .mt(crate::theme::ui_rem(13.))
                             .flex()
                             .flex_wrap()
                             .justify_center()
-                            .gap(px(9.))
+                            .gap(crate::theme::ui_rem(9.))
                             .child(
                                 welcome_button(
                                     "welcome-add",
@@ -176,12 +198,12 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .mt(px(36.))
-                            .w(px(290.))
+                            .mt(crate::theme::ui_rem(36.))
+                            .w(crate::theme::ui_rem(290.))
                             .max_w_full()
                             .flex()
                             .flex_col()
-                            .gap(px(8.))
+                            .gap(crate::theme::ui_rem(8.))
                             .child(shortcut("Criar workspace", None))
                             .child(shortcut("Workspace anterior", Some(LucideIcon::ArrowUp)))
                             .child(shortcut("Próximo workspace", Some(LucideIcon::ArrowDown))),
@@ -267,7 +289,25 @@ fn adjacent(len: usize, current: Option<usize>, forward: bool) -> Option<usize> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Keystroke, adjacent, workspace_shortcut};
+    use super::{Keystroke, adjacent, workspace_shortcut, zoom_step};
+
+    #[test]
+    fn zoom_chords_route_without_consuming_altgr_or_plain_text() {
+        for (chord, step) in [
+            ("ctrl-=", 1),
+            ("ctrl-shift-=", 1),
+            ("ctrl--", -1),
+            ("ctrl-0", 0),
+        ] {
+            let key = Keystroke::parse(chord).unwrap();
+            assert_eq!(zoom_step(&key), Some(step), "{chord}");
+            assert!(workspace_shortcut(&key));
+        }
+        for chord in ["=", "ctrl-alt-=", "ctrl-shift-0"] {
+            let key = Keystroke::parse(chord).unwrap();
+            assert_eq!(zoom_step(&key), None, "{chord}");
+        }
+    }
 
     #[test]
     fn workspace_navigation_wraps_in_sidebar_order() {

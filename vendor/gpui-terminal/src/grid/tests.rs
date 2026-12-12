@@ -210,3 +210,37 @@ fn the_alternate_screen_has_no_scrollback_to_scroll() {
     assert!(!grid.scroll_display(5));
     assert_eq!(grid.row_text(0), "full screen");
 }
+
+#[test]
+fn terminal_find_cycles_literal_matches_and_copies_selection() {
+    let mut grid = grid(30, 4);
+    grid.feed(b"test [x]\r\nother xx\r\nagain [x]");
+    assert_eq!(grid.find_text("[x]", false, false, false).unwrap(), Some((1, 2)));
+    assert_eq!(grid.selection_text().as_deref(), Some("[x]"));
+    assert_eq!(grid.find_text("[x]", false, false, false).unwrap(), Some((2, 2)));
+    assert_eq!(grid.find_text("[x]", false, false, false).unwrap(), Some((1, 2)));
+    assert_eq!(grid.find_text("[x]", true, false, false).unwrap(), Some((2, 2)));
+    assert_eq!(grid.find_text("[missing]", false, false, false).unwrap(), None);
+}
+
+#[test]
+fn double_and_triple_click_select_word_and_line() {
+    let mut grid = grid(30, 4);
+    grid.feed(b"hello world");
+    grid.select_at(8, 0, 2);
+    assert_eq!(grid.selection_text().as_deref(), Some("world"));
+    grid.select_at(8, 0, 3);
+    assert_eq!(grid.selection_text().as_deref(), Some("hello world\n"));
+}
+
+
+#[test]
+fn terminal_find_handles_case_regex_and_invalid_patterns() {
+    let mut grid = grid(20, 4);
+    grid.feed(b"Tag42 tag17");
+    assert_eq!(grid.find_text("tag", false, false, true).unwrap(), Some((1, 1)));
+    grid.clear_selection();
+    assert_eq!(grid.find_text("tag[0-9]+", false, true, false).unwrap(), Some((1, 2)));
+    assert_eq!(grid.selection_text().as_deref(), Some("Tag42"));
+    assert!(grid.find_text("[", false, true, false).is_err());
+}

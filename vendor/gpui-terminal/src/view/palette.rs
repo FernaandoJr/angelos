@@ -37,7 +37,7 @@ fn ansi_index(color: NamedColor) -> Option<usize> {
 
 /// The xterm 256-colour palette: 0-15 are `palette`'s sixteen, 16-231 a
 /// 6x6x6 colour cube, 232-255 a grey ramp.
-fn indexed(index: u8, palette: &TerminalPalette) -> u32 {
+pub(crate) fn indexed(index: u8, palette: &TerminalPalette) -> u32 {
     match index {
         0..=15 => palette.ansi[usize::from(index)],
         16..=231 => {
