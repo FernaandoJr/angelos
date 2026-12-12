@@ -35,6 +35,7 @@ pub(crate) mod codex;
 mod copilot;
 mod gemini;
 mod grok;
+mod mcp_config;
 mod opencode;
 mod qwen;
 

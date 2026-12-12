@@ -9,7 +9,9 @@ use std::{
 use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 use serde::Deserialize;
-use serde_json::{Value, json};
+#[cfg(test)]
+use serde_json::Value;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{acp, *};
@@ -109,57 +111,14 @@ impl ProviderAdapter for Gemini {
 }
 
 fn configure_mcp(home: &Path, executable: &Path, data: &Path) -> io::Result<()> {
-    let data_root = data
-        .parent()
-        .ok_or_else(|| io::Error::other("Raiz de dados do Angelos inválida."))?;
-    let settings_dir = home.join(".gemini");
-    let path = settings_dir.join("settings.json");
-    let mut settings: Value = match fs::read(&path) {
-        Ok(contents) => serde_json::from_slice(&contents)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
-        Err(error) => return Err(error),
-    };
-    let invalid_settings = || {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Configuração do Gemini inválida.",
-        )
-    };
-    let servers = settings
-        .as_object_mut()
-        .ok_or_else(invalid_settings)?
-        .entry("mcpServers")
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or_else(invalid_settings)?;
-    let platform_key = if cfg!(windows) {
-        "LOCALAPPDATA"
-    } else {
-        "XDG_DATA_HOME"
-    };
-    let desired = json!({
-        "command": executable, "args": ["agent", "serve"],
-        "env": {"ANGELOS_AGENT": home, (platform_key): data_root},
-        "timeout": 120_000
-    });
-    if let Some(existing) = servers.get("angelos") {
-        if existing == &desired {
-            return Ok(());
-        }
-        if existing["args"] != desired["args"]
-            || existing["env"]["ANGELOS_AGENT"] != desired["env"]["ANGELOS_AGENT"]
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "O perfil do Gemini já tem um servidor MCP chamado angelos.",
-            ));
-        }
-    }
-    servers.insert("angelos".into(), desired);
-    fs::create_dir_all(&settings_dir)?;
-    crate::accounts::write_atomic(&path, &serde_json::to_vec_pretty(&settings)?)
+    super::mcp_config::register(
+        &home.join(".gemini/settings.json"),
+        home,
+        executable,
+        data,
+        [("timeout".into(), json!(120_000))].into_iter().collect(),
+    )
 }
-
 fn entries(path: &Path) -> io::Result<Option<fs::ReadDir>> {
     match fs::read_dir(path) {
         Ok(entries) => Ok(Some(entries)),
