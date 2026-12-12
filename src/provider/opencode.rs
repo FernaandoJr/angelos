@@ -256,6 +256,60 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires native OpenCode, a built Angelos binary and the free model endpoint"]
+    fn native_free_model_calls_the_angelos_mcp() -> io::Result<()> {
+        let binary = |name| -> io::Result<PathBuf> {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name))
+        };
+        let program = binary("ANGELOS_TEST_OPENCODE")?;
+        let executable = binary("ANGELOS_TEST_BINARY")?;
+        let fixture = tempfile::tempdir()?;
+        let data = fixture
+            .path()
+            .join(if cfg!(windows) { "Angelos" } else { "angelos" });
+        let profile = crate::accounts::create_account(
+            &Registry::builtin(),
+            &data.join("accounts"),
+            &ID,
+            "OpenCode MCP fixture",
+        )?;
+        let mut command = profile_command(&program, &profile.home);
+        let (status, stdout) = super::super::cli_output::capture(
+            command
+                .current_dir(fixture.path())
+                .args(["--pure", "run", "--model", "opencode/big-pickle", "--format", "json",
+                       "Call the angelos get_usage tool once with scope self and refresh false. Use no other tools. Reply with the agent name returned by the tool."])
+                .env("OPENCODE_CONFIG_CONTENT", mcp_configuration(&executable, &profile.home, &data)?),
+            std::time::Duration::from_secs(60),
+        )?;
+        let stdout = String::from_utf8_lossy(&stdout);
+        assert!(status.success(), "OpenCode failed: {stdout}");
+        let result = stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| {
+                let part = &event["part"];
+                event["type"] == "tool_use"
+                    && part["tool"] == "angelos_get_usage"
+                    && part["state"]["status"] == "completed"
+            });
+        let result = result
+            .unwrap_or_else(|| panic!("The model did not complete Angelos get_usage: {stdout}"));
+        let output = result["part"]["state"]["output"]
+            .as_str()
+            .expect("MCP output");
+        let report: serde_json::Value = serde_json::from_str(output)?;
+        let rows = report["profiles"].as_array().expect("profile rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["agent"], "OpenCode MCP fixture");
+        assert_eq!(rows[0]["provider"], "opencode");
+        assert_eq!(rows[0]["is_self"], true);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires native OpenCode and the loopback fixture run by probe_opencode_attach.py"]
     fn native_delegation_reaches_the_open_pty() -> io::Result<()> {
         let backend = std::env::var("ANGELOS_TEST_OPENCODE_BACKEND").map_err(io::Error::other)?;
