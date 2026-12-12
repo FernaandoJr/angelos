@@ -76,6 +76,13 @@ Group accounts by the executable they use. In each supported section, show runti
 | Gemini CLI 0.73.0 | ACP v1 initialized in two disposable profiles. The native headless CLI streamed with separate fixture credentials, resumed exact IDs with history, rejected cross-profile IDs before a model request and called Angelos MCP with the correct profile. | Same headless results. ACP v1 initialized and advertised session loading. | Validate enterprise or live paid API auth, account usage, and receiving delegations in the open terminal. |
 | Qwen Code 0.29.10 | Native Node initialized ACP v1 and exposed an API-key auth option. The headless fixture streamed results, resumed exact IDs and used deferred MCP tools with saved fixture credentials. | Same headless results. ACP v1 initialized in two disposable profiles. | Qualify interactive subscription sign-in, additional installation layouts, MCP in the interactive terminal, and quota. |
 
+### Two-account acceptance
+
+1. Create two disposable Angelos profiles for the same CLI. Use its native sign-in and select a distinct provider account in each. Record the CLI version, platform, selected model, and account or workspace scope using aliases.
+2. Reopen both profiles and confirm each CLI still reports the expected account. Open a conversation in each and record the provider's own usage before either turn.
+3. Send a short turn on the first profile. Wait until the provider dashboard reflects the completed request. Verify the first account's new usage and check whether the second account's usage changed. Repeat in reverse without changing the model or plan.
+4. Record identity and usage as separate results. If the provider exposes a shared pool, lacks an observable account-level counter, or only supports anonymous test traffic, record that limitation. Conversation token counts and local profile paths alone establish neither quota scope nor billing attribution.
+
 ## Preview capabilities in Angelos
 
 The Windows and Ubuntu OpenCode attach probe also pauses its fixture model response and checks that `GET /session/status` reports the exact active conversation as busy. The server rejected an unauthenticated read with HTTP 401 and the second conversation remained empty after the authenticated turn. With `--concurrent`, an asynchronous submission during a blocked synchronous turn was accepted, and the first HTTP request returned an assistant message whose parent was the second prompt. Any adapter must verify reply ownership even after checking that the session is idle, since a terminal turn can race that check.
