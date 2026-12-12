@@ -5,6 +5,18 @@
 ### Added
 
 - **Check for updates.** Angelos checks GitHub at startup and shows a notification when a newer stable release is available. Settings shows the installed version and lets you check again or open the release notes.
+- **Projects and worktrees.** Register or clone repositories from the sidebar. Expand a project to see its checkouts and branch names. Select a checkout to open or focus its terminal. Use the project menu to create a worktree or configure its base ref, worktree folder, branch prefix, and external worktree visibility.
+- **Worktree creation review.** Give the workspace a display name and review its branch, destination, and source commit before creating it.
+- **Safe clone cancellation.** Clones are prepared in a temporary directory and moved into place only on success. Cancelling keeps the requested destination available for a retry.
+- **Moved repositories.** Locate the original repository at its new path to keep its project and conversation associations. Angelos asks Git to reconnect linked worktrees that remain at their registered paths.
+- **Git changes.** The right sidebar follows the active checkout and refreshes when a Codex turn completes there. Review branch tracking and per-file diffs, stage individual files or all changes, commit the index, fetch remotes, and push the current branch to its upstream.
+- **Workspace archiving.** Archive eligible Angelos-created worktrees individually or after a batch review. The review explains blocked entries, and eligible workspaces can be restored at their original paths with their branch and conversation history.
+- **Merged branch cleanup.** Review and remove a merged local branch from an archived workspace while retaining the archived commit and the option to restore the workspace.
+
+### Improved
+
+- Codex conversations retain separate checkpoints for each account and checkout. The history picker filters results to the active checkout, and delegation verifies the target checkout before sending.
+- The desktop opens a single window per user session, including when launches specify different data directories.
 
 ## v0.0.2
 

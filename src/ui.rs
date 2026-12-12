@@ -106,7 +106,10 @@ impl Render for Workspace {
                             .overflow_hidden()
                             .child(self.body(cx)),
                     ),
-            );
+            )
+            .when(self.git_preview.is_some(), |root| {
+                root.child(self.git_sidebar(compact, cx))
+            });
         div()
             .flex()
             .flex_col()
@@ -123,6 +126,62 @@ impl Render for Workspace {
 }
 
 impl Workspace {
+    fn git_sidebar(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(if compact { 275. } else { 344. }))
+            .flex_shrink_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(CHROME))
+            .border_l_1()
+            .border_color(rgb(BORDER))
+            .child(
+                div()
+                    .h(px(36.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::default()
+                                    .path(LucideIcon::GitBranch.asset_path())
+                                    .size(px(14.)),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Controle de versão"),
+                            ),
+                    )
+                    .child(
+                        icon_control("close-git-sidebar", LucideIcon::X, "Fechar painel Git")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.git_preview = None;
+                                this.git_diff_file = None;
+                                this.git_panel_open = false;
+                                this.persist(cx);
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id("git-sidebar-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.git_panel_content(cx)),
+            )
+    }
+
     fn title_bar(&self, cx: &Context<Self>) -> TitleBar {
         TitleBar::new()
             .flex_shrink_0()
@@ -158,6 +217,47 @@ impl Workspace {
     fn sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let primary = self.layout.primary.as_ref().and_then(|id| self.agent(id));
+        let workspace = cx.weak_entity();
+        let projects = self.projects.clone();
+        let add_project = icon_control("add-project", LucideIcon::Plus, "Adicionar projeto")
+            .tooltip("Adicionar projeto")
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, _| {
+                let add_target = workspace.clone();
+                let clone_target = workspace.clone();
+                let popup = popup
+                    .item(PopupMenuItem::new("Adicionar repositório local…").on_click(
+                        move |_, window, cx| {
+                            let _ =
+                                add_target.update(cx, |this, cx| this.register_project(window, cx));
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new("Clonar por URL…").on_click(move |_, window, cx| {
+                            let _ = clone_target.update(cx, |this, cx| {
+                                this.clone_open = true;
+                                this.error = None;
+                                this.clone_inputs[0]
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .focus(window, cx);
+                                cx.notify();
+                            });
+                        }),
+                    );
+                projects.iter().fold(popup, |popup, project| {
+                    let workspace = workspace.clone();
+                    let project = project.clone();
+                    popup.item(
+                        PopupMenuItem::new(format!("Novo workspace · {}", project.name)).on_click(
+                            move |_, window, cx| {
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.begin_project_worktree(project.clone(), window, cx)
+                                });
+                            },
+                        ),
+                    )
+                })
+            });
         div()
             .w(px(if compact {
                 54.
@@ -191,14 +291,6 @@ impl Workspace {
                                 )),
                         )
                     })
-                    .child(
-                        div()
-                            .px_4()
-                            .pb_2()
-                            .text_xs()
-                            .text_color(rgb(MUTED))
-                            .child("Agentes"),
-                    )
             })
             .child(
                 div()
@@ -207,6 +299,34 @@ impl Workspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .px_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_2()
+                            .when(!compact, |row| {
+                                row.child(div().text_xs().text_color(rgb(MUTED)).child("Projetos"))
+                            })
+                            .child(add_project),
+                    )
+                    .when(!compact, |list| {
+                        list.children(
+                            self.projects
+                                .iter()
+                                .filter(|project| project.name.to_lowercase().contains(&query))
+                                .map(|project| self.project_sidebar_row(project, cx)),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .pt_2()
+                                .pb_1()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("Agentes"),
+                        )
+                    })
                     .children(
                         self.accounts
                             .iter()
@@ -224,6 +344,372 @@ impl Workspace {
                         .on_click(cx.listener(|this, _, window, cx| this.settings(window, cx))),
                 ),
             )
+    }
+
+    fn project_sidebar_row(
+        &self,
+        project: &crate::projects::Project,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let id = project.id;
+        let row_project = project.clone();
+        let menu_project = project.clone();
+        let target = cx.weak_entity();
+        let expanded = self.expanded_projects.contains(&id);
+        div()
+            .mb_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("project-{id}")))
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .rounded_md()
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .hover(|row| row.bg(rgb(HOVER)))
+                            .child(
+                                Icon::default()
+                                    .path(
+                                        (if expanded {
+                                            LucideIcon::ChevronDown
+                                        } else {
+                                            LucideIcon::ChevronRight
+                                        })
+                                        .asset_path(),
+                                    )
+                                    .size(px(13.)),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(project.name.clone()),
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !this.expanded_projects.remove(&id) {
+                                    this.expanded_projects.insert(id);
+                                    this.refresh_project(row_project.clone(), window, cx);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        icon_control(
+                            SharedString::from(format!("project-menu-{id}")),
+                            LucideIcon::Ellipsis,
+                            "Ações do projeto",
+                        )
+                        .dropdown_menu_with_anchor(
+                            Anchor::TopRight,
+                            move |menu, _, _| {
+                                let create = target.clone();
+                                let edit = target.clone();
+                                let import = target.clone();
+                                let locate = target.clone();
+                                let hide = target.clone();
+                                let archives = target.clone();
+                                let batch = target.clone();
+                                let new_project = menu_project.clone();
+                                let edit_project = menu_project.clone();
+                                let archive_project = menu_project.clone();
+                                let batch_project = menu_project.clone();
+                                menu.item(PopupMenuItem::new("Novo workspace…").on_click(
+                                    move |_, window, cx| {
+                                        let _ = create.update(cx, |this, cx| {
+                                            this.begin_project_worktree(
+                                                new_project.clone(),
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    },
+                                ))
+                                .item(PopupMenuItem::new("Preferências…").on_click(
+                                    move |_, window, cx| {
+                                        let _ = edit.update(cx, |this, cx| {
+                                            this.select_project(edit_project.clone(), window, cx);
+                                            this.edit_project_preferences(
+                                                &edit_project,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ))
+                                .item(PopupMenuItem::new("Importar worktree…").on_click(
+                                    move |_, window, cx| {
+                                        let _ = import.update(cx, |this, cx| {
+                                            this.import_project_checkout(id, window, cx)
+                                        });
+                                    },
+                                ))
+                                .item(PopupMenuItem::new("Workspaces arquivados…").on_click(
+                                    move |_, window, cx| {
+                                        let _ = archives.update(cx, |this, cx| {
+                                            this.select_project(
+                                                archive_project.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                            this.show_archived = true;
+                                            cx.notify();
+                                        });
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new("Revisar arquivamento em lote…").on_click(
+                                        move |_, window, cx| {
+                                            let _ = batch.update(cx, |this, cx| {
+                                                this.review_archive_batch(
+                                                    batch_project.clone(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                        },
+                                    ),
+                                )
+                                .item(PopupMenuItem::new("Localizar repositório…").on_click(
+                                    move |_, window, cx| {
+                                        let _ = locate.update(cx, |this, cx| {
+                                            this.locate_project(id, window, cx)
+                                        });
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new("Ocultar da barra lateral").on_click(
+                                        move |_, window, cx| {
+                                            let _ = hide.update(cx, |this, cx| {
+                                                this.hide_project(id, window, cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                            },
+                        ),
+                    ),
+            )
+            .when(expanded, |row| {
+                row.child(
+                    div()
+                        .ml_3()
+                        .pl_2()
+                        .border_l_1()
+                        .border_color(rgb(BORDER))
+                        .children(match self.project_checkouts.get(&id) {
+                            Some(Ok(checkouts)) => checkouts
+                                .iter()
+                                .enumerate()
+                                .map(|(index, checkout)| {
+                                    self.checkout_sidebar_row(project, index, checkout, cx)
+                                        .into_any_element()
+                                })
+                                .collect(),
+                            Some(Err(_)) => vec![
+                                div()
+                                    .px_2()
+                                    .text_xs()
+                                    .text_color(rgb(ERROR))
+                                    .child("Repositório indisponível")
+                                    .into_any_element(),
+                            ],
+                            None => vec![
+                                div()
+                                    .px_2()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child("Carregando workspaces…")
+                                    .into_any_element(),
+                            ],
+                        }),
+                )
+            })
+    }
+
+    fn checkout_sidebar_row(
+        &self,
+        project: &crate::projects::Project,
+        index: usize,
+        checkout: &crate::git::Checkout,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let id = project.id;
+        let path = checkout.path.clone();
+        let menu_path = path.clone();
+        let target = cx.weak_entity();
+        let open_project = project.clone();
+        let menu_project = project.clone();
+        let branch = checkout
+            .branch
+            .as_deref()
+            .map(|name| name.trim_start_matches("refs/heads/"))
+            .unwrap_or("HEAD")
+            .to_owned();
+        let label = if index == 0 {
+            "Principal".to_owned()
+        } else if let Some(name) = &checkout.name {
+            name.clone()
+        } else {
+            checkout
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| uuid::Uuid::parse_str(name).is_err())
+                .map(str::to_owned)
+                .unwrap_or_else(|| branch.rsplit('/').next().unwrap_or(&branch).to_owned())
+        };
+        let available = !checkout.bare && !checkout.prunable;
+        let can_archive = index > 0 && !checkout.locked;
+        let accounts = self.accounts.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded_md()
+            .bg(rgb(if self.checkout_terminal_is_active(&checkout.path) {
+                SELECTED
+            } else {
+                SURFACE
+            }))
+            .mb_1()
+            .child(
+                div()
+                    .id(SharedString::from(format!("checkout-{id}-{index}")))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .child(div().truncate().child(label))
+                    .child(
+                        div()
+                            .max_w(px(85.))
+                            .truncate()
+                            .text_color(rgb(MUTED))
+                            .child(branch),
+                    )
+                    .when(available, |row| {
+                        row.cursor_pointer()
+                            .hover(|row| row.bg(rgb(HOVER)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_checkout_terminal(
+                                    open_project.clone(),
+                                    path.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }))
+                    }),
+            )
+            .when(available, |row| {
+                row.child(
+                    icon_control(
+                        SharedString::from(format!("checkout-menu-{id}-{index}")),
+                        LucideIcon::Ellipsis,
+                        "Ações do workspace",
+                    )
+                    .dropdown_menu_with_anchor(
+                        Anchor::TopRight,
+                        move |menu, _, _| {
+                            let git = target.clone();
+                            let archive = target.clone();
+                            let git_project = menu_project.clone();
+                            let archive_project = menu_project.clone();
+                            let git_path = menu_path.clone();
+                            let archive_path = menu_path.clone();
+                            let menu =
+                                menu.item(PopupMenuItem::new("Alterações do Git…").on_click(
+                                    move |_, window, cx| {
+                                        let _ = git.update(cx, |this, cx| {
+                                            this.select_project(git_project.clone(), window, cx);
+                                            this.inspect_checkout(
+                                                git_project.clone(),
+                                                git_path.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ));
+                            let menu = if can_archive {
+                                menu.item(PopupMenuItem::new("Arquivar…").on_click(
+                                    move |_, window, cx| {
+                                        let _ = archive.update(cx, |this, cx| {
+                                            this.select_project(
+                                                archive_project.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                            this.preview_archive(
+                                                archive_project.clone(),
+                                                archive_path.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ))
+                            } else {
+                                menu
+                            };
+                            let menu = [
+                                ("Mostrar no gerenciador de arquivos", false),
+                                ("Abrir no editor…", true),
+                            ]
+                            .into_iter()
+                            .fold(menu, |menu, (label, editor)| {
+                                let target = target.clone();
+                                let project = menu_project.clone();
+                                let path = menu_path.clone();
+                                menu.item(PopupMenuItem::new(label).on_click(
+                                    move |_, window, cx| {
+                                        let _ = target.update(cx, |this, cx| {
+                                            this.open_checkout_externally(
+                                                project.clone(),
+                                                path.clone(),
+                                                editor,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ))
+                            });
+                            accounts.iter().fold(menu, |menu, account| {
+                                let target = target.clone();
+                                let path = menu_path.clone();
+                                let account_id = account.id.clone();
+                                menu.item(
+                                    PopupMenuItem::new(format!("Abrir agente · {}", account.name))
+                                        .on_click(move |_, window, cx| {
+                                            let _ = target.update(cx, |this, cx| {
+                                                this.open_checkout_agent(
+                                                    id,
+                                                    path.clone(),
+                                                    account_id.clone(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                )
+                            })
+                        },
+                    ),
+                )
+            })
     }
 
     fn agent_row(&self, account: &Account, compact: bool, cx: &Context<Self>) -> impl IntoElement {
@@ -445,6 +931,96 @@ impl Workspace {
     }
 
     fn body(&self, cx: &Context<Self>) -> AnyElement {
+        if self.clone_open {
+            let running = self.clone_in_progress.is_some();
+            return div()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .max_w(px(540.))
+                .child("Clonar repositório")
+                .children(self.clone_inputs.iter().map(|input| Input::new(input)))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            action_button("clone-project")
+                                .label(if running {
+                                    "Clonando…"
+                                } else {
+                                    "Escolher destino e clonar"
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.clone_repository(window, cx)
+                                })),
+                        )
+                        .child(
+                            action_button("cancel-clone-project")
+                                .label("Cancelar")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(cancel) = &this.clone_in_progress {
+                                        cancel.store(true, std::sync::atomic::Ordering::Release);
+                                    } else {
+                                        this.clone_open = false;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element();
+        }
+        if let Some(project) = self.selected_project.filter(|id| {
+            self.worktree_form == Some(*id)
+                || self.editing_project == Some(*id)
+                || self.archive_confirmation.is_some()
+                || self.show_archived
+                || self.archive_batch.is_some()
+        }) {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id("workspace-actions")
+                        .max_h(px(340.))
+                        .overflow_y_scroll()
+                        .p_3()
+                        .border_b_1()
+                        .border_color(rgb(BORDER))
+                        .bg(rgb(SURFACE))
+                        .child(
+                            div().flex().justify_end().child(
+                                icon_control(
+                                    "dismiss-workspace-actions",
+                                    LucideIcon::X,
+                                    "Fechar painel",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.worktree_form = None;
+                                        this.worktree_review = None;
+                                        this.editing_project = None;
+                                        this.archive_confirmation = None;
+                                        this.archive_batch = None;
+                                        this.branch_removal = None;
+                                        this.show_archived = false;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                        )
+                        .child(self.projects_view(Some(project), cx)),
+                )
+                .child(div().flex_1().min_h_0().child(self.active_content(cx)))
+                .into_any_element();
+        }
+        self.active_content(cx)
+    }
+
+    fn active_content(&self, cx: &Context<Self>) -> AnyElement {
         let Some(tab) = &self.active else {
             return message("Selecione um agente para abrir a conversa.").into_any_element();
         };

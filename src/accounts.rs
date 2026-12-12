@@ -33,6 +33,11 @@ pub(crate) enum UsageDisplay {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
+    pub(crate) selected_project: Option<uuid::Uuid>,
+    pub(crate) selected_checkout: Option<PathBuf>,
+    pub(crate) git_panel_open: Option<bool>,
+    pub(crate) checkout_sessions: Vec<CheckoutSession>,
+    pub(crate) active_checkouts: std::collections::HashMap<AccountId, uuid::Uuid>,
     pub primary: Option<AccountId>,
     pub active: Option<AccountId>,
     pub tabs: Vec<AccountId>,
@@ -46,6 +51,14 @@ pub struct WorkspaceState {
     pub(crate) notify_approval_pending: bool,
     pub(crate) terminal_font_size: Option<u16>,
     pub(crate) start_without_unpinned_tabs: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct CheckoutSession {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) project: uuid::Uuid,
+    pub(crate) account: AccountId,
+    pub(crate) path: PathBuf,
 }
 
 pub fn root() -> io::Result<PathBuf> {
@@ -354,7 +367,18 @@ mod tests {
         legacy_account(root.path(), "first", "First", true)?;
         legacy_account(root.path(), "second", "Second", false)?;
         let mut accounts = read_accounts(root.path())?;
+        let checkout = CheckoutSession {
+            id: uuid::Uuid::new_v4(),
+            project: uuid::Uuid::new_v4(),
+            account: accounts[1].id.clone(),
+            path: root.path().join("checkout"),
+        };
         let state = WorkspaceState {
+            selected_project: Some(checkout.project),
+            selected_checkout: Some(checkout.path.clone()),
+            git_panel_open: Some(true),
+            active_checkouts: [(checkout.account.clone(), checkout.id)].into(),
+            checkout_sessions: vec![checkout.clone()],
             primary: Some(accounts[1].id.clone()),
             active: Some(accounts[1].id.clone()),
             tabs: vec![
@@ -384,6 +408,11 @@ mod tests {
         let restored = load_workspace_from(root.path(), &reloaded)?;
         assert_eq!(restored.primary, state.primary);
         assert_eq!(restored.active, state.active);
+        assert_eq!(restored.selected_project, state.selected_project);
+        assert_eq!(restored.selected_checkout, state.selected_checkout);
+        assert_eq!(restored.git_panel_open, Some(true));
+        assert_eq!(restored.active_checkouts, state.active_checkouts);
+        assert_eq!(restored.checkout_sessions[0].path, checkout.path);
         assert_eq!(restored.tabs, ["second", "first"]);
         assert_eq!(restored.sidebar_width, Some(290.0));
         assert!(restored.sidebar_collapsed);

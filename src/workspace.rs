@@ -18,6 +18,13 @@ use crate::{
 
 type Terminal = TerminalView<PtyTransport>;
 
+struct CheckoutTerminal {
+    project: Uuid,
+    checkout: PathBuf,
+    directory: PathBuf,
+    _guard: std::fs::File,
+}
+
 actions!(
     angelos,
     [CloseTab, SearchAgents, ToggleSidebar, ShowAccounts]
@@ -56,6 +63,42 @@ pub(crate) struct SessionDetails {
 }
 
 pub(crate) struct Workspace {
+    terminal_checkout_guards: std::collections::HashMap<Uuid, CheckoutTerminal>,
+    pub(crate) expanded_projects: std::collections::HashSet<Uuid>,
+    pub(crate) show_archived: bool,
+    pub(crate) archive_confirmation: Option<(Uuid, crate::projects::ManagedCheckout)>,
+    pub(crate) archive_batch: Option<(Uuid, Vec<crate::projects::ArchiveCandidate>)>,
+    pub(crate) branch_removal: Option<(Uuid, Uuid)>,
+    pub(crate) archived_checkouts: Vec<crate::projects::ManagedCheckout>,
+    pub(crate) archive_busy: bool,
+    pub(crate) clone_open: bool,
+    pub(crate) clone_inputs: [Entity<InputState>; 2],
+    pub(crate) clone_in_progress: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) selected_project: Option<Uuid>,
+    pub(crate) git_preview: Option<(
+        Uuid,
+        crate::projects::Project,
+        PathBuf,
+        Option<Result<crate::git::Changes, String>>,
+    )>,
+    pub(crate) git_mutating: bool,
+    pub(crate) git_panel_open: bool,
+    pub(crate) git_diff_file: Option<PathBuf>,
+    pub(crate) git_commit_message: Entity<InputState>,
+    pub(crate) projects: Vec<crate::projects::Project>,
+    pub(crate) worktree_branch: Entity<InputState>,
+    pub(crate) worktree_name: Entity<InputState>,
+    pub(crate) worktree_base: Entity<InputState>,
+    pub(crate) worktree_form: Option<Uuid>,
+    pub(crate) worktree_review: Option<crate::projects::CheckoutCreation>,
+    pub(crate) use_existing_branch: bool,
+    pub(crate) worktree_creating: bool,
+    pub(crate) editing_project: Option<Uuid>,
+    pub(crate) project_preferences_inputs: [Entity<InputState>; 4],
+    pub(crate) saving_project: bool,
+    pub(crate) hide_external_worktrees: bool,
+    pub(crate) project_checkouts:
+        std::collections::HashMap<Uuid, Result<Vec<crate::git::Checkout>, String>>,
     pub(crate) history_search: Entity<InputState>,
     pub(crate) history_loading: bool,
     pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, String>)>,
@@ -109,6 +152,23 @@ impl Workspace {
             ),
         };
         let account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
+        let git_commit_message =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Mensagem do commit"));
+        let clone_inputs = ["URL do repositório", "Nome da pasta"]
+            .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        let project_preferences_inputs = [
+            "Nome do projeto",
+            "HEAD",
+            "Pasta padrão do Angelos",
+            "Sem prefixo",
+        ]
+        .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        let worktree_branch = cx.new(|cx| InputState::new(window, cx).placeholder("Nova branch"));
+        let worktree_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Nome do workspace (opcional)"));
+        let worktree_base =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Branch base ou commit"));
+        worktree_base.update(cx, |input, cx| input.set_value("HEAD", window, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar agentes"));
         let history_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
@@ -128,12 +188,54 @@ impl Workspace {
             .clone()
             .map(Tab::Agent)
             .or_else(|| tabs.first().cloned());
+        let projects = crate::projects::list().unwrap_or_else(|error| {
+            diagnostics::event(
+                "projects.load.failed",
+                json!({"kind": format!("{:?}", error.kind())}),
+            );
+            Vec::new()
+        });
+        let selected_project = layout
+            .selected_project
+            .filter(|id| projects.iter().any(|project| project.id == *id));
         let entity = cx.new(|cx| {
             cx.observe(&history_search, |_, _, cx| cx.notify()).detach();
             cx.observe(&settings_search, |_, _, cx| cx.notify())
                 .detach();
             cx.observe(&search, |_, _, cx| cx.notify()).detach();
             Self {
+                terminal_checkout_guards: Default::default(),
+                expanded_projects: selected_project.into_iter().collect(),
+                show_archived: false,
+                archive_confirmation: None,
+                archive_batch: None,
+                branch_removal: None,
+                archived_checkouts: Vec::new(),
+                archive_busy: false,
+                clone_open: false,
+                clone_inputs,
+                clone_in_progress: None,
+                selected_project,
+                editing_project: None,
+                project_preferences_inputs,
+                saving_project: false,
+                hide_external_worktrees: false,
+                git_preview: None,
+                git_mutating: false,
+                git_panel_open: layout
+                    .git_panel_open
+                    .unwrap_or(layout.selected_checkout.is_some()),
+                git_diff_file: None,
+                git_commit_message,
+                worktree_branch,
+                worktree_name,
+                worktree_base,
+                worktree_form: None,
+                worktree_review: None,
+                use_existing_branch: false,
+                worktree_creating: false,
+                project_checkouts: Default::default(),
+                projects,
                 focus: cx.focus_handle(),
                 settings_page: None,
                 settings_search,
@@ -165,8 +267,24 @@ impl Workspace {
         });
         entity.update(cx, |this, cx| {
             Self::watch_usage(window, cx).detach();
+            Self::watch_git_turns(window, cx).detach();
             Self::watch_notifications(window, cx).detach();
             this.check_updates(true, window, cx);
+            if let Some(project) = this
+                .projects
+                .iter()
+                .find(|project| Some(project.id) == this.selected_project)
+                .cloned()
+            {
+                this.refresh_project(project.clone(), window, cx);
+                if this.git_panel_open
+                    && let Some(path) = this.layout.selected_checkout.clone()
+                {
+                    let path = project.current_checkout(&path).to_owned();
+                    this.layout.selected_checkout = Some(path.clone());
+                    this.refresh_git_preview(project, path, None, window, cx);
+                }
+            }
             for id in this.layout.tabs.clone() {
                 this.start_agent(&id, window, cx);
             }
@@ -336,6 +454,43 @@ impl Workspace {
         })
     }
 
+    fn watch_git_turns(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut seen = 0;
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(700))
+                    .await;
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        if this.git_mutating {
+                            return;
+                        }
+                        let Some((_, _, path, Some(_))) = this.git_preview.as_ref() else {
+                            return;
+                        };
+                        let stamp = this
+                            .agents
+                            .values()
+                            .filter_map(|state| match state {
+                                AgentState::Ready { live, .. } => live.completed_turn_at(path),
+                                _ => None,
+                            })
+                            .max()
+                            .unwrap_or(0);
+                        if stamp > seen {
+                            seen = stamp;
+                            this.reload_git_preview(window, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
     pub(crate) fn request_usage_refresh(&mut self, cx: &mut Context<Self>) {
         if self.usage_refreshing {
             return;
@@ -351,6 +506,8 @@ impl Workspace {
     }
 
     pub(crate) fn persist(&mut self, cx: &mut Context<Self>) {
+        self.layout.git_panel_open = Some(self.git_panel_open);
+        self.layout.selected_project = self.selected_project;
         self.layout.tabs = self
             .tabs
             .iter()
@@ -371,12 +528,14 @@ impl Workspace {
     }
 
     pub(crate) fn activate(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.clone_open = false;
         diagnostics::event("workspace.activate", json!({"tab": format!("{tab:?}")}));
         if !self.tabs.contains(&tab) {
             return;
         }
         self.settings_page = None;
         self.active = Some(tab.clone());
+        self.sync_active_checkout(window, cx);
         let terminal = match &tab {
             Tab::Agent(id) => match self.agents.get(id) {
                 Some(AgentState::Ready { terminal, .. }) => Some(terminal),
@@ -399,6 +558,58 @@ impl Workspace {
             self.refresh_details(&id, false, window, cx);
         }
         self.persist(cx);
+    }
+
+    fn sync_active_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let binding = match &self.active {
+            Some(Tab::Terminal(id)) => self
+                .terminal_checkout_guards
+                .get(id)
+                .map(|terminal| (terminal.project, terminal.checkout.clone())),
+            Some(Tab::Agent(id)) => self
+                .layout
+                .active_checkouts
+                .get(id)
+                .and_then(|binding| {
+                    self.layout
+                        .checkout_sessions
+                        .iter()
+                        .find(|session| session.id == *binding && session.account == *id)
+                })
+                .map(|session| (session.project, session.path.clone())),
+            None => None,
+        };
+        let Some((project, path)) = binding.and_then(|(id, path)| {
+            self.projects
+                .iter()
+                .find(|project| project.id == id)
+                .cloned()
+                .map(|project| {
+                    let path = project.current_checkout(&path).to_owned();
+                    (project, path)
+                })
+        }) else {
+            self.selected_project = None;
+            self.layout.selected_checkout = None;
+            self.git_preview = None;
+            self.git_diff_file = None;
+            return;
+        };
+        self.selected_project = Some(project.id);
+        self.expanded_projects.insert(project.id);
+        if self.git_panel_open {
+            if !self
+                .git_preview
+                .as_ref()
+                .is_some_and(|(_, current, current_path, _)| {
+                    current.id == project.id && *current_path == path
+                })
+            {
+                self.inspect_checkout(project, path, window, cx);
+            }
+        } else {
+            self.layout.selected_checkout = Some(path);
+        }
     }
 
     pub(crate) fn open_agent(
@@ -437,6 +648,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.archive_busy {
+            return;
+        }
         diagnostics::event(
             "workspace.start_conversation",
             json!({"profile": id, "thread": thread}),
@@ -450,12 +664,41 @@ impl Workspace {
         let Some(account) = self.agent(id).cloned() else {
             return;
         };
+        let binding = self
+            .layout
+            .active_checkouts
+            .get(id)
+            .map(|selected| {
+                self.layout
+                    .checkout_sessions
+                    .iter()
+                    .find(|session| &session.account == id && &session.id == selected)
+                    .and_then(|session| {
+                        self.projects
+                            .iter()
+                            .find(|project| project.id == session.project)
+                            .map(|project| (project.clone(), session.clone()))
+                    })
+                    .ok_or_else(|| io::Error::other("O projeto da conversa está indisponível."))
+            })
+            .transpose();
         let id = id.clone();
         let task = cx.spawn_in(window, {
             let id = id.clone();
             async move |this, cx| {
                 let result = cx
-                    .background_spawn(async move { start_agent(&account, thread.as_deref()) })
+                    .background_spawn(async move {
+                        if let Some((project, session)) = binding? {
+                            let guard = project.session_guard(&crate::platform::data_dir()?)?;
+                            let path = project.resolve_checkout(project.current_checkout(&session.path))?;
+                            let previous = project.previous_checkout_paths(&path);
+                            let mut live = start_agent(&account, thread.as_deref(), Some((&path, session.id, previous)))?;
+                            live.checkout_guard = Some(guard);
+                            Ok(live)
+                        } else {
+                            start_agent(&account, thread.as_deref(), None)
+                        }
+                    })
                     .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
@@ -535,6 +778,7 @@ impl Workspace {
         self.tabs.remove(index);
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
+            self.terminal_checkout_guards.remove(&id);
         }
         if self.active.as_ref() == Some(&tab) {
             if let Some(next) = self.tabs.get(index).or_else(|| self.tabs.last()).cloned() {
@@ -542,6 +786,7 @@ impl Workspace {
                 return;
             }
             self.active = None;
+            self.sync_active_checkout(window, cx);
             self.focus.focus(window, cx);
         }
         if let Tab::Agent(id) = tab
@@ -559,6 +804,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.archive_busy {
+            return;
+        }
         let id = Uuid::new_v4();
         self.terminals.push((
             id,
@@ -591,16 +839,38 @@ impl Workspace {
     }
 
     pub(crate) fn terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shell_tab(None, window, cx);
+    }
+
+    fn shell_tab(
+        &mut self,
+        checkout: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         diagnostics::event("workspace.terminal_tab", json!({}));
         #[cfg(windows)]
         let (label, command) = if self.layout.terminal_cmd {
             ("Prompt de Comando", PtyCommand::new("cmd.exe").arg("/Q"))
         } else {
-            ("PowerShell", PtyCommand::new("powershell.exe").arg("-NoLogo"))
+            (
+                "PowerShell",
+                PtyCommand::new("powershell.exe").arg("-NoLogo"),
+            )
         };
         #[cfg(not(windows))]
         let (label, command) = ("Terminal", PtyCommand::new(crate::platform::shell()));
-        self.open_terminal(label.into(), command, window, cx);
+        let (label, command) = match checkout {
+            Some(path) => {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy();
+                (format!("{label} · {name}"), command.cwd(path))
+            }
+            None => (label.into(), command),
+        };
+        self.open_terminal(label, command, window, cx);
     }
 
     pub(crate) fn check_updates(
@@ -629,23 +899,26 @@ impl Workspace {
 
                             let workspace = cx.weak_entity();
                             window.push_notification(
-                                Notification::info(format!("Versão {} disponível", release.tag_name))
-                                    .title("Atualização do Angelos")
-                                    .action(move |_, _, cx| {
-                                        let workspace = workspace.clone();
-                                        crate::ui::action_button("view-startup-update")
-                                            .label("Ver atualização")
-                                            .on_click(cx.listener(move |toast, _, window, cx| {
-                                                let _ = workspace.update(cx, |this, cx| {
-                                                    this.show_settings_page(
-                                                        SettingsPage::Updates,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                                toast.dismiss(window, cx);
-                                            }))
-                                    }),
+                                Notification::info(format!(
+                                    "Versão {} disponível",
+                                    release.tag_name
+                                ))
+                                .title("Atualização do Angelos")
+                                .action(move |_, _, cx| {
+                                    let workspace = workspace.clone();
+                                    crate::ui::action_button("view-startup-update")
+                                        .label("Ver atualização")
+                                        .on_click(cx.listener(move |toast, _, window, cx| {
+                                            let _ = workspace.update(cx, |this, cx| {
+                                                this.show_settings_page(
+                                                    SettingsPage::Updates,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                            toast.dismiss(window, cx);
+                                        }))
+                                }),
                                 cx,
                             );
                         }
@@ -702,6 +975,1030 @@ impl Workspace {
                 cx,
             );
         }
+    }
+
+    pub(crate) fn edit_project_preferences(
+        &mut self,
+        project: &crate::projects::Project,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing_project = Some(project.id);
+        let prefs = &project.preferences;
+        self.hide_external_worktrees = prefs.hide_external;
+        let root = prefs
+            .worktree_root
+            .as_ref()
+            .map(|path| path.to_string_lossy());
+        let values = [
+            project.name.as_str(),
+            prefs.base.as_deref().unwrap_or_default(),
+            root.as_deref().unwrap_or_default(),
+            prefs.branch_prefix.as_deref().unwrap_or_default(),
+        ];
+        for (input, value) in self.project_preferences_inputs.iter().zip(values) {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn save_project_preferences(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(id) = self.editing_project.filter(|_| !self.saving_project) else {
+            return;
+        };
+        let [name, base, root, prefix] = self
+            .project_preferences_inputs
+            .each_ref()
+            .map(|input| input.read(cx).value().trim().to_owned());
+        let preferences = crate::projects::ProjectPreferences {
+            hide_external: self.hide_external_worktrees,
+            base: (!base.is_empty()).then_some(base),
+            worktree_root: (!root.is_empty()).then(|| PathBuf::from(root)),
+            branch_prefix: (!prefix.is_empty()).then_some(prefix),
+        };
+        self.saving_project = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    crate::projects::update_preferences(id, name, preferences)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving_project = false;
+                diagnostics::event(
+                    "projects.preferences.save",
+                    json!({"project": id, "ok": result.is_ok()}),
+                );
+                match result {
+                    Ok(projects) => {
+                        this.projects = projects;
+                        this.editing_project = None;
+                        this.error = None;
+                        if let Some(project) = this
+                            .projects
+                            .iter()
+                            .find(|project| project.id == id)
+                            .cloned()
+                        {
+                            this.refresh_project(project, window, cx);
+                        }
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn create_worktree(
+        &mut self,
+        project: crate::projects::Project,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.worktree_creating {
+            return;
+        }
+        let branch = self.worktree_branch.read(cx).value().trim().to_owned();
+        let name = self.worktree_name.read(cx).value().trim().to_owned();
+        let base = self.worktree_base.read(cx).value().trim().to_owned();
+        let base = (!self.use_existing_branch).then_some(base);
+        if branch.is_empty() || base.as_ref().is_some_and(String::is_empty) {
+            self.error =
+                Some("Informe a branch e, para uma branch nova, a referência de base.".into());
+            cx.notify();
+            return;
+        }
+        self.worktree_creating = true;
+        self.error = None;
+        cx.notify();
+        let id = project.id;
+        let reviewed = self.worktree_review.take().filter(|review| {
+            review.project == id
+                && review.branch == branch
+                && review.base == base
+                && review.workspace.name.as_deref().unwrap_or_default() == name
+        });
+        let Some(reviewed) = reviewed else {
+            cx.spawn_in(window, async move |this, cx| {
+                let result = cx
+                    .background_spawn(async move {
+                        let data = crate::platform::data_dir()?;
+                        project.preview_creation(&data, &branch, base.as_deref(), Some(&name))
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.worktree_creating = false;
+                    if this.worktree_form == Some(id) {
+                        match result {
+                            Ok(review) => this.worktree_review = Some(review),
+                            Err(error) => this.error = Some(error.to_string()),
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        };
+        let created_branch = format!("refs/heads/{branch}");
+        cx.spawn_in(window, async move |this, cx| {
+            let creation_project = project.clone();
+            let result = cx
+                .background_spawn(async move {
+                    creation_project
+                        .create_reviewed_checkout(&crate::platform::data_dir()?, reviewed)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.worktree_creating = false;
+                diagnostics::event(
+                    "projects.worktree.create",
+                    json!({"project": id, "ok": result.is_ok()}),
+                );
+                match result {
+                    Ok(checkouts) => {
+                        let created = checkouts
+                            .iter()
+                            .find(|row| row.branch.as_deref() == Some(created_branch.as_str()))
+                            .map(|row| row.path.clone());
+                        this.project_checkouts.insert(id, Ok(checkouts));
+                        this.worktree_form = None;
+                        this.worktree_branch
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                        if let Some(path) = created {
+                            this.open_checkout_terminal(project.clone(), path, window, cx);
+                        }
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn import_project_checkout(
+        &mut self,
+        id: Uuid,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Selecionar worktree existente".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match picker.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let Some(path) = path else { return };
+            let result = cx
+                .background_spawn(async move {
+                    crate::projects::import_checkout_in(&crate::platform::data_dir()?, id, &path)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                diagnostics::event(
+                    "projects.worktree.import",
+                    json!({"project": id, "ok": result.is_ok()}),
+                );
+                match result {
+                    Ok(projects) => {
+                        this.projects = projects;
+                        this.error = None;
+                        if let Some(project) = this
+                            .projects
+                            .iter()
+                            .find(|project| project.id == id)
+                            .cloned()
+                        {
+                            this.refresh_project(project, window, cx);
+                        }
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_project(
+        &mut self,
+        project: crate::projects::Project,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let id = project.id;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let archived =
+                        crate::platform::data_dir().and_then(|data| project.archived(&data));
+                    (
+                        crate::platform::data_dir()
+                            .and_then(|data| project.visible_checkouts(&data)),
+                        archived,
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.project_checkouts
+                    .insert(id, result.0.map_err(|error| error.to_string()));
+                if this.selected_project == Some(id) {
+                    match result.1 {
+                        Ok(rows) => this.archived_checkouts = rows,
+                        Err(error) => this.error = Some(error.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn preview_archive(
+        &mut self,
+        project: crate::projects::Project,
+        path: PathBuf,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.archive_confirmation = None;
+        let id = project.id;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    project.archive_preview(&crate::platform::data_dir()?, &path)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                if this.selected_project == Some(id) {
+                    match result {
+                        Ok(preview) => {
+                            this.error = None;
+                            this.archive_confirmation = Some((id, preview));
+                        }
+                        Err(error) => this.error = Some(error.to_string()),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn review_archive_batch(
+        &mut self,
+        project: crate::projects::Project,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.archive_busy {
+            return;
+        }
+        self.select_project(project.clone(), window, cx);
+        self.archive_batch = Some((project.id, Vec::new()));
+        self.archive_busy = true;
+        let id = project.id;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    project.archive_candidates(&crate::platform::data_dir()?)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.archive_busy = false;
+                if this
+                    .archive_batch
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == id)
+                {
+                    match result {
+                        Ok(rows) => this.archive_batch = Some((id, rows)),
+                        Err(error) => this.error = Some(error.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn confirm_archive_batch(
+        &mut self,
+        project: crate::projects::Project,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::projects::ArchiveStatus;
+        if self.archive_busy {
+            return;
+        }
+        let Some((id, rows)) = self.archive_batch.as_mut().filter(|(id, rows)| {
+            *id == project.id
+                && rows
+                    .iter()
+                    .any(|row| matches!(row.status, ArchiveStatus::Ready(_)))
+        }) else {
+            return;
+        };
+        let id = *id;
+        let mut rows = std::mem::take(rows);
+        self.archive_busy = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let target = project.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let data = crate::platform::data_dir()?;
+                    target.archive_batch(&data, &mut rows);
+                    Ok::<_, io::Error>(rows)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.archive_busy = false;
+                match result {
+                    Ok(rows) => {
+                        if this.layout.selected_checkout.as_ref().is_some_and(|path| {
+                            rows.iter().any(|row| {
+                                matches!(row.status, ArchiveStatus::Archived)
+                                    && (row.path == *path
+                                        || path.to_str().is_some_and(|path| {
+                                            live::same_recorded_path(path, &row.path)
+                                        }))
+                            })
+                        }) {
+                            this.layout.selected_checkout = None;
+                            this.git_preview = None;
+                            this.persist(cx);
+                        }
+                        let archived = rows
+                            .iter()
+                            .filter(|row| matches!(row.status, ArchiveStatus::Archived))
+                            .count();
+                        diagnostics::event(
+                            "projects.archive.batch",
+                            json!({"project": id, "archived": archived, "total": rows.len()}),
+                        );
+                        if this
+                            .archive_batch
+                            .as_ref()
+                            .is_some_and(|(current, _)| *current == id)
+                        {
+                            this.archive_batch = Some((id, rows));
+                        }
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.refresh_project(project, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn apply_archive(
+        &mut self,
+        project: crate::projects::Project,
+        restore: Option<Uuid>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.archive_busy {
+            return;
+        }
+        if restore.is_none()
+            && (!self.terminals.is_empty()
+                || self.agents.values().any(|agent| {
+                    matches!(
+                        agent,
+                        AgentState::Starting { .. } | AgentState::Ready { .. }
+                    )
+                }))
+        {
+            self.error = Some("Encerre o Codex e feche os terminais antes de arquivar.".into());
+            cx.notify();
+            return;
+        }
+        let preview = self
+            .archive_confirmation
+            .take()
+            .filter(|(id, _)| *id == project.id)
+            .map(|(_, preview)| preview);
+        if restore.is_none() && preview.is_none() {
+            return;
+        }
+        self.archive_busy = true;
+        self.error = None;
+        cx.notify();
+        let selected_path = self.layout.selected_checkout.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let target = project.clone();
+            let archived_path = preview.as_ref().filter(|_| restore.is_none()).map(|row| row.path.clone());
+            let result = cx.background_spawn(async move {
+                let data = crate::platform::data_dir()?;
+                let selected_was_archived = selected_path.as_ref().zip(archived_path.as_ref())
+                    .is_some_and(|(selected, archived)| selected == archived
+                        || selected.canonicalize().ok().as_ref() == Some(archived));
+                if let Some(restore) = restore {
+                    target.restore_checkout(&data, restore)?;
+                } else if let Some(preview) = preview {
+                    target.archive_checkout(&data, &preview)?;
+                }
+                Ok::<_, io::Error>(selected_path.filter(|_| selected_was_archived))
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.archive_busy = false;
+                diagnostics::event("projects.archive.finished", json!({"project": project.id, "restore": restore.is_some(), "ok": result.is_ok()}));
+                match result {
+                    Err(error) => this.error = Some(error.to_string()),
+                    Ok(Some(path)) if this.selected_project == Some(project.id)
+                        && this.layout.selected_checkout.as_ref() == Some(&path) => {
+                        this.git_preview = None;
+                        this.layout.selected_checkout = None;
+                        this.persist(cx);
+                    }
+                    Ok(_) => {}
+                }
+                this.refresh_project(project, window, cx);
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(crate) fn remove_archived_branch(
+        &mut self,
+        project: crate::projects::Project,
+        workspace: Uuid,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.archive_busy {
+            return;
+        }
+        let key = (project.id, workspace);
+        let reviewed = self.branch_removal.take() == Some(key);
+        self.archive_busy = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let target = project.clone();
+            let result = cx.background_spawn(async move {
+                target.remove_archived_branch(&crate::platform::data_dir()?, workspace, reviewed)
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.archive_busy = false;
+                diagnostics::event("projects.archive.branch", json!({
+                    "project": project.id, "workspace": workspace, "reviewed": reviewed, "ok": result.is_ok(),
+                }));
+                match result {
+                    Ok(()) if reviewed => this.refresh_project(project, window, cx),
+                    Ok(()) if this.selected_project == Some(key.0) && this.show_archived => this.branch_removal = Some(key),
+                    Ok(()) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(crate) fn inspect_checkout(
+        &mut self,
+        project: crate::projects::Project,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_panel_open = true;
+        if self
+            .git_preview
+            .as_ref()
+            .is_none_or(|(_, _, previous, _)| *previous != path)
+        {
+            self.git_diff_file = None;
+            self.git_commit_message
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.layout.selected_checkout = Some(path.clone());
+        self.persist(cx);
+        self.refresh_git_preview(project, path, None, window, cx);
+    }
+
+    pub(crate) fn change_git_index(
+        &mut self,
+        action: crate::git::ChangeAction,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git_mutating {
+            return;
+        }
+        if let Some((_, project, path, Some(Ok(_)))) = &self.git_preview {
+            self.refresh_git_preview(project.clone(), path.clone(), Some(action), window, cx);
+        }
+    }
+
+    pub(crate) fn reload_git_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.git_mutating
+            && let Some((_, project, path, _)) = &self.git_preview
+        {
+            self.refresh_git_preview(project.clone(), path.clone(), None, window, cx);
+        }
+    }
+
+    pub(crate) fn filter_git_diff(
+        &mut self,
+        file: Option<PathBuf>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.git_mutating {
+            self.git_diff_file = file;
+            self.reload_git_preview(window, cx);
+        }
+    }
+
+    fn refresh_git_preview(
+        &mut self,
+        project: crate::projects::Project,
+        path: PathBuf,
+        action: Option<crate::git::ChangeAction>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = Uuid::new_v4();
+        let mutating = action.is_some();
+        let committing = matches!(action, Some(crate::git::ChangeAction::Commit(_)));
+        let file = self.git_diff_file.clone();
+        self.git_mutating |= mutating;
+        self.git_preview = Some((request, project.clone(), path.clone(), None));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let checkout = project.resolve_checkout(&path)?;
+                    if let Some(action) = action {
+                        crate::git::apply_change(&checkout, action)?;
+                    }
+                    crate::git::changes(&checkout, file.as_deref())
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if mutating {
+                    this.git_mutating = false;
+                    diagnostics::event("projects.git.index", json!({"ok": result.is_ok()}));
+                }
+                if let Some((id, _, _, preview)) = &mut this.git_preview
+                    && *id == request
+                {
+                    diagnostics::event("projects.git.preview", json!({"ok": result.is_ok()}));
+                    if committing && result.is_ok() {
+                        this.git_commit_message
+                            .update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                    *preview = Some(result.map_err(|error| error.to_string()));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_checkout_agent(
+        &mut self,
+        project: Uuid,
+        path: PathBuf,
+        account: AccountId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self
+            .layout
+            .checkout_sessions
+            .iter()
+            .find(|session| {
+                session.project == project
+                    && session.account == account
+                    && self
+                        .projects
+                        .iter()
+                        .find(|entry| entry.id == project)
+                        .is_some_and(|entry| entry.current_checkout(&session.path) == path)
+            })
+            .map(|session| session.id);
+        if matches!(
+            self.agents.get(&account),
+            Some(AgentState::Starting { .. } | AgentState::Ready { .. })
+        ) {
+            if existing.is_some() && self.layout.active_checkouts.get(&account).copied() == existing
+            {
+                self.settings_page = None;
+                self.open_agent(account, window, cx);
+            } else {
+                self.error = Some(
+                    "Encerre a sessão ativa no Codex com /exit antes de abrir outro checkout."
+                        .into(),
+                );
+                cx.notify();
+            }
+            return;
+        }
+        let id = existing.unwrap_or_else(|| {
+            let id = Uuid::new_v4();
+            self.layout
+                .checkout_sessions
+                .push(accounts::CheckoutSession {
+                    id,
+                    project,
+                    account: account.clone(),
+                    path,
+                });
+            id
+        });
+        self.layout.active_checkouts.insert(account.clone(), id);
+        self.agents.remove(&account);
+        self.settings_page = None;
+        self.error = None;
+        self.open_agent(account, window, cx);
+    }
+
+    pub(crate) fn open_checkout_terminal(
+        &mut self,
+        project: crate::projects::Project,
+        path: PathBuf,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project_id = project.id;
+        let checkout = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let guard = project.session_guard(&crate::platform::data_dir()?)?;
+                    Ok::<_, io::Error>((project.resolve_checkout(&path)?, guard))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok((path, guard)) if !this.archive_busy => {
+                        this.settings_page = None;
+                        this.error = None;
+                        if let Some((&id, _)) = this
+                            .terminal_checkout_guards
+                            .iter()
+                            .find(|(_, terminal)| terminal.directory == path)
+                        {
+                            this.activate(Tab::Terminal(id), window, cx);
+                            return;
+                        }
+                        this.shell_tab(Some(path.clone()), window, cx);
+                        if let Some(Tab::Terminal(id)) = this.active {
+                            this.terminal_checkout_guards.insert(
+                                id,
+                                CheckoutTerminal {
+                                    project: project_id,
+                                    checkout,
+                                    directory: path,
+                                    _guard: guard,
+                                },
+                            );
+                            this.sync_active_checkout(window, cx);
+                            this.persist(cx);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_checkout_externally(
+        &mut self,
+        project: crate::projects::Project,
+        path: PathBuf,
+        choose_editor: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picker = choose_editor.then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Selecionar executável do editor".into()),
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let editor = if let Some(picker) = picker {
+                match picker.await {
+                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                    Ok(Err(error)) => {
+                        let _ = this.update_in(cx, |this, _, cx| {
+                            this.error = Some(error.to_string());
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    _ => return,
+                }
+            } else {
+                None
+            };
+            let project_id = project.id;
+            let result = cx
+                .background_spawn(async move {
+                    let path = project.resolve_checkout(&path)?;
+                    if let Some(editor) = editor {
+                        #[cfg(windows)]
+                        if !editor
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+                        {
+                            return Err(io::Error::other(
+                                "Selecione um executável .exe do editor.",
+                            ));
+                        }
+                        let mut child = std::process::Command::new(editor)
+                            .arg(&path)
+                            .current_dir(&path)
+                            .spawn()?;
+                        std::thread::spawn(move || {
+                            let _ = child.wait();
+                        });
+                        Ok(None)
+                    } else {
+                        Ok::<_, io::Error>(Some(path))
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                diagnostics::event(
+                    "projects.checkout.open_external",
+                    json!({
+                        "project": project_id, "editor": choose_editor, "ok": result.is_ok()
+                    }),
+                );
+                match result {
+                    Ok(Some(path)) if !choose_editor => cx.reveal_path(&path),
+                    Ok(_) => {}
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn checkout_terminal_is_active(&self, path: &std::path::Path) -> bool {
+        let Some(Tab::Terminal(id)) = &self.active else {
+            return false;
+        };
+        self.terminal_checkout_guards
+            .get(id)
+            .is_some_and(|terminal| {
+                terminal.directory == path
+                    || path.to_str().is_some_and(|path| {
+                        crate::live::same_recorded_path(path, &terminal.directory)
+                    })
+            })
+    }
+
+    pub(crate) fn clone_repository(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.clone_in_progress.is_some() {
+            return;
+        }
+        let [source, name] = self
+            .clone_inputs
+            .each_ref()
+            .map(|input| input.read(cx).value().trim().to_owned());
+        if source.is_empty() || name.is_empty() {
+            self.error = Some("Informe a URL e o nome da pasta.".into());
+            cx.notify();
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Selecionar pasta pai do clone".into()),
+        });
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.clone_in_progress = Some(cancelled.clone());
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
+                    Some(parent) => Some(
+                        cx.background_spawn(async move {
+                            let project = crate::projects::clone_project(
+                                &source, &parent, &name, &cancelled,
+                            )?;
+                            Ok::<_, io::Error>((project, crate::projects::list()?))
+                        })
+                        .await
+                        .map_err(|error| error.to_string()),
+                    ),
+                    None => None,
+                },
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(error)) => Some(Err(error.to_string())),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.clone_in_progress = None;
+                if let Some(result) = result {
+                    diagnostics::event("projects.clone.finished", json!({"ok": result.is_ok()}));
+                    match result {
+                        Ok((project, projects)) => {
+                            this.projects = projects;
+                            this.select_project(project, window, cx);
+                        }
+                        Err(error) => this.error = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn register_project(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Selecionar repositório Git".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) => {
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    cx.background_spawn(async move {
+                        let project = crate::projects::register(&path)?;
+                        let projects = crate::projects::list()?;
+                        Ok::<_, io::Error>((project, projects))
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                }
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => Err(error.to_string()),
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok((project, projects)) => {
+                        this.projects = projects;
+                        this.error = None;
+                        this.select_project(project, window, cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn locate_project(&mut self, id: Uuid, window: &Window, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Localizar repositório original".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) => {
+                    let Some(path) = paths.into_iter().next() else {
+                        return;
+                    };
+                    cx.background_spawn(async move {
+                        let directory = crate::platform::data_dir()?;
+                        let project = crate::projects::relocate_in(&directory, id, &path)?;
+                        Ok::<_, io::Error>((project, crate::projects::list()?))
+                    })
+                    .await
+                }
+                Ok(Err(error)) => Err(io::Error::other(error)),
+                _ => return,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok((project, projects)) => {
+                        this.projects = projects;
+                        this.error = None;
+                        this.git_preview = None;
+                        this.select_project(project.clone(), window, cx);
+                        if let Some(path) = this.layout.selected_checkout.clone() {
+                            let path = project.current_checkout(&path).to_owned();
+                            this.inspect_checkout(project, path, window, cx);
+                        }
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn hide_project(&mut self, id: Uuid, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { crate::projects::hide(id) })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                match result {
+                    Ok(projects) => {
+                        this.projects = projects;
+                        this.error = None;
+                        if this.selected_project == Some(id) {
+                            this.selected_project = None;
+                            this.layout.selected_checkout = None;
+                            this.git_preview = None;
+                            this.archive_confirmation = None;
+                            this.archived_checkouts.clear();
+                            this.persist(cx);
+                        }
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn select_project(
+        &mut self,
+        project: crate::projects::Project,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clone_open = false;
+        self.show_archived = false;
+        self.archive_batch = None;
+        self.branch_removal = None;
+        self.expanded_projects.insert(project.id);
+        if self.selected_project != Some(project.id) {
+            self.layout.selected_checkout = None;
+            self.git_preview = None;
+        }
+        self.selected_project = Some(project.id);
+        self.archive_confirmation = None;
+        self.archived_checkouts.clear();
+        self.refresh_project(project, window, cx);
+        self.persist(cx);
+    }
+
+    pub(crate) fn begin_project_worktree(
+        &mut self,
+        project: crate::projects::Project,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.worktree_creating {
+            return;
+        }
+        self.worktree_form = Some(project.id);
+        self.worktree_review = None;
+        self.worktree_name.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus_handle(cx).focus(window, cx);
+        });
+        self.use_existing_branch = false;
+        self.worktree_base.update(cx, |input, cx| {
+            input.set_value(
+                project.preferences.base.as_deref().unwrap_or("HEAD"),
+                window,
+                cx,
+            );
+        });
+        self.worktree_branch.update(cx, |input, cx| {
+            input.set_value(
+                project
+                    .preferences
+                    .branch_prefix
+                    .as_deref()
+                    .unwrap_or_default(),
+                window,
+                cx,
+            );
+        });
+        self.select_project(project, window, cx);
     }
 
     pub(crate) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -966,7 +2263,13 @@ impl Workspace {
         let profiles: Vec<_> = self
             .accounts
             .iter()
-            .map(|account| (account.id.clone(), account.home.clone()))
+            .map(|account| {
+                (
+                    account.id.clone(),
+                    account.home.clone(),
+                    self.active_checkout_path(&account.id),
+                )
+            })
             .collect();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -974,10 +2277,11 @@ impl Workspace {
                 .background_spawn(async move {
                     profiles
                         .into_iter()
-                        .map(|(id, home)| {
+                        .map(|(id, home, checkout)| {
                             (
                                 id,
-                                live::list_conversations(&home).map_err(|error| error.to_string()),
+                                live::list_conversations(&home, checkout.as_deref())
+                                    .map_err(|error| error.to_string()),
                             )
                         })
                         .collect()
@@ -1006,6 +2310,7 @@ impl Workspace {
             return;
         };
         let tab = Tab::Agent(id.clone());
+        let checkout = self.active_checkout_path(&id);
         match self.agents.get(&id) {
             Some(AgentState::Starting { .. }) => {
                 self.error = Some("Aguarde a sessão iniciar.".into());
@@ -1018,9 +2323,9 @@ impl Workspace {
                 cx.spawn_in(window, async move |this, cx| {
                     let target = thread.clone();
                     let result = cx
-                        .background_spawn(
-                            async move { live::prepare_history_switch(&home, &target) },
-                        )
+                        .background_spawn(async move {
+                            live::prepare_history_switch(&home, &target, checkout.as_deref())
+                        })
                         .await;
                     let Ok(previous) = this.update_in(cx, |this, window, cx| match result {
                         Ok(true) => this.agents.remove(&id),
@@ -1081,11 +2386,14 @@ impl Workspace {
         let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
             return;
         };
+        let checkout = self.active_checkout_path(id);
         let details = self.details.entry(id.clone()).or_default();
         let id = id.clone();
         details.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { live::list_conversations(&home) })
+                .background_spawn(
+                    async move { live::list_conversations(&home, checkout.as_deref()) },
+                )
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.details.entry(id).or_default().conversations =
@@ -1094,6 +2402,23 @@ impl Workspace {
             });
         }));
     }
+
+    fn active_checkout_path(&self, id: &AccountId) -> Option<PathBuf> {
+        let checkout = self.layout.active_checkouts.get(id)?;
+        self.layout
+            .checkout_sessions
+            .iter()
+            .find(|session| &session.id == checkout && &session.account == id)
+            .map(|session| {
+                self.projects
+                    .iter()
+                    .find(|project| project.id == session.project)
+                    .map_or(session.path.as_path(), |project| {
+                        project.current_checkout(&session.path)
+                    })
+                    .to_owned()
+            })
+    }
 }
 
 fn interactive_codex(home: &std::path::Path) -> PtyCommand {
@@ -1101,7 +2426,11 @@ fn interactive_codex(home: &std::path::Path) -> PtyCommand {
     codex_terminal(home).arg("--no-daemon")
 }
 
-fn start_agent(account: &Account, thread: Option<&str>) -> io::Result<LiveSession> {
+fn start_agent(
+    account: &Account,
+    thread: Option<&str>,
+    checkout: Option<(&std::path::Path, Uuid, &[PathBuf])>,
+) -> io::Result<LiveSession> {
     let instructions = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
     let executable = env::current_exe()?;
     let config = [
@@ -1121,7 +2450,7 @@ fn start_agent(account: &Account, thread: Option<&str>) -> io::Result<LiveSessio
         "mcp_servers.angelos.tool_timeout_sec=120".to_owned(),
         "mcp_servers.angelos.default_tools_approval_mode=\"approve\"".to_owned(),
     ];
-    LiveSession::start_with_thread(&account.home, &config, thread)
+    LiveSession::start_with_thread(&account.home, &config, thread, checkout)
 }
 fn codex_terminal(home: &std::path::Path) -> PtyCommand {
     PtyCommand::new(crate::platform::CODEX)

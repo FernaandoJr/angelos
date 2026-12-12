@@ -345,6 +345,493 @@ impl Workspace {
             .children(rows)
     }
 
+    pub(crate) fn projects_view(
+        &self,
+        selected_id: Option<uuid::Uuid>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .children(
+                self.projects
+                    .iter()
+                    .filter(|project| selected_id.is_none_or(|id| project.id == id))
+                    .map(|project| {
+                        let project_id = project.id;
+                        let creation_target = project.clone();
+                        div().py_2()
+                            .when(self.editing_project == Some(project_id), |row| {
+                                row.child(
+                                    section("Preferências do projeto")
+                                        .children(
+                                            [
+                                                "Nome",
+                                                "Referência base",
+                                                "Pasta de worktrees",
+                                                "Prefixo de branch",
+                                            ]
+                                            .into_iter()
+                                            .zip(self.project_preferences_inputs.iter())
+                                            .map(
+                                                |(label, input)| {
+                                                    setting_row(label, "").child(
+                                                        div().w(px(240.)).child(Input::new(input)),
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                    .child(setting_row("Worktrees externos", "Controla a exibição neste projeto.")
+                                        .child(choice("hide-external-worktrees", self.hide_external_worktrees)
+                                            .label(if self.hide_external_worktrees { "Ocultos" } else { "Visíveis" })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.hide_external_worktrees = !this.hide_external_worktrees;
+                                                cx.notify();
+                                            }))))
+                                    .child(
+                                        crate::ui::action_button("save-project-preferences")
+                                                .label("Salvar preferências")
+                                                .disabled(self.saving_project)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.save_project_preferences(window, cx)
+                                                })),
+                                        ),
+                                )
+                            })
+                            .when(selected_id.is_some(), |row| {
+                                let archive = project.clone();
+                                row.child(self.archive_batch_view(project, cx))
+                                .child(div().children(self.archive_confirmation.as_ref()
+                                    .filter(|(id, _)| *id == project_id)
+                                    .map(|(_, preview)| {
+                                        div().p_2().child(format!("Arquivar {} e preservar a branch e o histórico?", preview.path.display()))
+                                            .child(crate::ui::action_button("confirm-archive")
+                                                .label("Confirmar arquivamento")
+                                                .disabled(self.archive_busy)
+                                                .on_click(cx.listener(move |this, _, window, cx| this.apply_archive(archive.clone(), None, window, cx))))
+                                            .child(crate::ui::action_button("cancel-archive").label("Cancelar")
+                                                .on_click(cx.listener(|this, _, _, cx| { this.archive_confirmation = None; cx.notify(); })))
+                                    }))
+                                    .children(self.archived_checkouts.iter().filter(|_| self.show_archived).map(|record| {
+                                        let removal = project.clone();
+                                        let project = project.clone();
+                                        let id = record.id;
+                                        let branch = record.branch.trim_start_matches("refs/heads/");
+                                        let confirming = self.branch_removal == Some((project_id, id));
+                                        let description = if confirming {
+                                            let base = project.preferences.base.as_deref().unwrap_or("HEAD");
+                                            format!("Remover {branch}, mesclada em {base}? O commit e a conversa serão preservados.")
+                                        } else {
+                                            branch.to_owned()
+                                        };
+                                        setting_row(record.name.as_deref().unwrap_or(branch).to_owned(), description)
+                                            .child(crate::ui::action_button(SharedString::from(format!("remove-branch-{id}")))
+                                                .label(if confirming { "Confirmar exclusão" } else { "Excluir branch mesclada…" })
+                                                .small().disabled(self.archive_busy)
+                                                .on_click(cx.listener(move |this, _, window, cx| this.remove_archived_branch(removal.clone(), id, window, cx))))
+                                            .child(crate::ui::action_button(SharedString::from(format!("restore-{id}")))
+                                                .label("Restaurar").disabled(self.archive_busy)
+                                                .on_click(cx.listener(move |this, _, window, cx| this.apply_archive(project.clone(), Some(id), window, cx))))
+                                    }))
+                                    .when(self.show_archived && self.archived_checkouts.is_empty(), |panel| {
+                                        panel.child(div().text_sm().text_color(rgb(MUTED)).child("Nenhum workspace arquivado."))
+                                    }))
+                                 .child(div().px_3().py_2()
+                                        .when(self.worktree_form == Some(project_id), |row| {
+                                            let review = self.worktree_review.as_ref().filter(|review| review.project == project_id);
+                                            let lock_fields = review.is_some() || self.worktree_creating;
+                                            row.child(
+                                                div().flex().flex_col().gap_2()
+                                                .child(Input::new(&self.worktree_name).disabled(lock_fields))
+                                                .child(div()
+                                                    .flex()
+                                                    .gap_2()
+                                                    .items_center()
+                                                    .child(crate::ui::action_button("toggle-existing-branch")
+                                                        .label(if self.use_existing_branch { "Branch existente" } else { "Nova branch" })
+                                                        .small().disabled(lock_fields)
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.use_existing_branch = !this.use_existing_branch;
+                                                            this.worktree_branch.update(cx, |input, cx| input.set_value("", window, cx));
+                                                            cx.notify();
+                                                        })))
+                                                    .child(
+                                                        div().flex_1().child(Input::new(
+                                                            &self.worktree_branch,
+                                                        ).disabled(lock_fields)),
+                                                    )
+                                                    .when(!self.use_existing_branch, |row| row.child(
+                                                        div()
+                                                            .flex_1()
+                                                            .child(Input::new(&self.worktree_base).disabled(lock_fields)),
+                                                    ))
+                                                    .child(
+                                                        crate::ui::action_button("create-worktree")
+                                                            .label(if self.worktree_creating {
+                                                                "Aguarde…"
+                                                            } else if review.is_some() {
+                                                                "Criar"
+                                                            } else {
+                                                                "Revisar"
+                                                            })
+                                                            .disabled(self.worktree_creating)
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    this.create_worktree(
+                                                                        creation_target.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                    ))
+                                                .when_some(review, |form, review| {
+                                                    form.child(div().rounded_md().border_1().border_color(rgb(BORDER)).p_2()
+                                                        .child(div().text_sm().child(format!("{} · {}", project.name, review.branch)))
+                                                        .child(div().text_xs().text_color(rgb(MUTED)).child(review.workspace.path.display().to_string()))
+                                                        .children(review.workspace.head.iter().map(|head| {
+                                                            let source = review.base.as_deref().unwrap_or(&review.branch);
+                                                            div().text_xs().text_color(rgb(MUTED)).child(format!("{source} · {head}"))
+                                                        }))
+                                                        .child(crate::ui::action_button("edit-worktree-review").label("Editar").small()
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.worktree_review = None;
+                                                                cx.notify();
+                                                            }))))
+                                                }),
+                                            )
+                                        }),
+                                )
+                            })
+                    }),
+            )
+    }
+
+    fn archive_batch_view(
+        &self,
+        project: &crate::projects::Project,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        use crate::projects::ArchiveStatus;
+        let project_id = project.id;
+        let review = project.clone();
+        let confirm = project.clone();
+        div().children(
+            self.archive_batch
+                .as_ref()
+                .filter(|(id, _)| *id == project_id)
+                .map(|(_, rows)| {
+                    let eligible = rows
+                        .iter()
+                        .filter(|row| matches!(row.status, ArchiveStatus::Ready(_)))
+                        .count();
+                    section("Arquivamento em lote")
+                        .child(
+                            div()
+                                .px_3()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child("As branches e o histórico das conversas são preservados."),
+                        )
+                        .when(self.archive_busy, |panel| {
+                            panel.child(div().px_3().py_2().child("Aguarde…"))
+                        })
+                        .children(rows.iter().map(|row| {
+                            let status = match &row.status {
+                                ArchiveStatus::Ready(_) => "Pronto para arquivar",
+                                ArchiveStatus::Blocked(reason) => reason,
+                                ArchiveStatus::Archived => "Arquivado",
+                            };
+                            setting_row(row.title.clone(), row.path.display().to_string()).child(
+                                div()
+                                    .text_xs()
+                                    .max_w(px(200.))
+                                    .text_color(rgb(MUTED))
+                                    .child(status.to_owned()),
+                            )
+                        }))
+                        .child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    crate::ui::action_button("rescan-archive-batch")
+                                        .label("Revisar novamente")
+                                        .small()
+                                        .disabled(self.archive_busy)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.review_archive_batch(review.clone(), window, cx)
+                                        })),
+                                )
+                                .child(
+                                    crate::ui::action_button("confirm-archive-batch")
+                                        .label(format!("Arquivar {eligible}"))
+                                        .small()
+                                        .disabled(self.archive_busy || eligible == 0)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.confirm_archive_batch(confirm.clone(), window, cx)
+                                        })),
+                                ),
+                        )
+                }),
+        )
+    }
+
+    pub(crate) fn git_panel_content(&self, cx: &Context<Self>) -> impl IntoElement {
+        div().children(self.git_preview.as_ref().map(|(_, _, path, result)| {
+            div()
+                .px_3()
+                .py_3()
+                .child(
+                    div()
+                        .text_xs()
+                        .truncate()
+                        .text_color(rgb(MUTED))
+                        .child(path.display().to_string()),
+                )
+                .child(match result {
+                    None => div().child("Consultando o checkout…"),
+                    Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.clone()),
+                    Some(Ok(changes)) => div()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .flex_wrap()
+                                .text_sm()
+                                .child(if changes.branch.detached {
+                                    format!("HEAD destacado · {}", changes.branch.name)
+                                } else if changes.branch.unborn {
+                                    format!("{} · sem commits", changes.branch.name)
+                                } else {
+                                    changes.branch.name.clone()
+                                })
+                                .children(changes.branch.upstream.iter().map(|upstream| {
+                                    div().text_color(rgb(MUTED)).child(upstream.clone())
+                                }))
+                                .children(changes.branch.divergence.map(|(ahead, behind)| {
+                                    div()
+                                        .text_color(rgb(MUTED))
+                                        .child(format!("↑ {ahead}  ↓ {behind}"))
+                                }))
+                                .child(
+                                    crate::ui::action_button("refresh-worktree")
+                                        .label("Atualizar")
+                                        .small()
+                                        .disabled(self.git_mutating)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reload_git_preview(window, cx);
+                                        })),
+                                ),
+                        )
+                        .child(div().pt_2().child(Input::new(&self.git_commit_message)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .py_2()
+                                .flex_wrap()
+                                .child(
+                                    crate::ui::action_button("stage-all")
+                                        .label("Stage all")
+                                        .small()
+                                        .disabled(
+                                            self.git_mutating
+                                                || !changes.files.iter().any(|file| file.unstaged),
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.change_git_index(
+                                                crate::git::ChangeAction::StageAll,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    crate::ui::action_button("commit-index")
+                                        .label("Commit")
+                                        .small()
+                                        .disabled(
+                                            self.git_mutating
+                                                || !changes.files.iter().any(|file| file.staged)
+                                                || changes.files.iter().any(|file| file.conflicted),
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let message = this
+                                                .git_commit_message
+                                                .read(cx)
+                                                .value()
+                                                .to_string();
+                                            this.change_git_index(
+                                                crate::git::ChangeAction::Commit(message),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    crate::ui::action_button("fetch-worktree")
+                                        .label("Fetch")
+                                        .small()
+                                        .disabled(self.git_mutating)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.change_git_index(
+                                                crate::git::ChangeAction::Fetch,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                                .child(
+                                    crate::ui::action_button("push-worktree")
+                                        .label("Push")
+                                        .small()
+                                        .disabled(
+                                            self.git_mutating || changes.branch.upstream.is_none(),
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.change_git_index(
+                                                crate::git::ChangeAction::Push,
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt_2()
+                                .pb_1()
+                                .border_t_1()
+                                .border_color(rgb(BORDER))
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!("Arquivos alterados · {}", changes.files.len())),
+                        )
+                        .children(changes.files.iter().enumerate().map(|(index, file)| {
+                            let stage = file.path.clone();
+                            let unstage = stage.clone();
+                            let diff = stage.clone();
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(("diff-file", index))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .cursor_pointer()
+                                        .rounded_md()
+                                        .px_1()
+                                        .when(
+                                            self.git_diff_file.as_ref() == Some(&file.path),
+                                            |row| row.bg(rgb(SURFACE)),
+                                        )
+                                        .hover(|row| row.bg(rgb(SURFACE)))
+                                        .child(file.previous.as_ref().map_or_else(
+                                            || file.path.display().to_string(),
+                                            |previous| {
+                                                format!(
+                                                    "{} → {}",
+                                                    previous.display(),
+                                                    file.path.display()
+                                                )
+                                            },
+                                        ))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.filter_git_diff(Some(diff.clone()), window, cx);
+                                        })),
+                                )
+                                .when(file.untracked, |row| {
+                                    row.child(div().text_xs().text_color(rgb(MUTED)).child("Novo"))
+                                })
+                                .when(file.conflicted, |row| {
+                                    row.child(
+                                        div().text_xs().text_color(rgb(ERROR)).child("Conflito"),
+                                    )
+                                })
+                                .when(file.unstaged, |row| {
+                                    row.child(
+                                        crate::ui::action_button(("stage-file", index))
+                                            .label("Stage")
+                                            .small()
+                                            .disabled(self.git_mutating)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.change_git_index(
+                                                    crate::git::ChangeAction::Stage(stage.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
+                                .when(file.staged, |row| {
+                                    row.child(
+                                        crate::ui::action_button(("unstage-file", index))
+                                            .label("Unstage")
+                                            .small()
+                                            .disabled(self.git_mutating)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.change_git_index(
+                                                    crate::git::ChangeAction::Unstage(
+                                                        unstage.clone(),
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    )
+                                })
+                        }))
+                        .children(self.git_diff_file.iter().map(|path| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .py_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(format!("Diff · {}", path.display())),
+                                )
+                                .child(
+                                    crate::ui::action_button("show-all-git-diffs")
+                                        .label("Todos os arquivos")
+                                        .small()
+                                        .disabled(self.git_mutating)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.filter_git_diff(None, window, cx)
+                                        })),
+                                )
+                        }))
+                        .children(
+                            [
+                                ("Staged", changes.staged.as_str()),
+                                ("Unstaged", changes.unstaged.as_str()),
+                            ]
+                            .into_iter()
+                            .map(|(label, text)| {
+                                div().py_2().child(div().child(label)).child(
+                                    div().text_sm().font_family("monospace").child(
+                                        if text.is_empty() {
+                                            "Sem alterações".into()
+                                        } else {
+                                            text.to_owned()
+                                        },
+                                    ),
+                                )
+                            }),
+                        ),
+                })
+        }))
+    }
+
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
         match page {
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
@@ -459,25 +946,27 @@ impl Workspace {
                 )
                 .into_any_element(),
             SettingsPage::Terminal => section("Terminal")
-                .when(cfg!(windows), |section| section.child(
-                    setting_row("Shell padrão", "Usado ao abrir um terminal avulso.").child(
-                        div().flex().gap_1().children(
-                            [("PowerShell", false), ("CMD", true)].into_iter().map(
-                                |(label, cmd)| {
-                                    crate::ui::action_button(label)
-                                        .label(label)
-                                        .small()
-                                        .ghost()
-                                        .selected(self.layout.terminal_cmd == cmd)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.layout.terminal_cmd = cmd;
-                                            this.persist(cx);
-                                        }))
-                                },
+                .when(cfg!(windows), |section| {
+                    section.child(
+                        setting_row("Shell padrão", "Usado ao abrir um terminal avulso.").child(
+                            div().flex().gap_1().children(
+                                [("PowerShell", false), ("CMD", true)].into_iter().map(
+                                    |(label, cmd)| {
+                                        crate::ui::action_button(label)
+                                            .label(label)
+                                            .small()
+                                            .ghost()
+                                            .selected(self.layout.terminal_cmd == cmd)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.layout.terminal_cmd = cmd;
+                                                this.persist(cx);
+                                            }))
+                                    },
+                                ),
                             ),
                         ),
-                    ),
-                ))
+                    )
+                })
                 .child(
                     setting_row(
                         "Tamanho da fonte",
@@ -562,13 +1051,20 @@ impl Workspace {
                         .label("Verificar atualizações")
                         .small()
                         .disabled(checking)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.check_updates(false, window, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.check_updates(false, window, cx)
+                            }),
+                        ),
                 ),
             )
             .child(
-                div().px_3().py_2().text_sm().text_color(rgb(color)).child(message),
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_sm()
+                    .text_color(rgb(color))
+                    .child(message),
             )
             .when_some(
                 match &self.update_check {
@@ -599,7 +1095,9 @@ fn section(title: &'static str) -> Div {
     )
 }
 
-fn setting_row(title: &'static str, help: &'static str) -> Div {
+fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) -> Div {
+    let title = title.into();
+    let help = help.into();
     div()
         .flex()
         .items_center()
