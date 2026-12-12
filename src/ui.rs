@@ -1372,6 +1372,8 @@ impl Workspace {
         let target = terminal.clone();
         div()
             .size_full()
+            .p(crate::theme::ui_rem(8.))
+            .bg(rgb(CANVAS))
             .child(terminal.clone())
             .context_menu(move |menu, _, _| {
                 let menu = snippets.iter().fold(menu, |menu, snippet| {
