@@ -31,6 +31,7 @@ pub(crate) mod catalog;
 pub(crate) mod claude;
 mod claude_live;
 pub(crate) mod codex;
+mod copilot;
 mod grok;
 mod opencode;
 
@@ -451,6 +452,7 @@ impl Registry {
             Arc::new(claude::ClaudeAdapter),
             Arc::new(opencode::OpenCode),
             Arc::new(grok::Grok),
+            Arc::new(copilot::Copilot),
         ] {
             registry
                 .register(adapter)

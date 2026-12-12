@@ -25,6 +25,30 @@ pub(in crate::provider) fn open(
     resume_arg: &str,
     compatible: impl FnOnce(&Initialization) -> io::Result<()>,
 ) -> io::Result<Box<dyn AgentSession>> {
+    open_terminal(request, terminal, resume_arg, |cwd, saved| {
+        let mut client = Client::spawn(command.current_dir(cwd))?;
+        let initialization = client.initialize(TIMEOUT)?;
+        compatible(&initialization)?;
+        match saved {
+            Some(id) => {
+                client.request::<Value>(
+                    "session/load",
+                    json!({"sessionId": id, "cwd": cwd, "mcpServers": []}),
+                    TIMEOUT,
+                )?;
+                Ok(id.to_owned())
+            }
+            None => create_session(&mut client, cwd),
+        }
+    })
+}
+
+pub(in crate::provider) fn open_terminal(
+    request: SessionRequest<'_>,
+    terminal: PtyCommand,
+    resume_arg: &str,
+    session_id: impl FnOnce(&Path, Option<&str>) -> io::Result<String>,
+) -> io::Result<Box<dyn AgentSession>> {
     let home = &request.account.home;
     let lock = fs::OpenOptions::new()
         .write(true)
@@ -56,26 +80,28 @@ pub(in crate::provider) fn open(
             "A conversa não pertence a este perfil e workspace.",
         ));
     }
-    let mut client = Client::spawn(command.current_dir(cwd))?;
-    let initialization = client.initialize(TIMEOUT)?;
-    compatible(&initialization)?;
-    let id = match saved {
-        Some(saved) => {
-            if saved.cwd.canonicalize()? != canonical {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "O diretório da conversa mudou. O Angelos preservou o histórico.",
-                ));
-            }
-            client.request::<Value>(
-                "session/load",
-                json!({"sessionId": saved.id, "cwd": cwd, "mcpServers": []}),
-                TIMEOUT,
-            )?;
-            saved.id
-        }
-        None => new_binding(&mut client, cwd, &binding)?,
-    };
+    if let Some(saved) = &saved
+        && saved.cwd.canonicalize()? != canonical
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "O diretório da conversa mudou. O Angelos preservou o histórico.",
+        ));
+    }
+    let id = session_id(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
+    if id.is_empty() || id.starts_with('-') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "A CLI retornou uma sessão inválida.",
+        ));
+    }
+    if saved.is_none() {
+        let saved = Binding {
+            id: id.clone(),
+            cwd: cwd.to_owned(),
+        };
+        accounts::write_atomic(&binding, &serde_json::to_vec(&saved)?)?;
+    }
     Ok(Box::new(TerminalSession {
         terminal: terminal.cwd(cwd).arg(resume_arg).arg(id),
         _profile: lock,
@@ -83,7 +109,7 @@ pub(in crate::provider) fn open(
     }))
 }
 
-fn new_binding(client: &mut Client, cwd: &Path, path: &Path) -> io::Result<String> {
+fn create_session(client: &mut Client, cwd: &Path) -> io::Result<String> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct NewSession {
@@ -94,18 +120,7 @@ fn new_binding(client: &mut Client, cwd: &Path, path: &Path) -> io::Result<Strin
         json!({"cwd": cwd, "mcpServers": []}),
         TIMEOUT,
     )?;
-    if session.session_id.is_empty() || session.session_id.starts_with('-') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "A CLI retornou uma sessão inválida.",
-        ));
-    }
-    let saved = Binding {
-        id: session.session_id,
-        cwd: cwd.to_owned(),
-    };
-    accounts::write_atomic(path, &serde_json::to_vec(&saved)?)?;
-    Ok(saved.id)
+    Ok(session.session_id)
 }
 
 #[derive(Deserialize, Serialize)]
