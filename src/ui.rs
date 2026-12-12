@@ -1971,13 +1971,13 @@ impl Workspace {
                 .is_some_and(|account| account.provider == provider),
         };
         let cli = match self.provider_cli.get(&provider) {
-            Some(Ok((path, version))) => (
-                format!(
-                    "CLI encontrada: {}{}",
-                    path.display(),
-                    version.as_deref().map_or_else(String::new, |version| format!(" · {version}"))
-                ),
+            Some(Ok((path, Some(version)))) => (
+                format!("CLI encontrada: {} · {version}", path.display()),
                 SUCCESS,
+            ),
+            Some(Ok((path, None))) => (
+                format!("CLI encontrada: {} · Versão não identificada", path.display()),
+                MUTED,
             ),
             Some(Err(message)) => (message.clone(), ERROR),
             None => ("Procurando a CLI…".to_owned(), MUTED),
