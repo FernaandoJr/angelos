@@ -2118,50 +2118,6 @@ impl Workspace {
         .detach();
     }
 
-    pub(crate) fn locate_project(&mut self, id: Uuid, window: &Window, cx: &mut Context<Self>) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Localizar repositório original".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = match picker.await {
-                Ok(Ok(Some(paths))) => {
-                    let Some(path) = paths.into_iter().next() else {
-                        return;
-                    };
-                    cx.background_spawn(async move {
-                        let directory = crate::platform::data_dir()?;
-                        let project = crate::projects::relocate_in(&directory, id, &path)?;
-                        Ok::<_, io::Error>((project, crate::projects::list()?))
-                    })
-                    .await
-                }
-                Ok(Err(error)) => Err(io::Error::other(error)),
-                _ => return,
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((project, projects)) => {
-                        this.projects = projects;
-                        this.schedule_workspace_scans(cx);
-                        this.error = None;
-                        this.git_preview = None;
-                        this.select_project(project.clone(), window, cx);
-                        if let Some(path) = this.layout.selected_checkout.clone() {
-                            let path = project.current_checkout(&path).to_owned();
-                            this.inspect_checkout(project, path, window, cx);
-                        }
-                    }
-                    Err(error) => this.error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(crate) fn hide_project(&mut self, id: Uuid, window: &Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx

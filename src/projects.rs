@@ -914,68 +914,6 @@ pub(crate) fn hide(id: Uuid) -> io::Result<Vec<Project>> {
     hide_in(&crate::platform::data_dir()?, id)
 }
 
-pub(crate) fn relocate_in(directory: &Path, id: Uuid, path: &Path) -> io::Result<Project> {
-    ProjectOperation::run("project.relocate", Some(id), None, |op| {
-        let _lock = lock_file(&directory.join("projects.lock"))?;
-        let mut catalog = load(directory)?;
-        let index = catalog
-            .projects
-            .iter()
-            .position(|project| project.id == id)
-            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
-        let project = &catalog.projects[index];
-        if project.repository().is_ok() {
-            return Err(io::Error::other(
-                "O projeto ainda está disponível no caminho atual.",
-            ));
-        }
-        let activity = project.open_activity_lock(directory)?;
-        activity
-            .try_lock()
-            .map_err(|error| io::Error::other(format!("O projeto está em uso: {error}")))?;
-        let repo = Repository::discover(path)?;
-        if project.repository_id.is_none() || repository_id(&repo)? != project.repository_id {
-            return Err(io::Error::other(
-                "A pasta selecionada não contém o repositório original.",
-            ));
-        }
-        if catalog
-            .projects
-            .iter()
-            .any(|other| other.id != id && other.common_dir == repo.common_dir)
-        {
-            return Err(io::Error::other(
-                "O repositório já está cadastrado em outro projeto.",
-            ));
-        }
-        let rows = repo.checkouts()?;
-        let primary = rows
-            .first()
-            .filter(|row| !row.bare && !row.prunable)
-            .ok_or_else(|| io::Error::other("Checkout principal indisponível."))?;
-        let primary = primary.path.canonicalize()?;
-        if rows.len() > 1 {
-            let _mutation = lock_file(&project.checkout_state(directory).join("create.lock"))?;
-            let primary_repo = Repository::discover(&primary)?;
-            if primary_repo.common_dir != repo.common_dir {
-                return Err(io::Error::other(
-                    "O checkout principal mudou durante a recuperação.",
-                ));
-            }
-            primary_repo.repair_worktree_links()?;
-        }
-        let project = &mut catalog.projects[index];
-        project
-            .previous_primary_checkouts
-            .push(std::mem::replace(&mut project.primary_checkout, primary));
-        project.common_dir = repo.common_dir;
-        let relocated = project.clone();
-        op.stage("persist");
-        save(directory, &catalog)?;
-        Ok(relocated)
-    })
-}
-
 pub(crate) fn hide_in(directory: &Path, id: Uuid) -> io::Result<Vec<Project>> {
     ProjectOperation::run("project.hide", Some(id), None, |op| {
         let _lock = lock_file(&directory.join("projects.lock"))?;

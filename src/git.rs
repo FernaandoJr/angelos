@@ -544,10 +544,6 @@ impl Repository {
         )?)
     }
 
-    pub(crate) fn repair_worktree_links(&self) -> io::Result<()> {
-        run(&self.root, &["worktree", "repair"]).map(|_| ())
-    }
-
     pub(crate) fn verify_clean_for_archive(&self) -> io::Result<()> {
         if pending_operation(&self.git_dir)?.is_some() {
             return Err(io::Error::other("Há uma operação Git em andamento."));
@@ -1459,27 +1455,12 @@ mod tests {
             ],
         )?;
         let project = crate::projects::register_in(&data, &checkout)?;
-        let checkouts = project.create_checkout_in(&data, "feature", Some("HEAD"), None)?;
-        let linked = checkouts[1].path.clone();
+        project.create_checkout_in(&data, "feature", Some("HEAD"), None)?;
         std::fs::rename(&checkout, fixture.path().join("moved"))?;
         std::fs::create_dir(&checkout)?;
         run(&checkout, &["init", "-q"])?;
         assert!(project.checkouts().is_err());
         assert!(crate::projects::register_in(&data, &checkout).is_err());
-        assert!(crate::projects::relocate_in(&data, project.id, &checkout).is_err());
-        let moved = fixture.path().join("moved");
-        let relocated = crate::projects::relocate_in(&data, project.id, &moved)?;
-        assert_eq!(relocated.id, project.id);
-        assert_eq!(
-            relocated.current_checkout(&project.primary_checkout),
-            moved.canonicalize()?
-        );
-        assert!(relocated.checkouts().is_ok());
-        assert_eq!(
-            relocated.resolve_checkout(&moved.canonicalize()?)?,
-            moved.canonicalize()?
-        );
-        assert_eq!(relocated.resolve_checkout(&linked)?, linked.canonicalize()?);
         Ok(())
     }
 

@@ -488,7 +488,7 @@ impl Workspace {
                                 let create = target.clone();
                                 let edit = target.clone();
                                 let import = target.clone();
-                                let locate = target.clone();
+
                                 let hide = target.clone();
                                 let archives = target.clone();
                                 let batch = target.clone();
@@ -552,13 +552,6 @@ impl Workspace {
                                         },
                                     ),
                                 )
-                                .item(PopupMenuItem::new("Localizar repositório…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = locate.update(cx, |this, cx| {
-                                            this.locate_project(id, window, cx)
-                                        });
-                                    },
-                                ))
                                 .item(
                                     PopupMenuItem::new("Ocultar da barra lateral").on_click(
                                         move |_, window, cx| {
