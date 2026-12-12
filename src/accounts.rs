@@ -2,15 +2,11 @@ use std::{
     env, fs, io,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::provider::{self, ProviderId};
-
-pub const SKILL_OVERRIDES: &str =
-    r#"skills.config=[{name="orca-cli",enabled=false},{name="orca-computer-use",enabled=false}]"#;
 
 pub type AccountId = String;
 
@@ -282,17 +278,6 @@ pub(crate) fn create_account(
     Ok(account)
 }
 
-pub(crate) fn codex(program: &Path, home: &Path) -> Command {
-    let mut command = Command::new(program);
-    command
-        .args(["-c", SKILL_OVERRIDES])
-        .env("CODEX_HOME", home)
-        .env_remove("CODEX_API_KEY")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("CODEX_ACCESS_TOKEN");
-    command
-}
-
 pub fn agent_cli(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     let sender = env::var("ANGELOS_AGENT")
         .map_err(|_| io::Error::other("Execute pela sessão aberta no Angelos."))?;
@@ -477,22 +462,6 @@ mod tests {
         assert_eq!(restored.local_profile_email, "alex@example.com");
         assert!(restored.start_without_unpinned_tabs);
         Ok(())
-    }
-
-    #[test]
-    fn codex_command_isolates_the_profile() {
-        let home = Path::new("/profiles/work");
-        let command = codex(Path::new(crate::platform::CODEX), home);
-        assert_eq!(command.get_program(), crate::platform::CODEX);
-        assert_eq!(command.get_args().collect::<Vec<_>>(), ["-c", SKILL_OVERRIDES]);
-        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
-        assert_eq!(
-            envs[std::ffi::OsStr::new("CODEX_HOME")].map(Path::new),
-            Some(home),
-        );
-        for removed in ["CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"] {
-            assert_eq!(envs[std::ffi::OsStr::new(removed)], None, "{removed}");
-        }
     }
 
     #[test]

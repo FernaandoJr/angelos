@@ -26,10 +26,12 @@ use crate::{
     usage::AccountIdentity,
 };
 
+mod acp;
 pub(crate) mod catalog;
 pub(crate) mod claude;
 mod claude_live;
 pub(crate) mod codex;
+mod opencode;
 
 #[cfg(test)]
 mod tests;
@@ -438,6 +440,7 @@ impl Registry {
         for adapter in [
             Arc::new(codex::CodexAdapter) as Arc<dyn ProviderAdapter>,
             Arc::new(claude::ClaudeAdapter),
+            Arc::new(opencode::OpenCode),
         ] {
             registry
                 .register(adapter)

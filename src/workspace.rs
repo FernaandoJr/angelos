@@ -2961,7 +2961,7 @@ impl Workspace {
                 self.accounts = list;
                 self.error = None;
                 self.clear_account_edit(window, cx);
-                if !renaming {
+                if !renaming && provider::registry().supports(&account.provider, Capability::SignIn) {
                     self.login(&account.id, window, cx);
                 }
             }
@@ -3402,6 +3402,9 @@ fn list_conversations(
 fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<String> {
     let adapter = provider::registry().resolve(provider)?;
     let version = adapter.detect()?.version.ok_or_else(|| io::Error::other(format!("Não foi possível identificar a versão do {}.", adapter.name())))?;
+    if !adapter.support(Capability::SignIn).is_supported() {
+        return Ok(format!("{version} · Login gerenciado pela CLI"));
+    }
     let login = match adapter.login_state(home)? {
         provider::LoginState::LoggedIn => "Login ativo",
         provider::LoginState::LoggedOut => "Login indisponível",

@@ -3,8 +3,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) const CODEX: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
-
 /// Use a native working directory for interactive processes while keeping the
 /// canonical checkout path for identity checks and persistence.
 pub(crate) fn terminal_directory(path: &Path) -> &Path {

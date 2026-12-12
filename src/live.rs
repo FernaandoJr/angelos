@@ -25,7 +25,10 @@ use uuid::Uuid;
 
 use crate::{
     accounts, diagnostics,
-    provider::{ProviderAdapter, codex::CodexAdapter},
+    provider::{
+        ProviderAdapter,
+        codex::{self, CodexAdapter},
+    },
 };
 
 static SERVER_START: Mutex<()> = Mutex::new(());
@@ -219,7 +222,7 @@ impl LiveSession {
                 .transpose()?,
         };
 
-        let mut command = accounts::codex(program, home);
+        let mut command = codex::profile_command(program, home);
         if let Some((cwd, _, _)) = checkout {
             command.current_dir(crate::platform::terminal_directory(cwd));
         }
@@ -1156,7 +1159,7 @@ fn with_profile_server<T: Send + 'static>(
     timeout: Duration,
     action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    let mut command = accounts::codex(&CodexAdapter.locate()?, home);
+    let mut command = codex::profile_command(&CodexAdapter.locate()?, home);
     command
         .args(["app-server", "--listen", "stdio://"])
         .stdin(Stdio::piped())
@@ -1985,7 +1988,7 @@ mod tests {
 
     #[test]
     fn terminal_attaches_to_the_relay_and_resumes_the_saved_thread() {
-        let program = Path::new(crate::platform::CODEX);
+        let program = Path::new(codex::PROGRAM);
         let fresh = format!("{:?}", terminal_command(program, "secret", "ws://127.0.0.1:9", None, None));
         assert!(fresh.contains("disable_paste_burst=true"));
         assert!(fresh.contains("--remote"));

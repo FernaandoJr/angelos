@@ -68,6 +68,17 @@ Group accounts by the executable they use. In each supported section, show runti
 
 ## Tests and completion gates
 
+### Native qualification log
+
+| CLI | Windows x64 | Ubuntu x64 under WSL | Remaining evidence |
+| --- | --- | --- | --- |
+| OpenCode 1.19.6 | ACP v1 initializes and keeps separate session stores. The Angelos adapter reopens the recorded session and rejects an ID from another profile. | Same results. An isolated Angelos desktop opened OpenCode in its own PTY using the recorded ID. | Subscription sign-in, billing isolation, model streaming, outbound MCP and any shared live transport. The preview uses the CLI's `/connect` flow. |
+| Antigravity 1.5.30 | ACP v1 initialize with disposable profile data. Advertised OAuth personal, Gemini API key and Agent Platform auth. | Same results. | Session behavior after authentication, OS keyring scope, account billing and MCP transport. |
+
+Repeat the credential-free startup probe with `python tests/probe_acp.py /absolute/path/to/agy acp`. For OpenCode, pass `--verify-session-store` before the executable to create, list, and load two independent conversations. The probes send no model prompts and cannot verify billing.
+
+Run the adapter-level opt-in test with `ANGELOS_TEST_OPENCODE` set to the native OpenCode 1.x executable and `cargo test --locked native_launch_creates_and_reuses -- --ignored`.
+
 | Case | Required evidence |
 | --- | --- |
 | Third adapter | Register a fake CLI with its own auth and non-UUID model/session IDs. Run through real Settings rendering, profile creation, launch, resume, MCP and usage entry points. Existing registry unit fixtures alone do not exercise GPUI. |
