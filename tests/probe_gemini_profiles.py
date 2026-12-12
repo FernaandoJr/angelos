@@ -116,6 +116,23 @@ def main():
                     if not server.mcp_result:
                         raise RuntimeError(f"Gemini did not receive MCP usage for {label}")
                 print("Gemini called the Angelos MCP and identified both calling profiles")
+            server.mcp_profile = None
+            workspace_key = "fixture-workspace-override"
+            config_dir = checkout / ".gemini"
+            config_dir.mkdir()
+            (config_dir / ".env").write_text(f"GEMINI_API_KEY={workspace_key}\n", encoding="utf-8")
+            for label, (_, env, key) in profiles.items():
+                home = Path(env["GEMINI_CLI_HOME"])
+                (home / ".gemini" / ".env").write_text(f"GEMINI_API_KEY={key}\n", encoding="utf-8")
+                saved_env = {name: value for name, value in env.items() if name != "GEMINI_API_KEY"}
+                server.received.clear()
+                result = run(command, checkout, saved_env, ["--session-id", str(uuid4())], "workspace auth probe")
+                if result.returncode or "gemini fixture answer" not in result.stdout:
+                    raise RuntimeError(f"Gemini workspace auth probe failed: {result.stderr}\n{result.stdout}")
+                keys = {header for _, header, _ in server.received}
+                if keys not in ({key}, {workspace_key}):
+                    raise RuntimeError("Gemini selected an unexpected credential")
+                print(f"{label}: Gemini used the workspace credential: {workspace_key in keys}")
         finally:
             server.shutdown()
             worker.join()

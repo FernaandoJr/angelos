@@ -94,7 +94,8 @@ impl ProviderAdapter for Gemini {
         let home = &request.account.home;
         let request_executable = request.executable;
         let terminal = self.interactive_terminal(home, program);
-        acp::session::open_terminal(request, terminal, |_, saved| {
+        acp::session::open_terminal(request, terminal, |cwd, saved| {
+            super::check_workspace_environment(cwd, "Gemini CLI", ".gemini/.env")?;
             let id = match saved {
                 Some(id) => Uuid::parse_str(id).map_err(io::Error::other)?,
                 None => Uuid::new_v4(),
