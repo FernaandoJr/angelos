@@ -407,9 +407,13 @@ pub trait ProviderAdapter: Send + Sync {
             cli_output::capture(command.arg("--version"), std::time::Duration::from_secs(15))
                 .ok()
                 .filter(|(status, _)| status.success())
-                .map(|(_, output)| String::from_utf8_lossy(&output).trim().to_owned())
-                .filter(|version| !version.is_empty());
+                .and_then(|(_, output)| self.parse_version(&String::from_utf8_lossy(&output)));
         Ok(CliInfo { path, version })
+    }
+
+    fn parse_version(&self, output: &str) -> Option<String> {
+        let output = output.trim();
+        (!output.is_empty()).then(|| output.to_owned())
     }
 }
 

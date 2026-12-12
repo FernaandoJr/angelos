@@ -121,7 +121,7 @@ The Gemini CLI preview in Angelos uses a reserved UUID before the first turn and
 
 The loopback probe confirmed that a trusted workspace's `.gemini/.env` overrides the profile's saved API key on Windows and Ubuntu. Angelos checks for `.env` and `.gemini/.env` in the checkout and its ancestors before opening a tracked Gemini session, using the same conservative startup guard as Qwen.
 
-On Windows, Qwen Code and Gemini CLI can resolve their npm shims to the JavaScript entry point. Both the terminal launch and the Settings version check run that entry point through Node directly. With both npm-installed CLIs and Node on PATH, run `cargo test --locked native_windows_npm_profiles_report_versions -- --ignored` to verify version detection.
+On Windows, Qwen Code, Gemini CLI, and GitHub Copilot CLI can resolve their npm shims to the JavaScript entry point. Both the terminal launch and the Settings version check run that entry point through Node directly. Copilot's browser login uses the same executable resolution. With all three npm-installed CLIs and Node on PATH, run `cargo test --locked native_windows_npm_profiles_report_versions -- --ignored` to verify version detection. [Copilot installation](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli)
 
 Version checks, Antigravity login status and Grok usage queries use bounded local CLI subprocesses. The shared reader preserves exit codes, limits captured output and stops the child on timeout. Providers that authenticate in their own terminal still report the detected version through the profile check.
 

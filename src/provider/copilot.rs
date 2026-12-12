@@ -45,6 +45,27 @@ impl ProviderAdapter for Copilot {
         PROGRAM
     }
 
+    fn parse_version(&self, output: &str) -> Option<String> {
+        let first_line = output.lines().find(|line| !line.trim().is_empty())?.trim();
+        let version = first_line
+            .strip_prefix("GitHub Copilot CLI ")
+            .unwrap_or(first_line)
+            .trim_end_matches('.');
+        semver::Version::parse(version)
+            .ok()
+            .map(|version| version.to_string())
+    }
+
+    #[cfg(windows)]
+    fn locate(&self) -> Result<PathBuf, Unavailable> {
+        find_in_path(PROGRAM)
+            .or_else(|| find_npm_cli("copilot.cmd", "@github/copilot/npm-loader.js"))
+            .ok_or_else(|| Unavailable::CliMissing {
+                provider: ID,
+                program: PROGRAM.to_owned(),
+            })
+    }
+
     fn support(&self, capability: Capability) -> Support {
         match capability {
             Capability::SignIn
@@ -60,7 +81,9 @@ impl ProviderAdapter for Copilot {
     }
 
     fn login_command(&self, home: &Path, program: &Path) -> Result<Command, Unavailable> {
+        let (program, script) = cli_invocation(program);
         let mut command = Command::new(program);
+        command.args(script);
         command.envs(profile_environment(home));
         for key in inherited_overrides() {
             command.env_remove(key);
@@ -99,7 +122,7 @@ impl ProviderAdapter for Copilot {
     }
 
     fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
-        let mut terminal = PtyCommand::new(program);
+        let mut terminal = terminal_for_cli(program);
         for key in inherited_overrides() {
             terminal = terminal.env_remove(key);
         }

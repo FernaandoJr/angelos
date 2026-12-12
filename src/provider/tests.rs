@@ -128,10 +128,10 @@ fn dotenv_guard_rejects_a_checkout_before_creating_a_session_binding() -> io::Re
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires npm-installed Qwen Code, Gemini CLI, and Node on PATH"]
+#[ignore = "requires npm-installed Qwen Code, Gemini CLI, Copilot, and Node on PATH"]
 fn native_windows_npm_profiles_report_versions() {
     let registry = Registry::builtin();
-    for provider in ["qwen-code", "gemini-cli"] {
+    for provider in ["qwen-code", "gemini-cli", "github-copilot"] {
         let id = ProviderId::from_static(provider);
         let cli = registry.resolve(&id).unwrap().detect().unwrap();
         assert_eq!(cli.path.extension(), Some(std::ffi::OsStr::new("js")));
