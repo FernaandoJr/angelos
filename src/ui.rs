@@ -1456,15 +1456,42 @@ impl Workspace {
                                 }
                             })),
                         )
-                        .child(
-                            control(
-                                (ElementId::from("login"), SharedString::from(id.clone())),
-                                "Entrar pelo navegador",
-                            )
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.login(&id, window, cx)),
+                        .when_some(self.browser_logins.get(&id), |row, result| match result {
+                            None => row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(MUTED))
+                                    .child("Aguardando login no navegador…"),
                             ),
-                        )
+                            Some(true) => row
+                                .child(div().text_xs().text_color(rgb(SUCCESS)).child("Conectado")),
+                            Some(false) => row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(ERROR))
+                                            .child("Login não concluído"),
+                                    )
+                                    .child(
+                                        control(
+                                            (
+                                                ElementId::from("retry-login"),
+                                                SharedString::from(id.clone()),
+                                            ),
+                                            "Tentar novamente",
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.login(&id, window, cx)
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                        })
                         .child(
                             icon_control(
                                 (

@@ -121,6 +121,7 @@ pub(crate) struct Workspace {
     pub(crate) settings_page: Option<SettingsPage>,
     pub(crate) settings_search: Entity<InputState>,
     pub(crate) update_check: UpdateCheck,
+    pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
@@ -288,6 +289,7 @@ impl Workspace {
                 history_loading: false,
                 history_rows: Vec::new(),
                 history_switch_pending: false,
+                browser_logins: Default::default(),
                 profile_checks: Default::default(),
                 usage: Default::default(),
                 usage_refreshing: false,
@@ -1110,16 +1112,55 @@ impl Workspace {
         .detach();
     }
 
-    pub(crate) fn login(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        diagnostics::event("workspace.login", json!({"profile": id}));
-        if let Some(account) = self.agent(id) {
-            self.open_terminal(
-                format!("Login · {}", account.name),
-                codex_terminal(&account.home).arg("login"),
-                window,
-                cx,
-            );
+    pub(crate) fn login(&mut self, id: &AccountId, window: &Window, cx: &mut Context<Self>) {
+        if self.browser_logins.get(id) == Some(&None) {
+            return;
         }
+        let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
+            return;
+        };
+        diagnostics::event("workspace.login", json!({"profile": id}));
+        self.browser_logins.insert(id.clone(), None);
+        cx.notify();
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let mut command = accounts::codex(&home);
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        command.creation_flags(0x08000000);
+                    }
+                    command
+                        .arg("login")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .status()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                let ok = result.as_ref().is_ok_and(|status| status.success());
+                diagnostics::event(
+                    "workspace.login.finished",
+                    json!({
+                        "profile": id,
+                        "ok": ok,
+                        "exit_code": result.as_ref().ok().and_then(|status| status.code()),
+                        "error_kind": result.err().map(|error| format!("{:?}", error.kind())),
+                    }),
+                );
+                if this.agent(&id).is_some() {
+                    this.browser_logins.insert(id, Some(ok));
+                    if ok {
+                        this.request_usage_refresh(cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn save_project_defaults(&mut self, window: &Window, cx: &mut Context<Self>) {
