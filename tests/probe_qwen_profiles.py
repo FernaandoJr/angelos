@@ -172,6 +172,29 @@ def main():
                     if not keys or keys - {route[1], f"Bearer {workspace_key}"}:
                         raise RuntimeError("Qwen used an unexpected credential in the workspace auth probe")
                     print(f"{profile.name}: safe mode used workspace credential: {f'Bearer {workspace_key}' in keys}")
+                    settings = Path(env["QWEN_HOME"]) / "settings.json"
+                    config = json.loads(settings.read_text(encoding="utf-8"))
+                    config["advanced"] = {"excludedEnvVars": ["OPENAI_API_KEY"]}
+                    settings.write_text(json.dumps(config), encoding="utf-8")
+                    session = str(uuid4())
+                    check_turn(server, launch + ["--session-id", session], checkout,
+                               persisted_env, session, route)
+
+                (checkout / ".env").unlink()
+                scoped = checkout / ".qwen"
+                scoped.mkdir()
+                (scoped / ".env").write_text(f"OPENAI_API_KEY={workspace_key}\n", encoding="utf-8")
+                for profile, (_, launch, env, route) in profiles.items():
+                    persisted_env = {name: value for name, value in env.items() if name != "OPENAI_API_KEY"}
+                    server.received.clear()
+                    result = launch_cli(launch + ["--session-id", str(uuid4())], checkout, persisted_env)
+                    if result.returncode or "resposta de teste" not in result.stdout:
+                        raise RuntimeError(f"Qwen scoped env probe failed: {result.stderr}\n{result.stdout}")
+                    keys = {key for _, key, _ in server.received}
+                    if not keys or keys - {route[1], f"Bearer {workspace_key}"}:
+                        raise RuntimeError("Qwen used an unexpected credential in the scoped env probe")
+                    print(f"{profile.name}: scoped workspace credential bypassed exclusion: "
+                          f"{f'Bearer {workspace_key}' in keys}")
         finally:
             server.shutdown()
             worker.join()
