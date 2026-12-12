@@ -389,8 +389,8 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     "unavailable_reason": unavailable.to_string(),
                 });
             };
-            let thread = source.usage_conversation(&agent.home);
-            let session_open = thread.is_some() || source.session_open(&agent.home);
+            let mut thread = source.usage_conversation(&agent.home);
+            let mut session_open = thread.is_some() || source.session_open(&agent.home);
             let mut snapshot = usage::read(&agent.home, thread.as_deref());
             let mut refresh_failed = false;
             if refresh
@@ -405,6 +405,8 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     source.refresh_closed_profile(&agent.home, true)
                 };
                 refresh_failed = result.is_err();
+                thread = source.usage_conversation(&agent.home);
+                session_open = thread.is_some() || source.session_open(&agent.home);
                 snapshot = usage::read(&agent.home, thread.as_deref());
             }
             json!({

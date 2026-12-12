@@ -184,6 +184,9 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
                     "last":{"inputTokens":6,"cachedInputTokens":2,"outputTokens":4,"reasoningOutputTokens":1,"totalTokens":10},
                     "modelContextWindow":128000}
     }).to_string())?;
+    let switched_during_refresh = sender_provider == "opencode";
+    let active_thread = receiver.join("active-thread");
+    let thread_to_switch = active_thread.clone();
     let server = std::thread::spawn(move || {
         for _ in 0..3 {
             let (socket, _) = listener.accept().unwrap();
@@ -195,6 +198,9 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
                 let request: Value =
                     serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
                 let method = request["method"].as_str().unwrap();
+                if switched_during_refresh && method == "account/rateLimits/read" {
+                    fs::write(&thread_to_switch, "switched").unwrap();
+                }
                 let reply = match method {
                     "initialize" => json!({}),
                     "initialized" => continue,
@@ -273,7 +279,14 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     assert_eq!(usage["profiles"][2]["usage_supported"], false);
     let other = &usage["profiles"][1];
     assert_eq!(other["agent"], "receiver");
-    assert_eq!(other["thread_id"], "current");
+    if switched_during_refresh {
+        assert_eq!(other["thread_id"], "switched");
+        assert!(other["conversation_tokens"].is_null());
+        fs::write(active_thread, "current")?;
+    } else {
+        assert_eq!(other["thread_id"], "current");
+        assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
+    }
     assert_eq!(other["limits"]["stale"], false);
     assert_eq!(
         other["limits"]["groups"][0]["windows"][0]["remaining_percent"],
@@ -284,7 +297,6 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
         10080
     );
     assert_eq!(other["limits"]["groups"][1]["limit_id"], "other");
-    assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
     let own = call("get_usage", json!({"scope":"self","refresh":false}));
     assert_eq!(own["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(own["profiles"][0]["is_self"], true);
