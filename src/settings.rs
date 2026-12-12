@@ -416,23 +416,28 @@ impl Workspace {
                                         let id = record.id;
                                         let branch = record.branch.trim_start_matches("refs/heads/");
                                         let confirming = self.branch_removal == Some((project_id, id));
-                                        let description = if confirming {
+                                        let preview = record.clone();
+                                        let missing = record.phase == crate::projects::CheckoutPhase::Ready;
+                                        let description = if missing {
+                                            let tip = record.head.as_deref().and_then(|head| head.get(..8)).unwrap_or("branch indisponível");
+                                            format!("Pasta ausente · {branch} · {tip} · {}. Apenas arquivos commitados podem ser recuperados.", record.path.display())
+                                        } else if confirming {
                                             let base = project.preferences.base.as_deref().unwrap_or("HEAD");
                                             format!("Remover {branch}, mesclada em {base}? O commit e a conversa serão preservados.")
                                         } else {
                                             branch.to_owned()
                                         };
                                         setting_row(record.name.as_deref().unwrap_or(branch).to_owned(), description)
-                                            .child(crate::ui::action_button(SharedString::from(format!("remove-branch-{id}")))
+                                            .when(!missing, |row| row.child(crate::ui::action_button(SharedString::from(format!("remove-branch-{id}")))
                                                 .label(if confirming { "Confirmar exclusão" } else { "Excluir branch mesclada…" })
                                                 .small().disabled(self.archive_busy)
-                                                .on_click(cx.listener(move |this, _, window, cx| this.remove_archived_branch(removal.clone(), id, window, cx))))
+                                                .on_click(cx.listener(move |this, _, window, cx| this.remove_archived_branch(removal.clone(), id, window, cx)))))
                                             .child(crate::ui::action_button(SharedString::from(format!("restore-{id}")))
-                                                .label("Restaurar").disabled(self.archive_busy)
-                                                .on_click(cx.listener(move |this, _, window, cx| this.apply_archive(project.clone(), Some(id), window, cx))))
+                                                .label(if missing { "Recriar pasta" } else { "Restaurar" }).disabled(self.archive_busy || record.head.is_none())
+                                                .on_click(cx.listener(move |this, _, window, cx| this.apply_archive(project.clone(), Some(preview.clone()), window, cx))))
                                     }))
                                     .when(self.show_archived && self.archived_checkouts.is_empty(), |panel| {
-                                        panel.child(div().text_sm().text_color(rgb(MUTED)).child("Nenhum workspace arquivado."))
+                                        panel.child(div().text_sm().text_color(rgb(MUTED)).child("Nenhum workspace arquivado ou ausente."))
                                     }))
                                  .child(div().px_3().py_2()
                                         .when(self.worktree_form == Some(project_id), |row| {

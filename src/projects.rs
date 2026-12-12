@@ -262,7 +262,7 @@ impl Project {
         data.join("worktrees").join(self.id.to_string())
     }
 
-    pub(crate) fn archived(&self, data: &Path) -> io::Result<Vec<ManagedCheckout>> {
+    pub(crate) fn recovery_list(&self, data: &Path) -> io::Result<Vec<ManagedCheckout>> {
         let state = self.checkout_state(data);
         let entries = match fs::read_dir(&state) {
             Ok(entries) => entries,
@@ -281,7 +281,16 @@ impl Project {
             {
                 let mut record = ManagedCheckout::load(&state, id)?;
                 self.reconcile_checkout(&state, &mut record)?;
-                if record.phase == CheckoutPhase::Archived {
+                if record.phase == CheckoutPhase::Ready && !record.path.try_exists()? {
+                    // Preview the current branch tip without replacing the last saved checkpoint.
+                    record.head = record
+                        .branch
+                        .strip_prefix("refs/heads/")
+                        .and_then(|branch| {
+                            self.repository().ok()?.resolve_creation(branch, None).ok()
+                        });
+                    records.push(record);
+                } else if record.phase == CheckoutPhase::Archived {
                     records.push(record);
                 }
             }
@@ -486,31 +495,66 @@ impl Project {
         record.save(&state)
     }
 
-    pub(crate) fn restore_checkout(&self, data: &Path, id: Uuid) -> io::Result<()> {
+    pub(crate) fn restore_checkout(
+        &self,
+        data: &Path,
+        preview: &ManagedCheckout,
+    ) -> io::Result<()> {
+        let id = preview.id;
+        let missing = preview.phase == CheckoutPhase::Ready;
+        let activity = self.open_activity_lock(data)?;
+        if missing {
+            activity.try_lock().map_err(|_| {
+                io::Error::other("Encerre as sessões do projeto antes de recuperar.")
+            })?;
+        }
         let state = self.checkout_state(data);
         let _lock = lock_file(&state.join("create.lock"))?;
         let mut record = ManagedCheckout::load(&state, id)?;
-        if record.phase != CheckoutPhase::Archived || record.path.try_exists()? {
+        if record.phase != preview.phase
+            || (!missing && record.phase != CheckoutPhase::Archived)
+            || record.path != preview.path
+            || record.branch != preview.branch
+            || record.path.file_name().and_then(|name| name.to_str())
+                != Some(id.to_string().as_str())
+            || !matches!(fs::symlink_metadata(&record.path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            || record
+                .path
+                .parent()
+                .is_none_or(|parent| parent.canonicalize().as_deref().ok() != Some(parent))
+        {
             return Err(io::Error::other(
                 "O destino original do workspace não está disponível.",
             ));
         }
         let repo = self.repository()?;
-        let head = record
-            .head
-            .as_deref()
-            .ok_or_else(|| io::Error::other("Commit arquivado indisponível."))?;
+        if missing {
+            if repo.checkouts()?.iter().any(|row| {
+                row.path.file_name() == record.path.file_name()
+                    || row.branch.as_ref() == Some(&record.branch)
+            }) {
+                return Err(io::Error::other(
+                    "O Git ainda registra o worktree ou a branch em uso. Reconecte a pasta original ou revise git worktree list antes de tentar novamente.",
+                ));
+            }
+            record.head.clone_from(&preview.head);
+        }
+        let head = record.head.as_deref().ok_or_else(|| {
+            io::Error::other("Commit indisponível. Verifique a branch e atualize a lista.")
+        })?;
         let branch = record
             .branch
             .strip_prefix("refs/heads/")
             .ok_or_else(|| io::Error::other("Branch arquivada inválida."))?;
         let recreate = match repo.resolve_creation(branch, None) {
             Ok(current) if current == head => false,
-            Err(_) if repo.archived_commit(id, branch).as_deref().ok() == Some(head) => true,
+            Err(_)
+                if !missing && repo.archived_commit(id, branch).as_deref().ok() == Some(head) =>
+            {
+                true
+            }
             _ => {
-                return Err(io::Error::other(
-                    "A branch arquivada mudou ou está indisponível.",
-                ));
+                return Err(io::Error::other("A branch mudou ou está indisponível."));
             }
         };
         let head = head.to_owned();

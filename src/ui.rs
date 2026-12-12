@@ -451,7 +451,7 @@ impl Workspace {
                                         });
                                     },
                                 ))
-                                .item(PopupMenuItem::new("Workspaces arquivados…").on_click(
+                                .item(PopupMenuItem::new("Arquivados e ausentes…").on_click(
                                     move |_, window, cx| {
                                         let _ = archives.update(cx, |this, cx| {
                                             this.select_project(

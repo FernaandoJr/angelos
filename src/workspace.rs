@@ -1200,7 +1200,7 @@ impl Workspace {
             let result = cx
                 .background_spawn(async move {
                     let archived =
-                        crate::platform::data_dir().and_then(|data| project.archived(&data));
+                        crate::platform::data_dir().and_then(|data| project.recovery_list(&data));
                     (
                         crate::platform::data_dir()
                             .and_then(|data| project.visible_checkouts(&data)),
@@ -1367,7 +1367,7 @@ impl Workspace {
     pub(crate) fn apply_archive(
         &mut self,
         project: crate::projects::Project,
-        restore: Option<Uuid>,
+        restore: Option<crate::projects::ManagedCheckout>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -1401,13 +1401,14 @@ impl Workspace {
         let selected_path = self.layout.selected_checkout.clone();
         cx.spawn_in(window, async move |this, cx| {
             let target = project.clone();
+            let restoring = restore.is_some();
             let archived_path = preview.as_ref().filter(|_| restore.is_none()).map(|row| row.path.clone());
             let result = cx.background_spawn(async move {
                 let data = crate::platform::data_dir()?;
                 let selected_was_archived = selected_path.as_ref().zip(archived_path.as_ref())
                     .is_some_and(|(selected, archived)| selected == archived
                         || selected.canonicalize().ok().as_ref() == Some(archived));
-                if let Some(restore) = restore {
+                if let Some(restore) = &restore {
                     target.restore_checkout(&data, restore)?;
                 } else if let Some(preview) = preview {
                     target.archive_checkout(&data, &preview)?;
@@ -1416,7 +1417,7 @@ impl Workspace {
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.archive_busy = false;
-                diagnostics::event("projects.archive.finished", json!({"project": project.id, "restore": restore.is_some(), "ok": result.is_ok()}));
+                diagnostics::event("projects.archive.finished", json!({"project": project.id, "restore": restoring, "ok": result.is_ok()}));
                 match result {
                     Err(error) => this.error = Some(error.to_string()),
                     Ok(Some(path)) if this.selected_project == Some(project.id)

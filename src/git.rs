@@ -710,6 +710,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_checkout_recovery_revalidates_branch_destination_and_activity() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let repo = fixture.path().join("repositório");
+        let data = fixture.path().join("data");
+        std::fs::create_dir(&repo)?;
+        run(&repo, &["init", "-q"])?;
+        run(&repo, &["config", "user.name", "Fixture"])?;
+        run(&repo, &["config", "user.email", "test@example.invalid"])?;
+        run(&repo, &["config", "commit.gpgSign", "false"])?;
+        run(&repo, &["commit", "--allow-empty", "-qm", "base"])?;
+        let project = crate::projects::register_in(&data, &repo)?;
+        let rows = project.create_checkout_in(&data, "recover", Some("HEAD"), Some("Teste"))?;
+        let path = &rows[1].path;
+        let original = project.archive_preview(&data, path)?;
+        let moved = fixture.path().join("moved");
+        std::fs::rename(path, &moved)?;
+        let pending = &project.recovery_list(&data)?[0];
+        assert!(project.restore_checkout(&data, pending).is_err());
+        assert!(!path.exists());
+        std::fs::rename(&moved, path)?;
+        project.checkouts()?;
+        Repository::discover(&repo)?.remove_checkout(path)?;
+        let missing = &project.recovery_list(&data)?[0];
+        assert_eq!(missing.id, original.id);
+        std::fs::create_dir(path)?;
+        assert!(project.restore_checkout(&data, missing).is_err());
+        std::fs::remove_dir(path)?;
+        run(&repo, &["commit", "--allow-empty", "-qm", "next"])?;
+        run(&repo, &["branch", "-f", "recover", "HEAD"])?;
+        assert!(project.restore_checkout(&data, missing).is_err());
+        let refreshed = &project.recovery_list(&data)?[0];
+        assert_ne!(refreshed.head, missing.head);
+        let session = project.session_guard(&data)?;
+        assert!(project.restore_checkout(&data, refreshed).is_err());
+        drop(session);
+        project.restore_checkout(&data, refreshed)?;
+        assert_eq!(project.archive_preview(&data, path)?.id, original.id);
+        assert!(project.recovery_list(&data)?.is_empty());
+        assert!(project.restore_checkout(&data, refreshed).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn archived_branch_requires_merge_and_can_be_restored_after_removal() -> io::Result<()> {
         let fixture = tempfile::tempdir()?;
         let repo = fixture.path().join("repository");
@@ -741,7 +784,7 @@ mod tests {
         run(&repo, &["rev-parse", "--verify", "refs/heads/feature"])?;
         project.remove_archived_branch(&data, archive.id, true)?;
         assert!(run(&repo, &["rev-parse", "--verify", "refs/heads/feature"]).is_err());
-        project.restore_checkout(&data, archive.id)?;
+        project.restore_checkout(&data, &project.recovery_list(&data)?[0])?;
         assert_eq!(project.resolve_checkout(path)?, archive.path);
         assert_eq!(
             run(path, &["rev-parse", "HEAD"])?,
@@ -801,7 +844,7 @@ mod tests {
                 .any(|row| row.title == "keep" && matches!(row.status, ArchiveStatus::Blocked(_)))
         );
         assert_eq!(std::fs::read_to_string(keep.join("late.txt"))?, "keep");
-        assert_eq!(project.archived(&data)?.len(), 1);
+        assert_eq!(project.recovery_list(&data)?.len(), 1);
         Ok(())
     }
 
@@ -1189,12 +1232,12 @@ mod tests {
         let mut interrupted = preview.clone();
         interrupted.phase = crate::projects::CheckoutPhase::Archiving;
         crate::accounts::write_atomic(&record_path, &serde_json::to_vec(&interrupted)?)?;
-        let recovered = changed.archived(&data)?;
+        let recovered = changed.recovery_list(&data)?;
         assert_eq!(recovered.len(), 1);
         assert_eq!(recovered[0].id, preview.id);
         assert_eq!(recovered[0].name.as_deref(), Some("Próxima tarefa"));
         assert!(run(&root, &["rev-parse", "--verify", "refs/heads/task/next"]).is_ok());
-        changed.restore_checkout(&data, preview.id)?;
+        changed.restore_checkout(&data, &recovered[0])?;
         assert_eq!(changed.resolve_checkout(&next.path)?, preview.path);
         assert!(
             changed
@@ -1211,7 +1254,7 @@ mod tests {
             None,
             &format!("Angelos creation {}", preview.id),
         )?;
-        assert!(changed.archived(&data)?.is_empty());
+        assert!(changed.recovery_list(&data)?.is_empty());
         assert_eq!(
             changed.archive_preview(&data, &next.path)?.phase,
             crate::projects::CheckoutPhase::Ready
@@ -1239,7 +1282,7 @@ mod tests {
             Some(&head),
             &format!("Angelos creation {recovery_id}"),
         )?;
-        changed.archived(&data)?;
+        changed.recovery_list(&data)?;
         assert_eq!(
             changed.archive_preview(&data, &recovery_path)?.phase,
             crate::projects::CheckoutPhase::Ready,
