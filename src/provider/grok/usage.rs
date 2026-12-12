@@ -1,11 +1,4 @@
-use std::{
-    io::{self, Read},
-    path::Path,
-    process::Stdio,
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{io, path::Path, time::Duration};
 
 use serde::Deserialize;
 
@@ -66,69 +59,15 @@ pub(super) fn profile_output(program: &Path, home: &Path, operation: &str) -> io
 }
 
 pub(super) fn command_output(mut command: std::process::Command) -> io::Result<Vec<u8>> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+    let (status, output) =
+        crate::provider::cli_output::capture(&mut command, Duration::from_secs(15))?;
+    if !status.success() {
+        return Err(io::Error::other(
+            "A CLI do Grok não informou os dados deste perfil.",
+        ));
     }
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let stdout = child.stdout.take().expect("Grok stdout is piped");
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let read = thread::Builder::new()
-        .name("angelos-grok-status".into())
-        .spawn(move || {
-            const MAX_BYTES: u64 = 256 * 1024;
-            let mut bytes = Vec::new();
-            let result = stdout
-                .take(MAX_BYTES)
-                .read_to_end(&mut bytes)
-                .and_then(|size| {
-                    if size as u64 == MAX_BYTES {
-                        Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "Resposta do Grok grande demais.",
-                        ))
-                    } else {
-                        Ok(bytes)
-                    }
-                });
-            let _ = sender.send(result);
-        });
-    let timeout = || {
-        io::Error::new(
-            io::ErrorKind::TimedOut,
-            "A CLI do Grok não respondeu a tempo.",
-        )
-    };
-    let result = (|| {
-        read?;
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            if let Some(status) = child.try_wait()? {
-                if !status.success() {
-                    return Err(io::Error::other(
-                        "A CLI do Grok não informou os dados deste perfil.",
-                    ));
-                }
-                return receiver
-                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .map_err(|_| timeout())?;
-            }
-            if Instant::now() >= deadline {
-                return Err(timeout());
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-    })();
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+    Ok(output)
 }
-
 fn decode_usage(stdout: &[u8]) -> io::Result<LimitObservation> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]

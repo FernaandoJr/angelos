@@ -31,6 +31,7 @@ mod antigravity;
 pub(crate) mod catalog;
 pub(crate) mod claude;
 mod claude_live;
+mod cli_output;
 pub(crate) mod codex;
 mod copilot;
 mod gemini;
@@ -402,18 +403,12 @@ pub trait ProviderAdapter: Send + Sync {
         let (program, script) = cli_invocation(&path);
         let mut command = Command::new(program);
         command.args(script);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let version = command
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .filter(|version| !version.is_empty());
+        let version =
+            cli_output::capture(command.arg("--version"), std::time::Duration::from_secs(15))
+                .ok()
+                .filter(|(status, _)| status.success())
+                .map(|(_, output)| String::from_utf8_lossy(&output).trim().to_owned())
+                .filter(|version| !version.is_empty());
         Ok(CliInfo { path, version })
     }
 }

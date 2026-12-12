@@ -54,12 +54,11 @@ impl ProviderAdapter for Antigravity {
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState> {
         let mut command = profile_command(&self.locate()?, home);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        match command.args(["login", "--status"]).output()?.status.code() {
+        let (status, _) = super::cli_output::capture(
+            command.args(["login", "--status"]),
+            std::time::Duration::from_secs(15),
+        )?;
+        match status.code() {
             Some(0) => Ok(LoginState::LoggedIn),
             Some(1) => Ok(LoginState::LoggedOut),
             _ => Err(io::Error::other(
