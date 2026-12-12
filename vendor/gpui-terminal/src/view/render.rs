@@ -95,6 +95,7 @@ struct Span {
     text:       String,
     cells:      usize,
     ascii:      bool,
+    horizontal_rule: bool,
     foreground: u32,
     background: u32,
     flags:      Flags,
@@ -153,9 +154,15 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                                                    colors);
         let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
         let ascii = cell.c.is_ascii() && cells == 1 && cell.zerowidth().is_none();
+        let horizontal_rule = cell.c == '─' && cells == 1 && cell.zerowidth().is_none();
         match spans.last_mut() {
+            Some(span) if horizontal_rule && span.horizontal_rule
+                && span.foreground == foreground && span.background == background =>
+            {
+                span.cells += 1;
+            }
             Some(span)
-                if !span.ascii && span.cells < 2
+                if !span.ascii && !span.horizontal_rule && span.cells < 2
                    && cell.c == ' ' && ascii
                    && span.background == background
                    && !cell.flags.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE | Flags::STRIKEOUT)
@@ -183,6 +190,7 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                 spans.push(Span { text,
                                    cells,
                                    ascii,
+                                   horizontal_rule,
                                    foreground,
                                    background,
                                    flags: cell.flags });
@@ -196,6 +204,13 @@ fn render_span(span: Span, cell_width: f32, style: &super::TerminalStyle, window
     // Terminal cells own layout width. A fallback glyph, such as a warning
     // symbol or emoji, must not push the following text past the pane edge.
     let width = px(span.cells as f32 * cell_width);
+    // A box-drawing rule spans the full cell. Font fallback and zoom
+    // can give the glyph a narrower ink width and leave gaps.
+    if span.horizontal_rule {
+        return div().w(width).flex_shrink_0().flex().items_center()
+            .bg(rgb(span.background))
+            .child(div().w_full().h(px(1.)).bg(rgb(span.foreground)));
+    }
     let text = gpui_kit::SharedString::from(span.text);
     let mut element = div().w(width)
                            .flex_shrink_0()
