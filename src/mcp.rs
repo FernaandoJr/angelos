@@ -305,7 +305,7 @@ fn participants() -> io::Result<(crate::accounts::Account, Vec<crate::accounts::
     let mut agents = crate::accounts::accounts()?;
     let index = agents
         .iter()
-        .position(|agent| agent.home.as_os_str() == home)
+        .position(|agent| agent.home == std::path::Path::new(&home))
         .ok_or_else(|| io::Error::other("Perfil de origem não encontrado."))?;
     Ok((agents.remove(index), agents))
 }

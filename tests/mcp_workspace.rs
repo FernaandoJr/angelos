@@ -66,7 +66,7 @@ fn copilot_mcp_reports_live_session_tokens_without_account_limits()
     let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
         .args(["agent", "serve"])
         .env(data_variable, fixture.path())
-        .env("ANGELOS_AGENT", &home)
+        .env("ANGELOS_AGENT", home.parent().unwrap().join("./copilot"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
