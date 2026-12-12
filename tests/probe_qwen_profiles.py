@@ -14,6 +14,29 @@ from probe_acp import profile_environment
 from probe_copilot_profiles import CopilotBackend
 
 
+class QwenBackend(CopilotBackend):
+    def response_deltas(self, payload):
+        if not self.server.discover_tools:
+            return super().response_deltas(payload)
+        target = "mcp__angelos__get_usage"
+        messages = payload["messages"]
+        calls = [call["function"]["name"] for message in messages
+                 for call in message.get("tool_calls", [])]
+        names = {tool["function"]["name"] for tool in payload.get("tools", []) if "function" in tool}
+        if target in names or "tool_call" in calls:
+            return super().response_deltas(payload)
+        if "tool_search" not in names:
+            return super().response_deltas(payload)
+        if "tool_search" in calls:
+            name, arguments = "tool_call", {"name": target, "arguments": {"scope": "self", "refresh": False}}
+        else:
+            name, arguments = "tool_search", {"query": f"select:{target}"}
+        return [({"role": "assistant", "tool_calls": [{
+            "index": 0, "id": f"call_{name}", "type": "function",
+            "function": {"name": name, "arguments": json.dumps(arguments)},
+        }]}, None), ({}, "tool_calls")]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("node", type=Path)
@@ -22,11 +45,12 @@ def main():
     args = parser.parse_args()
     command = [str(path.resolve(strict=True)) for path in (args.node, args.cli)]
     with (tempfile.TemporaryDirectory(prefix="angelos-qwen-") as temp,
-          ThreadingHTTPServer(("127.0.0.1", 0), CopilotBackend) as server):
+          ThreadingHTTPServer(("127.0.0.1", 0), QwenBackend) as server):
         root = Path(temp).resolve()
         checkout = root / "workspace with spaces"
         checkout.mkdir()
         server.received = []
+        server.discover_tools = False
         server.mcp_profile = None
         data = root / ("Angelos" if os.name == "nt" else "angelos")
         accounts = data / "accounts"
@@ -117,6 +141,7 @@ def main():
                         raise RuntimeError(f"Qwen did not discover the saved MCP server: {listed.stdout}\n{listed.stderr}")
                     server.mcp_result = False
                     server.received.clear()
+                    server.discover_tools = True
                     session = str(uuid4())
                     message = json.dumps({"type": "user", "message": {"role": "user",
                                           "content": [{"type": "text", "text": "fixture MCP probe"}]}})
@@ -126,8 +151,10 @@ def main():
                                             cwd=checkout, env=persisted_env, input=message + "\n",
                                             capture_output=True, text=True, encoding="utf-8", timeout=45)
                     check_result(result, server.received, session, route)
-                    print(f"{profile.name}: stream-json used saved auth; "
-                          f"Angelos returned its MCP result: {server.mcp_result}")
+                    server.discover_tools = False
+                    if not server.mcp_result:
+                        raise RuntimeError(f"Qwen did not return the Angelos tool result for {profile.name}")
+                    print(f"{profile.name}: stream-json used saved auth and returned its Angelos MCP result")
                 print("Qwen listed the saved Angelos MCP server as connected in both profiles.")
         finally:
             server.shutdown()
