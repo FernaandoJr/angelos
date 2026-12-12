@@ -33,6 +33,8 @@ pub(crate) struct Project {
 pub(crate) struct ProjectPreferences {
     #[serde(default)]
     pub(crate) hide_external: bool,
+    pub(crate) scan_workspaces: Option<bool>,
+    pub(crate) default_agent: Option<accounts::AccountId>,
     pub(crate) base: Option<String>,
     pub(crate) worktree_root: Option<PathBuf>,
     pub(crate) branch_prefix: Option<String>,
@@ -159,6 +161,7 @@ impl Project {
             head: Some(head.clone()),
             phase: CheckoutPhase::Creating,
         };
+        crate::git::validate_checkout_root(&workspace.path)?;
         Ok(CheckoutCreation {
             project: self.id,
             branch: branch.to_owned(),
@@ -367,9 +370,23 @@ impl Project {
         Ok(record)
     }
 
+    pub(crate) fn scan_enabled(&self, global: bool) -> bool {
+        self.preferences.scan_workspaces.unwrap_or(global)
+    }
+
+    pub(crate) fn archive_count(&self, data: &Path) -> io::Result<usize> {
+        Ok(self
+            .archive_candidates(data)?
+            .into_iter()
+            .filter(|row| matches!(row.status, ArchiveStatus::Ready(_)))
+            .count())
+    }
+
     pub(crate) fn archive_candidates(&self, data: &Path) -> io::Result<Vec<ArchiveCandidate>> {
         let activity = self.open_activity_lock(data)?;
         let idle = activity.try_lock().is_ok();
+        // Only the final archive needs an exclusive lock during Git operations.
+        drop(activity);
         self.visible_checkouts(data).map(|rows| {
             rows.into_iter()
                 .enumerate()
@@ -650,6 +667,8 @@ impl Project {
                 .as_ref()
                 .is_some_and(|path| self.imported_checkouts.contains(path));
             if !self.preferences.hide_external || managed.is_some() || imported {
+                row.managed = managed.is_some();
+                row.imported = imported;
                 row.name = managed.and_then(|managed| managed.name);
                 rows.push(row);
             }
@@ -922,6 +941,7 @@ pub(crate) fn clone_project_in(
         ));
     }
     let destination = parent.canonicalize()?.join(name);
+    crate::git::validate_checkout_root(&destination)?;
     crate::git::clone_repository(source, &destination, cancelled)?;
     register_in(data, &destination)
 }

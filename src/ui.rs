@@ -401,6 +401,29 @@ impl Workspace {
                                 cx.notify();
                             })),
                     )
+                    .when_some(
+                        self.archive_counts
+                            .get(&id)
+                            .copied()
+                            .filter(|count| *count > 0),
+                        |row, count| {
+                            let project = project.clone();
+                            row.child(
+                                icon_control(
+                                    SharedString::from(format!("scan-{id}")),
+                                    LucideIcon::Archive,
+                                    "Revisar sugestões",
+                                )
+                                .label(count.to_string())
+                                .tooltip("Revisar sugestões de arquivamento")
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.review_archive_batch(project.clone(), window, cx)
+                                    },
+                                )),
+                            )
+                        },
+                    )
                     .child(
                         icon_control(
                             SharedString::from(format!("project-menu-{id}")),
@@ -567,19 +590,47 @@ impl Workspace {
                 .unwrap_or_else(|| branch.rsplit('/').next().unwrap_or(&branch).to_owned())
         };
         let available = !checkout.bare && !checkout.prunable;
-        let can_archive = index > 0 && !checkout.locked;
+        let can_archive = checkout.managed && !checkout.locked;
         let accounts = self.accounts.clone();
-        div()
+        let sessions = self
+            .layout
+            .checkout_sessions
+            .iter()
+            .filter(|session| {
+                session.project == id && project.current_checkout(&session.path) == checkout.path
+            })
+            .filter_map(|session| {
+                self.agent(&session.account)
+                    .map(|account| (session, account))
+            })
+            .collect::<Vec<_>>();
+        let active = self.checkout_terminal_is_active(&checkout.path)
+            || sessions.iter().any(|(session, account)| {
+                self.layout.active_checkouts.get(&account.id) == Some(&session.id)
+                    && matches!(&self.active, Some(Tab::Agent(current)) if current == &account.id)
+            });
+        let badge = if !available {
+            Some("Ausente")
+        } else if checkout.locked {
+            Some("Bloqueado")
+        } else if index == 0 {
+            Some("Principal")
+        } else if checkout.imported {
+            Some("Importado")
+        } else if !checkout.managed {
+            Some("Externo")
+        } else {
+            None
+        };
+        let title = if index == 0 {
+            project.name.clone()
+        } else {
+            label
+        };
+        let header = div()
             .flex()
             .items_center()
             .gap_1()
-            .rounded_md()
-            .bg(rgb(if self.checkout_terminal_is_active(&checkout.path) {
-                SELECTED
-            } else {
-                SURFACE
-            }))
-            .mb_1()
             .child(
                 div()
                     .id(SharedString::from(format!("checkout-{id}-{index}")))
@@ -587,18 +638,51 @@ impl Workspace {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .flex_col()
+                    .items_start()
+                    .gap_1()
                     .px_2()
                     .py_1()
                     .text_xs()
-                    .child(div().truncate().child(label))
                     .child(
                         div()
-                            .max_w(px(85.))
-                            .truncate()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .w_full()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .when_some(badge, |row, badge| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .rounded_sm()
+                                        .px_1()
+                                        .bg(rgb(CHROME))
+                                        .text_size(px(10.))
+                                        .text_color(rgb(MUTED))
+                                        .child(badge),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .w_full()
+                            .items_center()
                             .text_color(rgb(MUTED))
-                            .child(branch),
+                            .child(
+                                Icon::default()
+                                    .path(LucideIcon::GitBranch.asset_path())
+                                    .size(px(11.)),
+                            )
+                            .child(div().truncate().child(branch)),
                     )
                     .when(available, |row| {
                         row.cursor_pointer()
@@ -614,7 +698,36 @@ impl Workspace {
                     }),
             )
             .when(available, |row| {
-                row.child(
+                let default_agent = project
+                    .preferences
+                    .default_agent
+                    .as_ref()
+                    .or(self.layout.primary.as_ref())
+                    .and_then(|id| self.agent(id));
+                row.when_some(default_agent, |row, agent| {
+                    let path = checkout.path.clone();
+                    let account_id = agent.id.clone();
+                    row.child(
+                        icon_control(
+                            SharedString::from(format!("checkout-agent-{id}-{index}")),
+                            LucideIcon::Bot,
+                            "Abrir agente padrão",
+                        )
+                        .tooltip(format!("Abrir {}", agent.name))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open_checkout_agent(
+                                    id,
+                                    path.clone(),
+                                    account_id.clone(),
+                                    window,
+                                    cx,
+                                );
+                            },
+                        )),
+                    )
+                })
+                .child(
                     icon_control(
                         SharedString::from(format!("checkout-menu-{id}-{index}")),
                         LucideIcon::Ellipsis,
@@ -709,6 +822,50 @@ impl Workspace {
                         },
                     ),
                 )
+            });
+        div()
+            .mb_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(if active { MUTED } else { BORDER }))
+            .bg(rgb(if active { SELECTED } else { SURFACE }))
+            .child(header)
+            .when(available, |card| {
+                card.children(sessions.into_iter().map(|(session, account)| {
+                    let account_id = account.id.clone();
+                    let path = checkout.path.clone();
+                    let live = self.layout.active_checkouts.get(&account_id) == Some(&session.id)
+                        && matches!(self.agents.get(&account_id), Some(AgentState::Ready { .. }));
+                    div()
+                        .id(SharedString::from(format!(
+                            "checkout-session-{}",
+                            session.id
+                        )))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .hover(|row| row.bg(rgb(HOVER)))
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(if live {
+                            SUCCESS
+                        } else {
+                            MUTED
+                        })))
+                        .child(div().truncate().child(account.name.clone()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_checkout_agent(
+                                id,
+                                path.clone(),
+                                account_id.clone(),
+                                window,
+                                cx,
+                            )
+                        }))
+                }))
             })
     }
 

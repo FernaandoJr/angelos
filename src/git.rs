@@ -96,6 +96,8 @@ pub(crate) fn clone_repository(
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Checkout {
+    pub(crate) managed: bool,
+    pub(crate) imported: bool,
     pub(crate) path: PathBuf,
     pub(crate) name: Option<String>,
     pub(crate) head: Option<String>,
@@ -108,6 +110,8 @@ pub(crate) struct Checkout {
 
 fn command(cwd: &Path, args: &[impl AsRef<OsStr>]) -> Command {
     let mut command = Command::new("git");
+    #[cfg(windows)]
+    command.args(["-c", "core.longpaths=true"]);
     command
         .current_dir(cwd)
         .args(args)
@@ -622,6 +626,26 @@ impl Repository {
     }
 }
 
+// Git for Windows still spawns helpers with a MAX_PATH-limited working directory.
+pub(crate) fn validate_checkout_root(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if git_argument_path(path)
+        .join(".git")
+        .to_string_lossy()
+        .encode_utf16()
+        .count()
+        >= 260
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "O caminho da raiz do checkout é longo demais para o Git no Windows. Escolha uma pasta mais curta.",
+        ));
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
 fn git_argument_path(path: &Path) -> std::borrow::Cow<'_, Path> {
     #[cfg(windows)]
     if let Some(path) = path.to_str() {
@@ -686,6 +710,8 @@ fn parse_checkouts(output: &[u8]) -> io::Result<Vec<Checkout>> {
                 return Err(invalid_output());
             }
             current = Some(Checkout {
+                managed: false,
+                imported: false,
                 name: None,
                 path: native_path(value)?,
                 head: None,
@@ -808,6 +834,165 @@ mod tests {
             run(path, &["rev-parse", "HEAD"])?,
             run(&repo, &["rev-parse", "HEAD"])?
         );
+        Ok(())
+    }
+
+    fn fixture_project(root: &Path) -> io::Result<crate::projects::Project> {
+        let repo = root.join("repository");
+        std::fs::create_dir(&repo)?;
+        run(&repo, &["init", "-q"])?;
+        run(
+            &repo,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "first",
+            ],
+        )?;
+        crate::projects::register_in(&root.join("data"), &repo)
+    }
+
+    #[test]
+    fn archive_suggestions_are_advisory_and_project_scoped() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let project = fixture_project(fixture.path())?;
+        assert!(!project.scan_enabled(false));
+        assert!(project.scan_enabled(true));
+        let second = fixture.path().join("other");
+        std::fs::create_dir(&second)?;
+        run(&second, &["init", "-q"])?;
+        let other = crate::projects::register_in(&data, &second)?;
+        let prefs = crate::projects::ProjectPreferences {
+            scan_workspaces: Some(true),
+            default_agent: Some("test-agent".into()),
+            ..Default::default()
+        };
+        crate::projects::update_preferences_in(&data, project.id, project.name.clone(), prefs)?;
+        let projects = crate::projects::update_preferences_in(
+            &data,
+            other.id,
+            other.name,
+            crate::projects::ProjectPreferences {
+                scan_workspaces: Some(false),
+                ..Default::default()
+            },
+        )?;
+        let selected = projects.iter().find(|p| p.id == project.id).unwrap();
+        assert!(selected.scan_enabled(false));
+        assert_eq!(
+            selected.preferences.default_agent.as_deref(),
+            Some("test-agent")
+        );
+        let other = projects.iter().find(|p| p.id == other.id).unwrap();
+        assert!(!other.scan_enabled(true));
+        assert!(other.preferences.default_agent.is_none());
+        let rows = selected.create_checkout_in(&data, "review", Some("HEAD"), None)?;
+        assert!(rows[1].managed);
+        assert_eq!(selected.archive_count(&data)?, 1);
+        let guard = selected.session_guard(&data)?;
+        assert_eq!(selected.archive_count(&data)?, 0);
+        drop(guard);
+        std::fs::write(rows[1].path.join("untracked"), "keep")?;
+        assert_eq!(selected.archive_count(&data)?, 0);
+        assert!(selected.recovery_list(&data)?.is_empty());
+        assert!(rows[1].path.join("untracked").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_creation_and_archive_have_one_winner() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let project = fixture_project(fixture.path())?;
+        let plan = project.preview_creation(&data, "same", Some("HEAD"), None)?;
+        let path = plan.workspace.path.clone();
+        let race = |operation: &(dyn Fn() -> bool + Sync)| {
+            let barrier = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                let run = || {
+                    barrier.wait();
+                    operation()
+                };
+                let other = scope.spawn(run);
+                assert_ne!(run(), other.join().unwrap());
+            });
+        };
+        race(&|| {
+            project
+                .create_reviewed_checkout(&data, plan.clone())
+                .is_ok()
+        });
+        assert_eq!(project.checkouts()?.len(), 2);
+        let reviewed = project.archive_preview(&data, &path)?;
+        race(&|| project.archive_checkout(&data, &reviewed).is_ok());
+        assert_eq!(project.checkouts()?.len(), 1);
+        assert_eq!(project.recovery_list(&data)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn replacement_worktree_with_identical_branch_and_head_is_preserved() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let project = fixture_project(fixture.path())?;
+        let rows = project.create_checkout_in(&data, "same", Some("HEAD"), None)?;
+        let path = &rows[1].path;
+        let reviewed = project.archive_preview(&data, path)?;
+        let repo = Repository::discover(&project.primary_checkout)?;
+        repo.remove_checkout(path)?;
+        repo.add_checkout(path, "same", None, "external")?;
+        repo.unlock_checkout(path)?;
+        assert!(project.archive_checkout(&data, &reviewed).is_err());
+        assert!(path.join(".git").exists());
+        assert_eq!(repo.checkouts()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn long_unicode_paths_support_stage_and_restore() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let mut project = fixture_project(fixture.path())?;
+        let mut destination = fixture.path().join("trabalho do João");
+        for _ in 0..8 {
+            destination.push("pasta com um nome extenso");
+        }
+        #[cfg(windows)]
+        {
+            project.preferences.worktree_root = Some(destination.clone());
+            let error = project
+                .create_checkout_in(&data, "unicode", Some("HEAD"), None)
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(!destination.exists());
+            assert_eq!(project.checkouts()?.len(), 1);
+        }
+        project.preferences.worktree_root = Some(fixture.path().join("trabalho do João"));
+        let rows = project.create_checkout_in(&data, "unicode", Some("HEAD"), None)?;
+        let path = &rows[1].path;
+        let file = destination
+            .strip_prefix(fixture.path())
+            .unwrap()
+            .join("ação.txt");
+        assert!(path.join(&file).to_string_lossy().len() > 260);
+        std::fs::create_dir_all(path.join(&file).parent().unwrap())?;
+        std::fs::write(path.join(&file), "conteúdo")?;
+        apply_change(path, ChangeAction::Stage(file.clone()))?;
+        assert!(changes(path, None)?.files[0].staged);
+        apply_change(path, ChangeAction::Unstage(file.clone()))?;
+        std::fs::remove_file(path.join(file))?;
+        let reviewed = project.archive_preview(&data, path)?;
+        project.archive_checkout(&data, &reviewed)?;
+        project.restore_checkout(&data, &project.recovery_list(&data)?[0])?;
+        assert_eq!(project.resolve_checkout(path)?, reviewed.path);
         Ok(())
     }
 
@@ -1195,6 +1380,7 @@ mod tests {
             base: Some("work/new".into()),
             worktree_root: Some(custom_root.clone()),
             branch_prefix: Some("task/".into()),
+            ..Default::default()
         };
         let projects = crate::projects::update_preferences_in(
             &data,

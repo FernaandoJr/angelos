@@ -35,6 +35,7 @@ pub(crate) enum UsageDisplay {
 pub struct WorkspaceState {
     pub(crate) selected_project: Option<uuid::Uuid>,
     pub(crate) selected_checkout: Option<PathBuf>,
+    pub(crate) scan_workspaces: bool,
     pub(crate) git_panel_open: Option<bool>,
     pub(crate) checkout_sessions: Vec<CheckoutSession>,
     pub(crate) active_checkouts: std::collections::HashMap<AccountId, uuid::Uuid>,
@@ -377,6 +378,7 @@ mod tests {
             selected_project: Some(checkout.project),
             selected_checkout: Some(checkout.path.clone()),
             git_panel_open: Some(true),
+            scan_workspaces: true,
             active_checkouts: [(checkout.account.clone(), checkout.id)].into(),
             checkout_sessions: vec![checkout.clone()],
             primary: Some(accounts[1].id.clone()),
@@ -411,6 +413,7 @@ mod tests {
         assert_eq!(restored.selected_project, state.selected_project);
         assert_eq!(restored.selected_checkout, state.selected_checkout);
         assert_eq!(restored.git_panel_open, Some(true));
+        assert!(restored.scan_workspaces);
         assert_eq!(restored.active_checkouts, state.active_checkouts);
         assert_eq!(restored.checkout_sessions[0].path, checkout.path);
         assert_eq!(restored.tabs, ["second", "first"]);

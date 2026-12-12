@@ -97,6 +97,10 @@ pub(crate) struct Workspace {
     pub(crate) project_preferences_inputs: [Entity<InputState>; 4],
     pub(crate) saving_project: bool,
     pub(crate) hide_external_worktrees: bool,
+    pub(crate) project_scan: Option<bool>,
+    pub(crate) project_agent: Option<AccountId>,
+    pub(crate) archive_counts: std::collections::HashMap<Uuid, usize>,
+    scan_task: Option<Task<()>>,
     pub(crate) project_checkouts:
         std::collections::HashMap<Uuid, Result<Vec<crate::git::Checkout>, String>>,
     pub(crate) history_search: Entity<InputState>,
@@ -220,6 +224,10 @@ impl Workspace {
                 project_preferences_inputs,
                 saving_project: false,
                 hide_external_worktrees: false,
+                project_scan: None,
+                project_agent: None,
+                archive_counts: Default::default(),
+                scan_task: None,
                 git_preview: None,
                 git_mutating: false,
                 git_panel_open: layout
@@ -268,6 +276,7 @@ impl Workspace {
         entity.update(cx, |this, cx| {
             Self::watch_usage(window, cx).detach();
             Self::watch_git_turns(window, cx).detach();
+            this.schedule_workspace_scans(cx);
             Self::watch_notifications(window, cx).detach();
             this.check_updates(true, window, cx);
             if let Some(project) = this
@@ -452,6 +461,58 @@ impl Workspace {
                     .await;
             }
         })
+    }
+
+    pub(crate) fn schedule_workspace_scans(&mut self, cx: &mut Context<Self>) {
+        // Dropping the previous task also invalidates any results from its old preferences.
+        self.scan_task = None;
+        self.archive_counts.clear();
+        let projects = self
+            .projects
+            .iter()
+            .filter(|project| project.scan_enabled(self.layout.scan_workspaces))
+            .cloned()
+            .collect::<Vec<_>>();
+        if projects.is_empty() {
+            return;
+        }
+        self.scan_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                for project in &projects {
+                    let id = project.id;
+                    let target = project.clone();
+                    let started = std::time::Instant::now();
+                    let count = cx
+                        .background_spawn(async move {
+                            target.archive_count(&crate::platform::data_dir()?)
+                        })
+                        .await;
+                    if this
+                        .update(cx, |this, cx| {
+                            diagnostics::event(
+                                "projects.archive.scan",
+                                json!({
+                                    "project": id, "elapsed_ms": started.elapsed().as_millis(),
+                                    "ok": count.is_ok(), "eligible": count.as_ref().ok()
+                                }),
+                            );
+                            if let Ok(n) = count {
+                                this.archive_counts.insert(id, n);
+                            } else {
+                                this.archive_counts.remove(&id);
+                            }
+                            cx.notify();
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(3600))
+                    .await;
+            }
+        }));
     }
 
     fn watch_git_turns(window: &Window, cx: &mut Context<Self>) -> Task<()> {
@@ -1026,6 +1087,8 @@ impl Workspace {
         self.editing_project = Some(project.id);
         let prefs = &project.preferences;
         self.hide_external_worktrees = prefs.hide_external;
+        self.project_scan = prefs.scan_workspaces;
+        self.project_agent.clone_from(&prefs.default_agent);
         let root = prefs
             .worktree_root
             .as_ref()
@@ -1052,6 +1115,8 @@ impl Workspace {
             .map(|input| input.read(cx).value().trim().to_owned());
         let preferences = crate::projects::ProjectPreferences {
             hide_external: self.hide_external_worktrees,
+            scan_workspaces: self.project_scan,
+            default_agent: self.project_agent.clone(),
             base: (!base.is_empty()).then_some(base),
             worktree_root: (!root.is_empty()).then(|| PathBuf::from(root)),
             branch_prefix: (!prefix.is_empty()).then_some(prefix),
@@ -1073,6 +1138,7 @@ impl Workspace {
                 match result {
                     Ok(projects) => {
                         this.projects = projects;
+                        this.schedule_workspace_scans(cx);
                         this.editing_project = None;
                         this.error = None;
                         if let Some(project) = this
@@ -1165,6 +1231,7 @@ impl Workspace {
                             .find(|row| row.branch.as_deref() == Some(created_branch.as_str()))
                             .map(|row| row.path.clone());
                         this.project_checkouts.insert(id, Ok(checkouts));
+                        this.schedule_workspace_scans(cx);
                         this.worktree_form = None;
                         this.worktree_branch
                             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -1211,6 +1278,7 @@ impl Workspace {
                 match result {
                     Ok(projects) => {
                         this.projects = projects;
+                        this.schedule_workspace_scans(cx);
                         this.error = None;
                         if let Some(project) = this
                             .projects
@@ -1364,6 +1432,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.archive_busy = false;
+                this.schedule_workspace_scans(cx);
                 match result {
                     Ok(rows) => {
                         if this.layout.selected_checkout.as_ref().is_some_and(|path| {
@@ -1466,6 +1535,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.archive_busy = false;
+                this.schedule_workspace_scans(cx);
                 diagnostics::event(
                     "projects.archive.finished",
                     json!({"project": project.id, "restore": restoring, "ok": result.is_ok()}),
@@ -1878,6 +1948,7 @@ impl Workspace {
                     match result {
                         Ok((project, projects)) => {
                             this.projects = projects;
+                            this.schedule_workspace_scans(cx);
                             this.select_project(project, window, cx);
                         }
                         Err(error) => this.error = Some(error),
@@ -1917,6 +1988,7 @@ impl Workspace {
                 match result {
                     Ok((project, projects)) => {
                         this.projects = projects;
+                        this.schedule_workspace_scans(cx);
                         this.error = None;
                         this.select_project(project, window, cx);
                     }
@@ -1955,6 +2027,7 @@ impl Workspace {
                 match result {
                     Ok((project, projects)) => {
                         this.projects = projects;
+                        this.schedule_workspace_scans(cx);
                         this.error = None;
                         this.git_preview = None;
                         this.select_project(project.clone(), window, cx);
@@ -1980,6 +2053,7 @@ impl Workspace {
                 match result {
                     Ok(projects) => {
                         this.projects = projects;
+                        this.schedule_workspace_scans(cx);
                         this.error = None;
                         if this.selected_project == Some(id) {
                             this.selected_project = None;

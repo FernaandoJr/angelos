@@ -3,6 +3,7 @@ use gpui_kit::component::{
     Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::Input,
+    menu::{DropdownMenu, PopupMenuItem},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
@@ -379,6 +380,18 @@ impl Workspace {
                                                 },
                                             ),
                                         )
+                                    .child(self.project_agent_setting(cx))
+                                    .child(setting_row("Revisar workspaces a cada hora", "Só sugere candidatos. O arquivamento exige confirmação.")
+                                        .child(div().flex().gap_1().children([
+                                            (None, if self.layout.scan_workspaces { "Herdar (sim)" } else { "Herdar (não)" }),
+                                            (Some(true), "Sim"), (Some(false), "Não")
+                                        ].into_iter().map(|(value, label)| {
+                                            choice(label, self.project_scan == value).label(label)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.project_scan = value;
+                                                    cx.notify();
+                                                }))
+                                        }))))
                                     .child(setting_row("Worktrees externos", "Controla a exibição neste projeto.")
                                         .child(choice("hide-external-worktrees", self.hide_external_worktrees)
                                             .label(if self.hide_external_worktrees { "Ocultos" } else { "Visíveis" })
@@ -578,6 +591,51 @@ impl Workspace {
                                         })),
                                 ),
                         )
+                }),
+        )
+    }
+
+    fn project_agent_setting(&self, cx: &Context<Self>) -> Div {
+        let target = cx.weak_entity();
+        let label = match self.project_agent.as_ref() {
+            Some(id) => self
+                .agent(id)
+                .map(|agent| agent.name.clone())
+                .unwrap_or_else(|| "Conta indisponível".to_owned()),
+            None => self
+                .layout
+                .primary
+                .as_ref()
+                .and_then(|id| self.agent(id))
+                .map(|agent| format!("Principal · {}", agent.name))
+                .unwrap_or_else(|| "Usar principal".to_owned()),
+        };
+        let options = std::iter::once((None, "Usar principal".to_owned()))
+            .chain(
+                self.accounts
+                    .iter()
+                    .map(|agent| (Some(agent.id.clone()), agent.name.clone())),
+            )
+            .collect::<Vec<_>>();
+        setting_row(
+            "Agente padrão",
+            "Atalho no cartão do workspace. Mantém a conversa desta conta.",
+        )
+        .child(
+            crate::ui::action_button("project-default-agent")
+                .small()
+                .label(label)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    options.iter().fold(menu, |menu, (id, name)| {
+                        let id = id.clone();
+                        let target = target.clone();
+                        menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                            let _ = target.update(cx, |this, cx| {
+                                this.project_agent.clone_from(&id);
+                                cx.notify();
+                            });
+                        }))
+                    })
                 }),
         )
     }
@@ -918,6 +976,13 @@ impl Workspace {
                         ),
                     ),
                 )
+                .child(setting_row("Revisar workspaces a cada hora", "Mostra sugestões de arquivamento na barra lateral. O projeto pode substituir este padrão.")
+                    .child(choice("scan-workspaces", self.layout.scan_workspaces)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.layout.scan_workspaces = !this.layout.scan_workspaces;
+                            this.schedule_workspace_scans(cx);
+                            this.persist(cx);
+                        }))))
                 .into_any_element(),
             SettingsPage::Appearance => section("Barra de status")
                 .child(
