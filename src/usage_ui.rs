@@ -240,6 +240,10 @@ impl Workspace {
                     .find(|window| window.window_duration_mins == Some(minutes))
             })
         };
+        let short = find_window(300);
+        let short_idle = short
+            .zip(limits)
+            .is_some_and(|(window, limits)| window.is_idle_estimate(limits.observed_at));
         let id = account.id.clone();
         let workspace = workspace.clone();
         let popover = popover.clone();
@@ -309,16 +313,18 @@ impl Workspace {
                             }),
                     )
                     .child(usage_window(
-                        find_window(300),
+                        short,
                         self.usage_now,
                         self.layout.usage_display,
                         stale,
+                        short_idle,
                     ))
                     .child(usage_window(
                         find_window(10_080),
                         self.usage_now,
                         self.layout.usage_display,
                         stale,
+                        false,
                     )),
             )
             .on_click(move |_, window, cx| {
@@ -374,7 +380,13 @@ fn plan_label(plan: &str) -> String {
     }
 }
 
-fn usage_window(window: Option<&LimitWindow>, now: u64, display: UsageDisplay, stale: bool) -> Div {
+fn usage_window(
+    window: Option<&LimitWindow>,
+    now: u64,
+    display: UsageDisplay,
+    stale: bool,
+    idle: bool,
+) -> Div {
     let column = div()
         .w(LIMIT_COLUMN)
         .flex_shrink_0()
@@ -419,7 +431,9 @@ fn usage_window(window: Option<&LimitWindow>, now: u64, display: UsageDisplay, s
                 ),
         )
         .when_some(window.resets_at, |column, reset| {
-            let caption = if reset <= now {
+            let caption = if idle {
+                "Sem janela ativa".to_owned()
+            } else if reset <= now {
                 "Renovando".to_owned()
             } else {
                 short_duration(reset - now)

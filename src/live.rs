@@ -1124,9 +1124,22 @@ pub(crate) fn read_rate_limits(home: &Path) -> io::Result<Value> {
 }
 
 pub(crate) fn read_inactive_profile_limits(home: &Path) -> io::Result<Value> {
+    with_profile_server(home, Duration::from_secs(8), |rpc| {
+        rpc.call("account/rateLimits/read", Value::Null)
+    })
+}
+
+fn with_profile_server<T: Send + 'static>(
+    home: &Path,
+    timeout: Duration,
+    action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
     let mut command = accounts::codex(home);
-    command.args(["app-server", "--listen", "stdio://"])
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command
+        .args(["app-server", "--listen", "stdio://"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1135,18 +1148,32 @@ pub(crate) fn read_inactive_profile_limits(home: &Path) -> io::Result<Value> {
     let mut child = command.spawn()?;
     let result = (|| {
         #[cfg(windows)]
-        let _job = crate::platform::attach_kill_on_close_job(&child)?;
-        let input = child.stdin.take().ok_or_else(|| io::Error::other("Entrada do Codex indisponível."))?;
-        let output = child.stdout.take().ok_or_else(|| io::Error::other("Saída do Codex indisponível."))?;
+        let job = crate::platform::attach_kill_on_close_job(&child)?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("Entrada do Codex indisponível."))?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("Saída do Codex indisponível."))?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let worker = std::thread::Builder::new().name("angelos-usage-probe".into()).spawn(move || {
-            let _ = sender.send(read_limits_over_stdio(input, io::BufReader::new(output)));
-        })?;
-        let result = receiver.recv_timeout(Duration::from_secs(8))
+        let worker = std::thread::Builder::new()
+            .name("angelos-background-codex".into())
+            .spawn(move || {
+                let result =
+                    Rpc::over_stdio(input, io::BufReader::new(output), Instant::now() + timeout)
+                        .and_then(|mut rpc| action(&mut rpc));
+                let _ = sender.send(result);
+            })?;
+        let result = receiver
+            .recv_timeout(timeout)
             .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))
             .and_then(|result| result);
         let _ = child.kill();
         let _ = child.wait();
+        #[cfg(windows)]
+        drop(job);
         let _ = worker.join();
         result
     })();
@@ -1155,117 +1182,141 @@ pub(crate) fn read_inactive_profile_limits(home: &Path) -> io::Result<Value> {
     result
 }
 
-fn read_limits_over_stdio(mut input: impl Write, mut output: impl BufRead) -> io::Result<Value> {
-    fn response(output: &mut impl BufRead, id: u64) -> io::Result<Value> {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if output.read_line(&mut line)? == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "O Codex encerrou a consulta de uso."));
-            }
-            if let Ok(packet) = serde_json::from_str::<Value>(&line) && packet["id"] == id {
-                if packet.get("error").is_some() {
-                    return Err(io::Error::other("O Codex rejeitou a consulta de uso."));
-                }
-                return Ok(packet["result"].clone());
-            }
-        }
-    }
-    writeln!(input, "{}", json!({
-        "jsonrpc":"2.0", "id":1, "method":"initialize",
-        "params":{"clientInfo":{"name":"angelos","version":env!("CARGO_PKG_VERSION")}}
-    }))?;
-    input.flush()?;
-    response(&mut output, 1)?;
-    writeln!(input, "{}", json!({"jsonrpc":"2.0","method":"initialized"}))?;
-    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read"}))?;
-    input.flush()?;
-    response(&mut output, 2)
-}
-
 pub(crate) struct CodexAutomaticWindow;
 
 impl crate::automatic_window::Connector for CodexAutomaticWindow {
     fn policy(&self) -> crate::automatic_window::WindowPolicy {
-        crate::automatic_window::WindowPolicy { short_minutes: 300, longer_minutes: 10_080 }
+        crate::automatic_window::WindowPolicy {
+            short_minutes: 300,
+            longer_minutes: 10_080,
+        }
     }
 
     fn check(
         &self,
         home: &Path,
-        expected_expiry: Option<u64>,
+        check: crate::automatic_window::WindowCheck,
         deadline: u64,
     ) -> io::Result<crate::automatic_window::Outcome> {
-        use crate::automatic_window::{self, Outcome};
-        let endpoint = live_endpoint(home)?;
+        use crate::automatic_window::{Outcome, WindowCheck};
+        let endpoint = match live_endpoint(home) {
+            Ok(endpoint) => endpoint,
+            Err(_) if matches!(check, WindowCheck::Immediate(_)) => {
+                let profile = home.to_owned();
+                return with_profile_server(home, Duration::from_secs(50), move |rpc| {
+                    run_window_check(rpc, &profile, check, deadline)
+                });
+            }
+            Err(error) => return Err(error),
+        };
         let mut rpc = Rpc::connect(&endpoint)?;
         let binding = endpoint.binding_lock()?;
-        let active = endpoint.active_thread()?;
-        let state = rpc.call("thread/read", json!({"threadId": active, "includeTurns": false}))?;
-        if state["thread"]["status"]["type"] != "idle" {
+        if let Some(active) = read_thread_id(&endpoint.active_thread_path())? {
+            let state = rpc.call(
+                "thread/read",
+                json!({"threadId": active, "includeTurns": false}),
+            )?;
+            if state["thread"]["status"]["type"] == "active" {
+                return Ok(Outcome::Busy);
+            }
+        } else if check == WindowCheck::Scheduled {
             return Ok(Outcome::Busy);
         }
-        let response = rpc.call("account/rateLimits/read", Value::Null)?;
-        let limits = response["rateLimitsByLimitId"].get("codex").unwrap_or(&response["rateLimits"]);
-        let windows = [&limits["primary"], &limits["secondary"]]
-            .into_iter()
-            .filter_map(|raw| serde_json::from_value(raw.clone()).ok());
-        let now = crate::usage::now();
-        let expiry = match automatic_window::assess(self.policy(), windows, expected_expiry, now) {
-            Ok(expiry) => expiry,
-            Err(outcome) => return Ok(outcome),
-        };
-        if now >= deadline {
-            return Ok(Outcome::Unconfirmed);
-        }
-        if !automatic_window::reserve(home, expiry)? {
-            return Ok(Outcome::AlreadyAttempted);
-        }
         drop(binding);
-        let attempt = (|| {
-            let directory = tempfile::tempdir()?;
-            rpc.deadline = Instant::now() + Duration::from_secs(10);
-            let response = rpc.call("thread/start", json!({
+        run_window_check(&mut rpc, home, check, deadline)
+    }
+}
+
+fn run_window_check(
+    rpc: &mut Rpc<'_>,
+    home: &Path,
+    check: crate::automatic_window::WindowCheck,
+    deadline: u64,
+) -> io::Result<crate::automatic_window::Outcome> {
+    use crate::automatic_window::Connector;
+    use crate::automatic_window::{self, Outcome};
+    rpc.deadline = Instant::now() + Duration::from_secs(4);
+    let response = rpc.call("account/rateLimits/read", Value::Null)?;
+    let limits = response["rateLimitsByLimitId"]
+        .get("codex")
+        .unwrap_or(&response["rateLimits"]);
+    let windows = [&limits["primary"], &limits["secondary"]]
+        .into_iter()
+        .filter_map(|raw| serde_json::from_value(raw.clone()).ok());
+    let now = crate::usage::now();
+    let expiry = match automatic_window::assess(CodexAutomaticWindow.policy(), windows, check, now)
+    {
+        Ok(expiry) => expiry,
+        Err(outcome) => return Ok(outcome),
+    };
+    if now >= deadline {
+        return Ok(Outcome::Unconfirmed);
+    }
+    let attempt = (|| {
+        let directory = tempfile::tempdir()?;
+        rpc.deadline = Instant::now() + Duration::from_secs(10);
+        let response = rpc.call(
+            "thread/start",
+            json!({
                 "cwd": directory.path(),
                 "ephemeral": true,
                 "approvalPolicy": "never",
                 "sandbox": "read-only",
                 "developerInstructions": "Reply only with OK. Do not use tools or read any files."
-            }))?;
-            let thread = response["thread"]["id"].as_str()
-                .ok_or_else(|| io::Error::other("O Codex não retornou a conversa temporária."))?;
-            let result = if response["thread"]["ephemeral"] == true {
-                if crate::usage::now() < deadline {
-                    rpc.run_automatic_window_turn(thread)
-                } else {
-                    Err(io::Error::new(io::ErrorKind::TimedOut, "O horário da checagem passou."))
-                }
-            } else {
+            }),
+        )?;
+        let thread = response["thread"]["id"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("O Codex não retornou a conversa temporária."))?;
+        let result = (|| {
+            if response["thread"]["ephemeral"] != true {
                 let _ = rpc.call("thread/archive", json!({"threadId": thread}));
-                Err(io::Error::other("Esta versão do Codex não confirmou uma conversa efêmera."))
-            };
-            rpc.deadline = Instant::now() + Duration::from_secs(2);
-            let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread}));
-            drop(rpc);
-            let refreshed = crate::usage::refresh(home, true);
-            diagnostics::event("usage.automatic_window.finished", json!({
-                "profile": diagnostics::profile(home), "window_end": expiry,
-                "turn_completed": result.is_ok(), "usage_refreshed": refreshed.is_ok(),
-            }));
-            result
-        })();
-        Ok(match attempt {
-            Ok(()) => Outcome::Completed,
-            Err(error) => {
-                diagnostics::event("usage.automatic_window.turn_failed", json!({
-                    "profile": diagnostics::profile(home),
-                    "window_end": expiry,
-                    "error_kind": format!("{:?}", error.kind()),
-                }));
-                Outcome::Failed
+                return Err(io::Error::other(
+                    "Esta versão do Codex não confirmou uma conversa efêmera.",
+                ));
             }
-        })
-    }
+            let now = crate::usage::now();
+            if now >= deadline {
+                Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "O horário da checagem passou.",
+                ))
+            } else if automatic_window::reserve(home, expiry, now)? {
+                rpc.run_automatic_window_turn(thread)
+                    .map(|()| Outcome::Completed)
+            } else {
+                Ok(Outcome::AlreadyAttempted)
+            }
+        })();
+        rpc.deadline = Instant::now() + Duration::from_secs(2);
+        let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread}));
+        rpc.deadline = Instant::now() + Duration::from_secs(4);
+        let refreshed = crate::usage::refresh_with(home, true, |_| {
+            rpc.call("account/rateLimits/read", Value::Null)
+        });
+        diagnostics::event(
+            "usage.automatic_window.finished",
+            json!({
+                "profile": diagnostics::profile(home), "due_at": expiry,
+                "turn_completed": matches!(&result, Ok(Outcome::Completed)), "usage_refreshed": refreshed.is_ok(),
+            }),
+        );
+        result
+    })();
+    Ok(match attempt {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            diagnostics::event(
+                "usage.automatic_window.turn_failed",
+                json!({
+                    "profile": diagnostics::profile(home),
+                    "due_at": expiry,
+                    "error_kind": format!("{:?}", error.kind()),
+                }),
+            );
+            Outcome::Failed
+        }
+    })
 }
 
 pub(crate) fn usage_thread(home: &Path) -> Option<String> {
@@ -1364,7 +1415,7 @@ fn queue_head(directory: &Path) -> io::Result<Option<PathBuf>> {
 
 fn wait_to_send(
     endpoint: &Endpoint,
-    rpc: &mut Rpc,
+    rpc: &mut Rpc<'_>,
     thread: &str,
     binding: fs::File,
     control: Option<&crate::mcp::DelegationControl>,
@@ -1601,15 +1652,23 @@ fn confirmed_interruption(endpoint: &Endpoint, thread: &str, turn_id: &str) -> b
         })
 }
 
-fn thread_is_active(rpc: &mut Rpc, thread: &str) -> io::Result<bool> {
+fn thread_is_active(rpc: &mut Rpc<'_>, thread: &str) -> io::Result<bool> {
     let state = rpc.call(
         "thread/read",
         json!({"threadId": thread, "includeTurns": false}),
     )?;
     Ok(state["thread"]["status"]["type"] == "active")
 }
-struct Rpc {
-    socket: WebSocket<TcpStream>,
+enum RpcTransport<'a> {
+    Socket(Box<WebSocket<TcpStream>>),
+    Stdio {
+        input: Box<dyn Write + 'a>,
+        output: Box<dyn BufRead + 'a>,
+    },
+}
+
+struct Rpc<'a> {
+    transport: RpcTransport<'a>,
     next_id: u64,
     deadline: Instant,
 }
@@ -1640,14 +1699,14 @@ fn connect_socket(endpoint: &Endpoint) -> io::Result<WebSocket<TcpStream>> {
     Ok(socket)
 }
 
-impl Rpc {
+impl<'a> Rpc<'a> {
     fn run_automatic_window_turn(&mut self, thread: &str) -> io::Result<()> {
         self.deadline = Instant::now() + Duration::from_secs(25);
         self.next_id += 1;
         let request = self.next_id;
         self.write(json!({
             "jsonrpc": "2.0", "id": request, "method": "turn/start",
-            "params": {"threadId": thread, "input": [{"type": "text", "text": "OK?", "text_elements": []}]}
+            "params": {"threadId": thread, "input": [{"type": "text", "text": "OK", "text_elements": []}]}
         }))?;
         let mut turn_id = None;
         let result = loop {
@@ -1669,9 +1728,14 @@ impl Rpc {
                 };
             }
         };
-        if result.is_err() && let Some(turn) = turn_id {
+        if result.is_err()
+            && let Some(turn) = turn_id
+        {
             self.deadline = Instant::now() + Duration::from_secs(2);
-            let _ = self.call("turn/interrupt", json!({"threadId": thread, "turnId": turn}));
+            let _ = self.call(
+                "turn/interrupt",
+                json!({"threadId": thread, "turnId": turn}),
+            );
         }
         result
     }
@@ -1681,9 +1745,29 @@ impl Rpc {
     }
 
     fn connect_until(endpoint: &Endpoint, deadline: Instant) -> io::Result<Self> {
-        let socket = connect_socket(endpoint)?;
+        Self::initialize(
+            RpcTransport::Socket(Box::new(connect_socket(endpoint)?)),
+            deadline,
+        )
+    }
+
+    fn over_stdio(
+        input: impl Write + 'a,
+        output: impl BufRead + 'a,
+        deadline: Instant,
+    ) -> io::Result<Self> {
+        Self::initialize(
+            RpcTransport::Stdio {
+                input: Box::new(input),
+                output: Box::new(output),
+            },
+            deadline,
+        )
+    }
+
+    fn initialize(transport: RpcTransport<'a>, deadline: Instant) -> io::Result<Self> {
         let mut rpc = Self {
-            socket,
+            transport,
             next_id: 0,
             deadline,
         };
@@ -1696,9 +1780,15 @@ impl Rpc {
     }
 
     fn write(&mut self, message: Value) -> io::Result<()> {
-        self.socket
-            .send(Message::Text(message.to_string().into()))
-            .map_err(io::Error::other)
+        match &mut self.transport {
+            RpcTransport::Socket(socket) => socket
+                .send(Message::Text(message.to_string().into()))
+                .map_err(io::Error::other),
+            RpcTransport::Stdio { input, .. } => {
+                writeln!(input, "{message}")?;
+                input.flush()
+            }
+        }
     }
 
     fn read(&mut self) -> io::Result<Value> {
@@ -1709,7 +1799,23 @@ impl Rpc {
                     "O Codex não retornou a tempo. Verifique a aba do agente.",
                 ));
             }
-            match self.socket.read() {
+            let socket = match &mut self.transport {
+                RpcTransport::Socket(socket) => socket,
+                RpcTransport::Stdio { output, .. } => {
+                    let mut line = String::new();
+                    if output.read_line(&mut line)? == 0 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "O Codex fechou o processo em segundo plano.",
+                        ));
+                    }
+                    if let Ok(packet) = serde_json::from_str(&line) {
+                        return Ok(packet);
+                    }
+                    continue;
+                }
+            };
+            match socket.read() {
                 Ok(Message::Text(text)) => return Ok(serde_json::from_str(&text)?),
                 Ok(Message::Close(_)) => {
                     return Err(io::Error::other("A sessão Codex foi fechada."));
@@ -1753,13 +1859,71 @@ mod tests {
 {"method":"account/updated","params":{}}
 {"id":2,"result":{"rateLimits":{"primary":{"usedPercent":23}}}}
 "#;
-        let result = read_limits_over_stdio(&mut input, output.as_slice())?;
+        let result = Rpc::over_stdio(
+            &mut input,
+            output.as_slice(),
+            Instant::now() + Duration::from_secs(2),
+        )?
+        .call("account/rateLimits/read", Value::Null)?;
         assert_eq!(result["rateLimits"]["primary"]["usedPercent"], 23);
-        let methods: Vec<Value> = input.split(|byte| *byte == b'\n')
+        let methods: Vec<Value> = input
+            .split(|byte| *byte == b'\n')
             .filter(|line| !line.is_empty())
             .map(|line| serde_json::from_slice::<Value>(line).unwrap()["method"].clone())
             .collect();
-        assert_eq!(methods, ["initialize", "initialized", "account/rateLimits/read"]);
+        assert_eq!(
+            methods,
+            ["initialize", "initialized", "account/rateLimits/read"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn idle_window_sends_ok_in_an_ephemeral_background_thread() -> io::Result<()> {
+        use crate::automatic_window::{Outcome, WindowCheck};
+
+        let home = tempfile::tempdir()?;
+        let now = crate::usage::now();
+        let limits = json!({"rateLimits": {
+            "primary": {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": now + 18_002},
+            "secondary": {"usedPercent": 1, "windowDurationMins": 10080, "resetsAt": now + 20_000}
+        }});
+        let responses = [
+            json!({"id": 1, "result": {}}),
+            json!({"id": 2, "result": limits}),
+            json!({"id": 3, "result": {"thread": {"id": "temporary", "ephemeral": true}}}),
+            json!({"id": 4, "result": {"turn": {"id": "reply"}}}),
+            json!({"method": "turn/completed", "params": {"threadId": "temporary", "turn": {"status": "completed"}}}),
+            json!({"id": 5, "result": {}}),
+            json!({"id": 6, "result": limits}),
+        ];
+        let output = responses.map(|packet| packet.to_string()).join("\n");
+        let mut input = Vec::new();
+        let mut rpc = Rpc::over_stdio(
+            &mut input,
+            output.as_bytes(),
+            Instant::now() + Duration::from_secs(2),
+        )?;
+        let outcome = run_window_check(
+            &mut rpc,
+            home.path(),
+            WindowCheck::Immediate(now - 10),
+            now + 60,
+        )?;
+        assert_eq!(outcome, Outcome::Completed);
+        drop(rpc);
+
+        let requests: Vec<Value> = input
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(requests[3]["method"], "thread/start");
+        assert_eq!(requests[3]["params"]["ephemeral"], true);
+        assert_eq!(requests[4]["method"], "turn/start");
+        assert_eq!(requests[4]["params"]["threadId"], "temporary");
+        assert_eq!(requests[4]["params"]["input"][0]["text"], "OK");
+        assert_eq!(requests[5]["method"], "thread/unsubscribe");
         Ok(())
     }
 

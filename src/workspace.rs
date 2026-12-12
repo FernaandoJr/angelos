@@ -670,7 +670,7 @@ impl Workspace {
                 now, target, policy.short_minutes, started_at.max(enabled_at),
             ) else { continue };
             if self.usage_schedule_history.get(id).is_some_and(|records| {
-                records.iter().any(|record| record.slot == slot && !record.retry)
+                records.iter().any(|record| !record.immediate && record.slot == slot && !record.retry)
             }) || !self.usage_schedule_running.insert(id.clone()) {
                 continue;
             }
@@ -681,12 +681,13 @@ impl Workspace {
                 let result = cx.background_spawn(async move {
                     automatic_window::check_scheduled(&live::CodexAutomaticWindow, &home, slot, ready)
                 }).await;
-                let _ = this.update_in(cx, |this, _, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
                     this.usage_schedule_running.remove(&id);
                     match result {
                         Ok(records) => {
                             if this.usage_schedule_history.get(&id) != Some(&records) {
                                 this.usage_schedule_history.insert(id, records);
+                                window.refresh();
                                 cx.notify();
                             }
                         }
@@ -731,13 +732,11 @@ impl Workspace {
                 }) else {
                     break;
                 };
-                let (latest, attempts, errors, account_identities) = cx
+                let (latest, attempts, errors, account_identities, window_history) = cx
                     .background_spawn(async move {
                         let mut latest = std::collections::HashMap::new();
+                        let mut window_history = Vec::new();
                         for (id, home, ready, automatic_window) in profiles {
-                            if ready && let Some(enabled_at) = automatic_window {
-                                crate::automatic_window::run_due(&live::CodexAutomaticWindow, &home, enabled_at);
-                            }
                             let due = attempted.get(&id).is_none_or(|at: &u64| {
                                 now.saturating_sub(*at) >= usage::REFRESH_SECONDS
                             });
@@ -752,7 +751,14 @@ impl Workspace {
                                     usage::refresh_inactive(&home, manual)
                                 };
                                 match result {
-                                    Ok(()) => { failures.remove(&id); }
+                                    Ok(()) => {
+                                        failures.remove(&id);
+                                        if let Some(enabled_at) = automatic_window
+                                            && let Some(records) = automatic_window::run_due(&live::CodexAutomaticWindow, &home, enabled_at)
+                                        {
+                                            window_history.push((id.clone(), records));
+                                        }
+                                    }
                                     Err(error) => { failures.insert(id.clone(), error.to_string()); }
                                 }
                             }
@@ -765,19 +771,24 @@ impl Workspace {
                         identities.retain(|id, _| latest.contains_key(id));
                         attempted.retain(|id, _| latest.contains_key(id));
                         failures.retain(|id, _| latest.contains_key(id));
-                        (latest, attempted, failures, identities)
+                        (latest, attempted, failures, identities, window_history)
                     })
                     .await;
                 attempted = attempts;
                 failures = errors;
                 identities = account_identities;
                 if this
-                    .update_in(cx, |this, _, cx| {
+                    .update_in(cx, |this, window, cx| {
                         let minute_changed = this.usage_now / 60 != now / 60;
+                        let history_changed = !window_history.is_empty();
+                        this.usage_schedule_history.extend(window_history);
+                        if history_changed {
+                            window.refresh();
+                        }
                         if manual {
                             this.usage_refreshing = false;
                         }
-                        if this.usage != latest || minute_changed || manual {
+                        if this.usage != latest || minute_changed || manual || history_changed {
                             this.usage = latest;
                             this.usage_now = now;
                             cx.notify();

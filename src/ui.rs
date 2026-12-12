@@ -2087,9 +2087,10 @@ impl Workspace {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move { automatic_window::history(&home) }).await;
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if let Ok(records) = result {
                     this.usage_schedule_history.entry(id).or_insert(records);
+                    window.refresh();
                     cx.notify();
                 }
             });
@@ -2121,6 +2122,7 @@ impl Workspace {
                         this.layout.usage_window_targets.remove(&switch_id);
                         if *enabled {
                             this.layout.automatic_usage_windows.insert(switch_id.clone(), crate::usage::now());
+                            this.request_usage_refresh(cx);
                         } else {
                             this.layout.automatic_usage_windows.remove(&switch_id);
                         }
@@ -2169,12 +2171,19 @@ impl Workspace {
                 )
             })
             .child(div().text_xs().text_color(rgb(MUTED)).child(
-                "O envio roda em segundo plano com a sessão aberta e consome uso da conta.",
+                if immediate {
+                    "Com o Angelos aberto, envia OK em segundo plano quando a conta está sem janela ativa. O envio consome uso da conta."
+                } else {
+                    "O envio roda em segundo plano com a sessão aberta e consome uso da conta."
+                },
             ))
             .children(self.usage_schedule_error.as_ref().map(|error| {
                 div().text_sm().text_color(rgb(ERROR)).child(error.clone())
             }))
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Histórico de checagens"))
+            .when(self.usage_schedule_history.get(&id).is_some_and(Vec::is_empty), |panel| {
+                panel.child(div().text_xs().text_color(rgb(MUTED)).child("Nenhuma checagem registrada."))
+            })
             .children(self.usage_schedule_history.get(&id).into_iter().flatten().take(10).map(|record| {
                 let outcome = match record.outcome {
                     Outcome::Completed => "Mensagem concluída".to_owned(),

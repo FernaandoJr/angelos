@@ -14,6 +14,7 @@ use crate::{accounts, diagnostics};
 const LIMIT_FILE: &str = "angelos-rate-limits.json";
 const TOKEN_FILE: &str = "angelos-token-usage.json";
 pub(crate) const REFRESH_SECONDS: u64 = 60;
+const RESET_ESTIMATE_TOLERANCE: u64 = 15;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,10 +24,41 @@ pub(crate) struct LimitWindow {
     pub(crate) resets_at: Option<u64>,
 }
 
+impl LimitWindow {
+    pub(crate) fn is_idle_estimate(&self, observed_at: u64) -> bool {
+        self.used_percent == 0
+            && self
+                .window_duration_mins
+                .zip(self.resets_at)
+                .is_some_and(|(minutes, reset)| {
+                    let projected = observed_at.saturating_add(minutes.saturating_mul(60));
+                    reset > observed_at && reset.abs_diff(projected) <= RESET_ESTIMATE_TOLERANCE
+                })
+    }
+
+    fn active_reset(&self, observed_at: u64) -> Option<(u64, u64)> {
+        let minutes = self.window_duration_mins?;
+        let reset = self.resets_at?;
+        let projected = observed_at.saturating_add(minutes.saturating_mul(60));
+        // Small turns can use quota without reaching the first whole percent.
+        let fixed_reset = self.used_percent == 0
+            && observed_at > 0
+            && reset > observed_at
+            && reset.saturating_add(RESET_ESTIMATE_TOLERANCE) < projected;
+        ((1..=100).contains(&self.used_percent) || fixed_reset).then_some((minutes, reset))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 struct LimitPair {
     primary: Option<LimitWindow>,
     secondary: Option<LimitWindow>,
+}
+
+impl LimitPair {
+    fn windows(&self) -> impl Iterator<Item = &LimitWindow> {
+        self.primary.iter().chain(self.secondary.iter())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -34,12 +66,22 @@ pub(crate) struct Limits {
     pair: LimitPair,
     #[serde(default)]
     other_limits: BTreeMap<String, LimitPair>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    last_active_resets: BTreeMap<u64, u64>,
     pub(crate) observed_at: u64,
 }
 
 impl Limits {
     pub(crate) fn windows(&self) -> impl Iterator<Item = &LimitWindow> {
-        self.pair.primary.iter().chain(self.pair.secondary.iter())
+        self.pair.windows()
+    }
+
+    pub(crate) fn last_active_reset(&self, duration: u64) -> Option<u64> {
+        self.last_active_resets.get(&duration).copied().or_else(|| {
+            self.windows()
+                .filter_map(|window| window.active_reset(self.observed_at))
+                .find_map(|(minutes, reset)| (minutes == duration).then_some(reset))
+        })
     }
 
     pub(crate) fn report(&self, now: u64) -> Value {
@@ -149,7 +191,7 @@ pub(crate) fn refresh_inactive(home: &Path, manual: bool) -> io::Result<()> {
     refresh_with(home, manual, crate::live::read_inactive_profile_limits)
 }
 
-fn refresh_with(
+pub(crate) fn refresh_with(
     home: &Path,
     manual: bool,
     read_limits: impl FnOnce(&Path) -> io::Result<Value>,
@@ -197,16 +239,29 @@ fn save_limits(
     static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = SAVE.lock().unwrap_or_else(|error| error.into_inner());
     let mut pair: LimitPair = serde_json::from_value(snapshot.clone())?;
+    let previous = read_file::<Limits>(home, LIMIT_FILE).unwrap_or_default();
+    let sampled_at = now();
+    let mut last_active_resets = previous.last_active_resets;
+    // A fresh zero-usage window can report a new reset time on every poll.
+    // Keep the last window with actual usage, including from an older cache.
+    for window in previous.pair.windows() {
+        if let Some((minutes, reset)) = window.active_reset(previous.observed_at) {
+            last_active_resets.entry(minutes).or_insert(reset);
+        }
+    }
+    last_active_resets.extend(
+        pair.windows()
+            .filter_map(|window| window.active_reset(sampled_at)),
+    );
     // Keep a sparse notification from clearing fields or marking an old full
     // snapshot fresh. The periodic read remains authoritative for replacements.
     let observed_at = if sparse {
-        let previous = read_file::<Limits>(home, LIMIT_FILE).unwrap_or_default();
         merge_window(&mut pair.primary, previous.pair.primary);
         merge_window(&mut pair.secondary, previous.pair.secondary);
         other_limits = previous.other_limits;
         previous.observed_at
     } else {
-        now()
+        sampled_at
     };
     if pair.primary.is_none() && pair.secondary.is_none() {
         return Err(io::Error::other(
@@ -219,6 +274,7 @@ fn save_limits(
             pair,
             observed_at,
             other_limits,
+            last_active_resets,
         })?,
     )
 }
@@ -298,6 +354,21 @@ pub(crate) fn seed_tokens(home: &Path, id: &str, rollout: &Path) -> io::Result<(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn idle_estimate_requires_zero_usage_and_a_full_window_from_the_observation() {
+        let mut window = LimitWindow {
+            used_percent: 0,
+            window_duration_mins: Some(300),
+            resets_at: Some(20_002),
+        };
+        assert!(window.is_idle_estimate(2_000));
+        assert_eq!(window.active_reset(2_000), None);
+        assert!(!window.is_idle_estimate(2_300));
+        assert_eq!(window.active_reset(2_300), Some((300, 20_002)));
+        window.used_percent = 1;
+        assert!(!window.is_idle_estimate(2_000));
+    }
 
     #[test]
     fn rate_limits_stay_with_the_profile_and_sparse_updates_keep_other_windows() -> io::Result<()> {

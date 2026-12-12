@@ -12,12 +12,13 @@ pub(crate) struct WindowPolicy {
 
 pub(crate) trait Connector {
     fn policy(&self) -> WindowPolicy;
-    fn check(
-        &self,
-        home: &Path,
-        expected_expiry: Option<u64>,
-        deadline: u64,
-    ) -> io::Result<Outcome>;
+    fn check(&self, home: &Path, check: WindowCheck, deadline: u64) -> io::Result<Outcome>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum WindowCheck {
+    Scheduled,
+    Immediate(u64),
 }
 
 const GRACE: u64 = 120;
@@ -47,6 +48,8 @@ pub(crate) struct CheckRecord {
     pub(crate) slot: u64,
     pub(crate) outcome: Outcome,
     pub(crate) retry: bool,
+    #[serde(default)]
+    pub(crate) immediate: bool,
 }
 
 pub(crate) fn due_slot<T: TimeZone>(
@@ -89,16 +92,32 @@ pub(crate) fn history(home: &Path) -> io::Result<Vec<CheckRecord>> {
     }
 }
 
+fn save_record(home: &Path, record: CheckRecord) -> io::Result<Vec<CheckRecord>> {
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(home.join("angelos-window-history.lock"))?;
+    lock.lock()?;
+    let mut records = history(home)?;
+    records.retain(|entry| (entry.slot, entry.immediate) != (record.slot, record.immediate));
+    records.push(record);
+    records.sort_by_key(|entry| std::cmp::Reverse(entry.slot));
+    records.truncate(50);
+    accounts::write_atomic(&home.join(HISTORY_FILE), &serde_json::to_vec(&records)?)?;
+    Ok(records)
+}
+
 pub(crate) fn check_scheduled(
     connector: &impl Connector,
     home: &Path,
     slot: u64,
     ready: bool,
 ) -> io::Result<Vec<CheckRecord>> {
-    let mut records = history(home)?;
+    let records = history(home)?;
     if records
         .iter()
-        .any(|entry| entry.slot == slot && !entry.retry)
+        .any(|entry| !entry.immediate && entry.slot == slot && !entry.retry)
     {
         return Ok(records);
     }
@@ -106,23 +125,18 @@ pub(crate) fn check_scheduled(
     if usage::now() >= deadline {
         return Ok(records);
     }
-    records.retain(|entry| entry.slot != slot);
-    records.insert(
-        0,
+    save_record(
+        home,
         CheckRecord {
             slot,
             outcome: Outcome::Checking,
             retry: false,
+            immediate: false,
         },
-    );
-    records.truncate(50);
-    let save = |records: &[CheckRecord]| {
-        accounts::write_atomic(&home.join(HISTORY_FILE), &serde_json::to_vec(records)?)
-    };
-    save(&records)?;
+    )?;
     let outcome = if ready {
         connector
-            .check(home, None, deadline)
+            .check(home, WindowCheck::Scheduled, deadline)
             .unwrap_or(Outcome::CheckFailed)
     } else {
         Outcome::Closed
@@ -132,12 +146,15 @@ pub(crate) fn check_scheduled(
         Outcome::Busy | Outcome::Closed | Outcome::CheckFailed => true,
         _ => false,
     };
-    records[0] = CheckRecord {
-        slot,
-        outcome,
-        retry,
-    };
-    save(&records)?;
+    let records = save_record(
+        home,
+        CheckRecord {
+            slot,
+            outcome,
+            retry,
+            immediate: false,
+        },
+    )?;
     diagnostics::event(
         "usage.scheduled_window.checked",
         serde_json::json!({
@@ -153,86 +170,156 @@ pub(crate) fn local_slot(slot: u64) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn run_due(connector: &impl Connector, home: &Path, enabled_at: u64) {
+pub(crate) fn run_due(
+    connector: &impl Connector,
+    home: &Path,
+    enabled_at: u64,
+) -> Option<Vec<CheckRecord>> {
+    run_due_at(connector, home, enabled_at, usage::now())
+}
+
+fn run_due_at(
+    connector: &impl Connector,
+    home: &Path,
+    enabled_at: u64,
+    now: u64,
+) -> Option<Vec<CheckRecord>> {
     let policy = connector.policy();
-    let now = usage::now();
-    let Some(expiry) = usage::read(home, None).limits.and_then(|limits| {
-        limits
-            .windows()
-            .find(|window| window.window_duration_mins == Some(policy.short_minutes))
-            .and_then(|window| window.resets_at)
-    }) else {
-        return;
+    let limits = usage::read(home, None).limits?;
+    let mut due_at = limits
+        .last_active_reset(policy.short_minutes)
+        .unwrap_or(0)
+        .max(enabled_at);
+    let previous = match last_attempt(home) {
+        Ok(previous) => previous,
+        Err(error) => {
+            diagnostics::event(
+                "usage.automatic_window.attempt_read_failed",
+                serde_json::json!({
+                    "profile": diagnostics::profile(home), "error_kind": format!("{:?}", error.kind()),
+                }),
+            );
+            return None;
+        }
     };
-    // Avoid sending for older windows after opt-in or a long offline period.
-    if expiry <= enabled_at || !(expiry..=expiry.saturating_add(120)).contains(&now) {
-        return;
+    if let Some(previous) = previous
+        && previous >= due_at
+    {
+        // Some small turns leave the provider reporting a rolling estimate.
+        // Give that attempt a full window before sending again in that case.
+        due_at = previous.saturating_add(policy.short_minutes.saturating_mul(60));
     }
-    let path = home.join("angelos-automatic-window");
-    if attempted(&path, expiry) {
-        return;
+    if due_at > now {
+        return None;
     }
-    if let Err(error) = connector.check(home, Some(expiry), expiry + GRACE) {
-        diagnostics::event(
-            "usage.automatic_window.failed",
-            serde_json::json!({
-                "profile": diagnostics::profile(home),
-                "window_end": expiry,
-                "error_kind": format!("{:?}", error.kind()),
-            }),
-        );
+    let outcome = match connector.check(
+        home,
+        WindowCheck::Immediate(due_at),
+        now.saturating_add(GRACE),
+    ) {
+        Ok(outcome) => {
+            diagnostics::event(
+                "usage.automatic_window.checked",
+                serde_json::json!({
+                    "profile": diagnostics::profile(home), "due_at": due_at, "outcome": outcome,
+                }),
+            );
+            outcome
+        }
+        Err(error) => {
+            diagnostics::event(
+                "usage.automatic_window.failed",
+                serde_json::json!({
+                    "profile": diagnostics::profile(home), "due_at": due_at,
+                    "error_kind": format!("{:?}", error.kind()),
+                }),
+            );
+            Outcome::CheckFailed
+        }
+    };
+    match save_record(
+        home,
+        CheckRecord {
+            slot: now,
+            outcome,
+            retry: false,
+            immediate: true,
+        },
+    ) {
+        Ok(records) => Some(records),
+        Err(error) => {
+            diagnostics::event(
+                "usage.automatic_window.history_failed",
+                serde_json::json!({
+                    "profile": diagnostics::profile(home), "error_kind": format!("{:?}", error.kind()),
+                }),
+            );
+            None
+        }
     }
 }
 
 pub(crate) fn assess(
     policy: WindowPolicy,
     windows: impl Iterator<Item = usage::LimitWindow>,
-    expected_expiry: Option<u64>,
+    check: WindowCheck,
     now: u64,
 ) -> Result<u64, Outcome> {
-    let mut short_reset = None;
+    let mut short_window = None;
     let mut longer_available = false;
     for window in windows {
-        if window.window_duration_mins == Some(policy.short_minutes) {
-            short_reset = window.resets_at;
-        }
         if window.window_duration_mins == Some(policy.longer_minutes) {
             longer_available = window.resets_at.is_some_and(|reset| reset > now)
                 && (0..100).contains(&window.used_percent);
         }
+        if window.window_duration_mins == Some(policy.short_minutes) {
+            short_window = Some(window);
+        }
     }
-    let reset = short_reset.ok_or(Outcome::Unconfirmed)?;
+    let short_window = short_window.ok_or(Outcome::Unconfirmed)?;
+    let reset = match check {
+        WindowCheck::Immediate(due_at)
+            if short_window.is_idle_estimate(now)
+                || (short_window.used_percent == 0 && short_window.resets_at.is_none()) =>
+        {
+            due_at
+        }
+        _ => short_window.resets_at.ok_or(Outcome::Unconfirmed)?,
+    };
     if reset > now {
         return Err(Outcome::ActiveUntil(reset));
-    }
-    if expected_expiry.is_some_and(|expected| expected != reset) {
-        return Err(Outcome::Unconfirmed);
     }
     if !longer_available {
         return Err(Outcome::WeeklyUnavailable);
     }
-    Ok(reset)
+    Ok(match check {
+        WindowCheck::Scheduled => reset,
+        WindowCheck::Immediate(due_at) => due_at.max(reset),
+    })
 }
 
-fn attempted(path: &Path, expiry: u64) -> bool {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .is_some_and(|previous| previous >= expiry)
+fn last_attempt(home: &Path) -> io::Result<Option<u64>> {
+    match fs::read_to_string(home.join("angelos-automatic-window")) {
+        Ok(value) => value.trim().parse().map(Some).map_err(io::Error::other),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
-pub(crate) fn reserve(home: &Path, expiry: u64) -> io::Result<bool> {
+pub(crate) fn reserve(home: &Path, due_at: u64, now: u64) -> io::Result<bool> {
     let lock = fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(home.join("angelos-automatic-window.lock"))?;
     lock.lock()?;
-    let path = home.join("angelos-automatic-window");
-    if attempted(&path, expiry) {
+    if last_attempt(home)?.is_some_and(|previous| previous >= due_at) {
         return Ok(false);
     }
-    accounts::write_atomic(&path, expiry.to_string().as_bytes())?;
+    accounts::write_atomic(
+        &home.join("angelos-automatic-window"),
+        now.to_string().as_bytes(),
+    )?;
     Ok(true)
 }
 
@@ -276,7 +363,8 @@ mod tests {
                     longer_minutes: 10_080,
                 }
             }
-            fn check(&self, _: &Path, _: Option<u64>, _: u64) -> io::Result<Outcome> {
+            fn check(&self, _: &Path, check: WindowCheck, _: u64) -> io::Result<Outcome> {
+                assert_eq!(check, WindowCheck::Scheduled);
                 self.0.set(self.0.get() + 1);
                 Ok(Outcome::Completed)
             }
@@ -285,22 +373,41 @@ mod tests {
         let home = tempfile::tempdir()?;
         let connector = Fixture(Cell::new(0));
         let slot = usage::now();
+        save_record(
+            home.path(),
+            CheckRecord {
+                slot,
+                outcome: Outcome::Completed,
+                retry: false,
+                immediate: true,
+            },
+        )?;
         assert_eq!(
-            check_scheduled(&connector, home.path(), slot, false)?[0].outcome,
+            check_scheduled(&connector, home.path(), slot, false)?
+                .into_iter()
+                .find(|record| !record.immediate)
+                .unwrap()
+                .outcome,
             Outcome::Closed
         );
-        assert_eq!(
-            check_scheduled(&connector, home.path(), slot, true)?[0].outcome,
-            Outcome::Completed
+        let records = check_scheduled(&connector, home.path(), slot, true)?;
+        assert_eq!(records.len(), 2);
+        assert!(
+            records
+                .iter()
+                .all(|entry| entry.outcome == Outcome::Completed)
         );
-        check_scheduled(&connector, home.path(), slot, true)?;
+        assert_eq!(
+            check_scheduled(&connector, home.path(), slot, true)?,
+            records
+        );
         assert_eq!(connector.0.get(), 1);
         Ok(())
     }
 
     #[test]
     fn requires_the_same_expired_window_and_weekly_allowance() {
-        let eligible_for = |short_reset, weekly_used| {
+        let eligible_for = |short_reset, short_used, weekly_used| {
             assess(
                 WindowPolicy {
                     short_minutes: 300,
@@ -310,7 +417,7 @@ mod tests {
                     usage::LimitWindow {
                         window_duration_mins: Some(300),
                         resets_at: short_reset,
-                        used_percent: 100,
+                        used_percent: short_used,
                     },
                     usage::LimitWindow {
                         window_duration_mins: Some(10_080),
@@ -319,24 +426,104 @@ mod tests {
                     },
                 ]
                 .into_iter(),
-                Some(100),
+                WindowCheck::Immediate(100),
                 101,
             )
             .is_ok()
         };
-        assert!(eligible_for(Some(100), 50));
-        assert!(!eligible_for(Some(200), 50));
-        assert!(!eligible_for(None, 50));
-        assert!(!eligible_for(Some(100), 100));
+        assert!(eligible_for(Some(100), 100, 50));
+        assert!(eligible_for(Some(18_103), 0, 50));
+        assert!(!eligible_for(Some(18_103), 1, 50));
+        assert!(!eligible_for(Some(18_103), 0, 100));
+        assert!(!eligible_for(Some(200), 0, 50));
+        assert!(eligible_for(None, 0, 50));
+        assert!(!eligible_for(None, 100, 50));
+        assert!(!eligible_for(Some(100), 100, 100));
+    }
+
+    #[test]
+    fn immediate_check_starts_idle_accounts_and_repeats_after_each_window() -> io::Result<()> {
+        use std::cell::RefCell;
+
+        struct Fixture(RefCell<Vec<u64>>);
+        impl Connector for Fixture {
+            fn policy(&self) -> WindowPolicy {
+                WindowPolicy {
+                    short_minutes: 300,
+                    longer_minutes: 10_080,
+                }
+            }
+
+            fn check(&self, home: &Path, check: WindowCheck, deadline: u64) -> io::Result<Outcome> {
+                let WindowCheck::Immediate(due_at) = check else {
+                    panic!("expected an immediate check")
+                };
+                self.0.borrow_mut().push(due_at);
+                assert!(reserve(home, due_at, deadline - GRACE)?);
+                Ok(Outcome::Completed)
+            }
+        }
+
+        let profile = tempfile::tempdir()?;
+        let connector = Fixture(RefCell::new(Vec::new()));
+        let now = usage::now();
+        let enabled_at = now - 60;
+        let record = |used, reset| {
+            usage::observe(
+                profile.path(),
+                &serde_json::json!({
+                    "method": "account/rateLimits/updated",
+                    "params": {"rateLimits": {"primary": {
+                        "usedPercent": used, "windowDurationMins": 300, "resetsAt": reset
+                    }}}
+                }),
+            );
+        };
+
+        record(0, now + 18_000);
+        let initial = run_due_at(&connector, profile.path(), enabled_at, now).unwrap();
+        assert_eq!(
+            initial,
+            [CheckRecord {
+                slot: now,
+                outcome: Outcome::Completed,
+                retry: false,
+                immediate: true
+            }]
+        );
+        assert!(run_due_at(&connector, profile.path(), enabled_at, now + 60).is_none());
+        assert_eq!(*connector.0.borrow(), [enabled_at]);
+
+        let expiry = now + 17_999;
+        record(4, expiry);
+        assert!(run_due_at(&connector, profile.path(), enabled_at, expiry - 1).is_none());
+        assert_eq!(*connector.0.borrow(), [enabled_at]);
+        record(0, expiry + 18_000);
+        let reopened = Fixture(RefCell::new(Vec::new()));
+        assert_eq!(history(profile.path())?, initial);
+        run_due_at(&reopened, profile.path(), enabled_at, expiry + 60);
+        assert!(run_due_at(&reopened, profile.path(), enabled_at, expiry + 120).is_none());
+        let final_history =
+            run_due_at(&reopened, profile.path(), enabled_at, expiry + 60 + 18_000).unwrap();
+        assert_eq!(*reopened.0.borrow(), [expiry, expiry + 60 + 18_000]);
+        assert_eq!(
+            final_history
+                .iter()
+                .map(|record| record.slot)
+                .collect::<Vec<_>>(),
+            [expiry + 60 + 18_000, expiry + 60, now]
+        );
+        assert_eq!(history(profile.path())?, final_history);
+        Ok(())
     }
 
     #[test]
     fn records_only_one_attempt_per_window_across_restarts() -> io::Result<()> {
         let home = tempfile::tempdir()?;
-        assert!(reserve(home.path(), 100)?);
-        assert!(!reserve(home.path(), 100)?);
-        assert!(!reserve(home.path(), 99)?);
-        assert!(reserve(home.path(), 101)?);
+        assert!(reserve(home.path(), 100, 101)?);
+        assert!(!reserve(home.path(), 100, 102)?);
+        assert!(!reserve(home.path(), 99, 102)?);
+        assert!(reserve(home.path(), 102, 103)?);
         Ok(())
     }
 }
