@@ -193,6 +193,7 @@ pub(crate) struct Workspace {
     /// Provider chosen for the account being added.
     pub(crate) adding_provider: Option<ProviderId>,
     pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), String>>,
+    pub(crate) installing_cli: std::collections::HashSet<ProviderId>,
     pub(crate) error: Option<String>,
     pub(crate) focus: FocusHandle,
     pub(crate) narrow_sidebar_open: bool,
@@ -408,6 +409,7 @@ impl Workspace {
                 editing: None,
                 adding_provider: None,
                 provider_cli: Default::default(),
+                installing_cli: Default::default(),
                 error,
             }
         });
@@ -2893,10 +2895,57 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(crate) fn install_provider_cli(
+        &mut self,
+        id: ProviderId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(adapter) = provider::registry().resolve(&id) else {
+            return;
+        };
+        let Some(installer) = adapter.installer() else {
+            return;
+        };
+        if !self.installing_cli.insert(id.clone()) {
+            return;
+        }
+        diagnostics::event("provider.cli.install", json!({"provider": id}));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if adapter.locate().is_err() {
+                        installer.run()?;
+                    }
+                    let cli = adapter.detect().map_err(|error| error.to_string())?;
+                    if cli.version.is_none() {
+                        return Err("A CLI foi encontrada, mas não respondeu à verificação de versão.".to_owned());
+                    }
+                    Ok((cli.path, cli.version))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                diagnostics::event("provider.cli.install.finished", json!({
+                    "provider": id,
+                    "ok": result.is_ok(),
+                    "error": result.as_ref().err(),
+                }));
+                this.installing_cli.remove(&id);
+                this.provider_cli.insert(id, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.provider_cli.clear();
         cx.notify();
         for adapter in provider::registry().adapters() {
+            if self.installing_cli.contains(&adapter.id()) {
+                continue;
+            }
             cx.spawn_in(window, async move |this, cx| {
                 let found = cx
                     .background_spawn(async {

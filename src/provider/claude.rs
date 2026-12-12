@@ -64,6 +64,34 @@ impl ProviderAdapter for ClaudeAdapter {
         PROGRAM
     }
 
+    fn installer(&self) -> Option<install::Installer> {
+        if cfg!(windows) {
+            install::Installer::winget("Anthropic.ClaudeCode")
+        } else if cfg!(target_os = "linux") {
+            install::Installer::native_script("https://claude.ai/install.sh")
+        } else {
+            None
+        }
+    }
+
+    fn locate(&self) -> Result<std::path::PathBuf, Unavailable> {
+        find_in_path(PROGRAM)
+            .or_else(|| {
+                let directory = if cfg!(windows) {
+                    std::env::var_os("LOCALAPPDATA")
+                        .map(std::path::PathBuf::from)?
+                        .join("Microsoft/WinGet/Links")
+                } else {
+                    std::env::home_dir()?.join(".local/bin")
+                };
+                find_in_path(directory.join(PROGRAM).to_str()?)
+            })
+            .ok_or_else(|| Unavailable::CliMissing {
+                provider: self.id(),
+                program: PROGRAM.to_owned(),
+            })
+    }
+
     fn support(&self, capability: Capability) -> Support {
         match capability {
             Capability::SignIn

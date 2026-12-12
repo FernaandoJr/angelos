@@ -29,6 +29,7 @@ use crate::{
 mod acp;
 mod antigravity;
 pub(crate) mod catalog;
+pub(crate) mod install;
 pub(crate) mod claude;
 mod claude_live;
 mod cli_output;
@@ -385,6 +386,10 @@ pub trait ProviderAdapter: Send + Sync {
             capability,
             reason,
         }
+    }
+
+    fn installer(&self) -> Option<install::Installer> {
+        None
     }
 
     /// Finds the CLI on `PATH`.

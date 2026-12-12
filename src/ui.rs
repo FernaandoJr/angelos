@@ -1,6 +1,6 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Icon, Selectable, Sizable, TitleBar, WindowExt,
+    Disableable, Icon, Selectable, Sizable, TitleBar, WindowExt,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     input::Input,
     list::ListItem,
@@ -1994,6 +1994,8 @@ impl Workspace {
             Some(Err(message)) => (message.clone(), ERROR),
             None => ("Procurando a CLI…".to_owned(), MUTED),
         };
+        let missing = self.provider_cli.get(&provider).is_some_and(Result::is_err);
+        let installing = self.installing_cli.contains(&provider);
         div()
             .id(SharedString::from(format!("provider-{provider}")))
             .flex()
@@ -2026,7 +2028,36 @@ impl Workspace {
                     .text_color(rgb(MUTED))
                     .child(adapter.description()),
             )
-            .child(div().text_xs().text_color(rgb(cli.1)).child(cli.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_xs().text_color(rgb(cli.1)).child(cli.0))
+                    .when(missing || installing, |row| {
+                        let id = provider.clone();
+                        if adapter.installer().is_some() {
+                            row.child(
+                                control(
+                                    SharedString::from(format!("install-cli-{id}")),
+                                    if installing { "Instalando CLI…" } else { "Instalar CLI" },
+                                )
+                                .disabled(installing)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.install_provider_cli(id.clone(), window, cx);
+                                })),
+                            )
+                        } else {
+                            row.when_some(
+                                crate::provider::catalog::CANDIDATES.iter().find(|entry| entry.id == id),
+                                |row, entry| row.child(
+                                    control(SharedString::from(format!("install-guide-{id}")), "Como instalar")
+                                        .on_click(move |_, _, cx| cx.open_url(entry.setup)),
+                                ),
+                            )
+                        }
+                    }),
+            )
             .child(
                 div().flex().flex_col().gap_1().children(Capability::ALL.map(|capability| {
                     let (mark, color, text) = match adapter.support(capability) {
@@ -2100,6 +2131,7 @@ impl Workspace {
                                         },
                                     )
                                     .primary()
+                                    .disabled(self.editing.is_none() && (missing || installing))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_account(window, cx)
                                     })),
