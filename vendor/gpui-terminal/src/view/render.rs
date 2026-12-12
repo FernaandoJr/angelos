@@ -26,7 +26,7 @@ impl<T: Transport> Render for TerminalView<T> {
         }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
-        let rows = self.terminal.with_grid(|grid| rows(grid, &colors, metrics.width));
+        let rows = self.terminal.with_grid(|grid| rows(grid, &colors));
         let view = cx.weak_entity();
         #[cfg(windows)]
         let native_input = (self.focus.clone(), super::native_input::NativeInput(view.clone()));
@@ -77,7 +77,11 @@ impl<T: Transport> Render for TerminalView<T> {
                  }
              }))
              .child(fit)
-             .children(rows)
+             .children(rows.into_iter().map(|spans| {
+                 div().flex().flex_row().w_full().children(spans.into_iter().map(|span| {
+                     render_span(span, metrics.width, &self.style, _window)
+                 }))
+             }))
              .children(preedit)
              .children(self.input_error.iter().map(|error| {
                  div().absolute().bottom_0().right_0().max_w_full().px_2().py_1()
@@ -98,10 +102,10 @@ struct Span {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, colors: &TerminalPalette, cell_width: f32) -> Vec<Div> {
+fn rows(grid: &Grid, colors: &TerminalPalette) -> Vec<Vec<Span>> {
     let cursor = grid.cursor_in_view();
     let selection = grid.selection_range();
-    (0..grid.size().rows).map(|row| render_row(grid, row, cursor, selection, colors, cell_width))
+    (0..grid.size().rows).map(|row| row_spans(grid, row, cursor, selection, colors))
                          .collect()
 }
 
@@ -131,9 +135,9 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
     (foreground, background)
 }
 
-fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
-              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, cell_width: f32)
-              -> Div {
+fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
+              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette)
+              -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     for (column, cell) in grid.row_cells(row).enumerate() {
         // The second column of a wide character is a placeholder; the glyph
@@ -148,7 +152,7 @@ fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                                                    selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
                                                    colors);
         let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        let ascii = cell.c.is_ascii() && cells == 1;
+        let ascii = cell.c.is_ascii() && cells == 1 && cell.zerowidth().is_none();
         match spans.last_mut() {
             Some(span)
                 if ascii && span.ascii
@@ -159,29 +163,54 @@ fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                 span.text.push(cell.c);
                 span.cells += cells;
             }
-            _ => spans.push(Span { text: cell.c.to_string(),
+            _ => {
+                let mut text = cell.c.to_string();
+                if let Some(suffix) = cell.zerowidth() {
+                    text.extend(suffix);
+                }
+                spans.push(Span { text,
                                    cells,
                                    ascii,
                                    foreground,
                                    background,
-                                   flags: cell.flags }),
+                                   flags: cell.flags });
+            }
         }
     }
-    div().flex()
-         .flex_row()
-         .w_full()
-         .children(spans.into_iter().map(|span| render_span(span, cell_width)))
+    spans
 }
 
-fn render_span(span: Span, cell_width: f32) -> Div {
+fn render_span(span: Span, cell_width: f32, style: &super::TerminalStyle, window: &Window) -> Div {
     // Terminal cells own layout width. A fallback glyph, such as a warning
     // symbol or emoji, must not push the following text past the pane edge.
-    let mut element = div().w(px(span.cells as f32 * cell_width))
+    let width = px(span.cells as f32 * cell_width);
+    let text = gpui_kit::SharedString::from(span.text);
+    let mut element = div().w(width)
                            .flex_shrink_0()
                            .whitespace_nowrap()
                            .text_color(rgb(span.foreground))
                            .bg(rgb(span.background))
-                           .child(span.text);
+                           .child(text.clone());
+    if !span.ascii {
+        let mut font = gpui_kit::font(style.font_family.clone());
+        if span.flags.contains(Flags::BOLD) {
+            font.weight = FontWeight::BOLD;
+        }
+        if span.flags.contains(Flags::ITALIC) {
+            font.style = gpui_kit::FontStyle::Italic;
+        }
+        let run = gpui_kit::TextRun {
+            len: text.len(), font, color: rgb(span.foreground).into(),
+            background_color: None, underline: None, strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(text, style.font_size, &[run], None);
+        let available = (width.as_f32() - 0.5).max(1.);
+        let advance = shaped.width.as_f32();
+        if advance > available {
+            element = element.text_size(px(style.font_size.as_f32() * available / advance));
+        }
+        element = element.text_center();
+    }
     if span.flags.contains(Flags::BOLD) {
         element = element.font_weight(FontWeight::BOLD);
     }
