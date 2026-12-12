@@ -5,6 +5,88 @@ use std::{
 
 pub(crate) const CODEX: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
 
+/// Use a native working directory for interactive processes while keeping the
+/// canonical checkout path for identity checks and persistence.
+pub(crate) fn terminal_directory(path: &Path) -> &Path {
+    #[cfg(windows)]
+    let path = dunce::simplified(path);
+    path
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn terminal_directory_simplifies_local_paths_when_safe() {
+    let extended = Path::new(r"\\?\C:\github\projeto com acento\revisão");
+    let native = Path::new(r"C:\github\projeto com acento\revisão");
+    assert_eq!(terminal_directory(extended).as_os_str(), native.as_os_str());
+    assert_eq!(terminal_directory(native).as_os_str(), native.as_os_str());
+
+    let long = format!(r"\\?\C:\{}\{}", "a".repeat(150), "b".repeat(150));
+    for path in [r"\\?\C:\checkout.", r"\\?\C:\AUX.txt", long.as_str()] {
+        assert_eq!(terminal_directory(Path::new(path)).as_os_str(), path);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_directory_reaches_shells_through_the_pty() {
+    use gpui_terminal::{GridSize, PtyCommand, PtyTransport, TerminalBuilder};
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+
+    let checkout = tempfile::Builder::new()
+        .prefix("angelos checkout ")
+        .tempdir()
+        .unwrap();
+    let canonical = checkout.path().canonicalize().unwrap();
+    let directory = terminal_directory(&canonical);
+    #[cfg(windows)]
+    let shells = [
+        PtyCommand::new("powershell.exe")
+            .arg("-NoProfile")
+            .arg("-Command")
+            .arg("prompt"),
+        PtyCommand::new("cmd.exe").arg("/d").arg("/c").arg("cd"),
+    ];
+    #[cfg(not(windows))]
+    let shells = [PtyCommand::new("/bin/sh").arg("-c").arg("pwd")];
+
+    for command in shells {
+        let command = command.cwd(directory);
+        let (output_tx, output_rx) = mpsc::channel();
+        let terminal = TerminalBuilder::new()
+            .size(GridSize {
+                columns: 512,
+                rows: 8,
+            })
+            .on_output(move |bytes| {
+                let _ = output_tx.send(bytes.to_vec());
+            })
+            .connect(|sink| PtyTransport::spawn(&command, sink))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let expected = directory.to_string_lossy();
+        let mut output = Vec::new();
+        while !String::from_utf8_lossy(&output).contains(expected.as_ref()) {
+            let chunk = output_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| {
+                    panic!("{command:?}: {error}: {}", String::from_utf8_lossy(&output))
+                });
+            output.extend(chunk);
+            // ConPTY asks for the cursor position before allowing a console app
+            // to write. Answer here because this test has no terminal view.
+            if cfg!(windows) && output.ends_with(b"\x1b[6n") {
+                terminal.write(b"\x1b[1;1R").unwrap();
+            }
+        }
+        #[cfg(windows)]
+        assert!(!String::from_utf8_lossy(&output).contains(r"\\?\"));
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn publish_directory(source: &Path, destination: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;

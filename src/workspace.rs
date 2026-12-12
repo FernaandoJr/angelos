@@ -1291,7 +1291,7 @@ impl Workspace {
             });
             match checkout {
                 Ok((path, activity)) => {
-                    command = command.cwd(path);
+                    command = command.cwd(crate::platform::terminal_directory(&path));
                     guard = Some(activity);
                 }
                 Err(error) => {
@@ -1560,7 +1560,10 @@ impl Workspace {
                     .file_name()
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy();
-                (format!("{label} · {name}"), command.cwd(path))
+                (
+                    format!("{label} · {name}"),
+                    command.cwd(crate::platform::terminal_directory(&path)),
+                )
             }
             None => (label.into(), command),
         };

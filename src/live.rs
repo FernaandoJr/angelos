@@ -216,7 +216,7 @@ impl LiveSession {
 
         let mut command = accounts::codex(home);
         if let Some((cwd, _, _)) = checkout {
-            command.current_dir(cwd);
+            command.current_dir(crate::platform::terminal_directory(cwd));
         }
         command
             .args([
@@ -412,7 +412,7 @@ impl LiveSession {
             .arg("--remote-auth-token-env")
             .arg(TOKEN_ENV);
         let command = match &self.cwd {
-            Some(path) => command.cwd(path),
+            Some(path) => command.cwd(crate::platform::terminal_directory(path)),
             None => command,
         };
         match &self.resume_thread {
@@ -833,7 +833,7 @@ fn relay_terminal(
                     && request["method"] == "thread/resume"
                     && request["params"]["threadId"] == thread
                 {
-                    request["params"]["cwd"] = json!(cwd);
+                    request["params"]["cwd"] = json!(crate::platform::terminal_directory(cwd));
                     message = Message::Text(request.to_string().into());
                 }
             }

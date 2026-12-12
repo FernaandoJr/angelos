@@ -276,6 +276,7 @@ name = "angelos"
 version = "0.0.5"
 dependencies = [
  "chrono",
+ "dunce",
  "fontdb 0.23.0",
  "gpui-icons",
  "gpui-kit",
