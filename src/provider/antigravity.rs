@@ -1,11 +1,11 @@
 //! Antigravity CLI sign-in and session launch through its native ACP server.
 
-use std::{ffi::OsString, io, path::Path, process::Command};
+use std::{io, path::Path, process::Command};
 
 use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 
-use super::{acp, opencode::shared_variable, *};
+use super::{acp, isolated_home, *};
 
 const ID: ProviderId = ProviderId::from_static("antigravity");
 const PROGRAM: &str = if cfg!(windows) { "agy.exe" } else { "agy" };
@@ -68,14 +68,7 @@ impl ProviderAdapter for Antigravity {
     }
 
     fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
-        let mut terminal = PtyCommand::new(program);
-        for (key, _) in std::env::vars_os().filter(|(key, _)| !shared_variable(key)) {
-            terminal = terminal.env_remove(key);
-        }
-        for (key, value) in profile_environment(home) {
-            terminal = terminal.env(key, value);
-        }
-        terminal
+        isolated_home::terminal(program, home).env("CLOUDSDK_CONFIG", home.join("gcloud"))
     }
 
     fn start_session(
@@ -151,26 +144,9 @@ fn native_antigravity_lists_only_its_own_mcp_registration() -> io::Result<()> {
 }
 
 fn profile_command(program: &Path, home: &Path) -> Command {
-    let mut command = Command::new(program);
+    let mut command = isolated_home::command(program, home);
     command
         .current_dir(home)
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(key, _)| shared_variable(key)))
-        .envs(profile_environment(home));
+        .env("CLOUDSDK_CONFIG", home.join("gcloud"));
     command
-}
-
-fn profile_environment(home: &Path) -> [(&'static str, OsString); 9] {
-    [
-        ("HOME", home.to_owned()),
-        ("USERPROFILE", home.to_owned()),
-        ("APPDATA", home.join("roaming")),
-        ("LOCALAPPDATA", home.join("local")),
-        ("XDG_CONFIG_HOME", home.join("config")),
-        ("XDG_DATA_HOME", home.join("data")),
-        ("XDG_STATE_HOME", home.join("state")),
-        ("XDG_CACHE_HOME", home.join("cache")),
-        ("CLOUDSDK_CONFIG", home.join("gcloud")),
-    ]
-    .map(|(key, path)| (key, path.into_os_string()))
 }

@@ -1,12 +1,12 @@
 //! OpenCode 1.x terminal sessions attached to a profile-local server.
 
-use std::{ffi::OsString, io, path::Path, process::Command};
+use std::{io, path::Path, process::Command};
 
 use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 use serde_json::json;
 
-use super::{acp, *};
+use super::{acp, isolated_home, *};
 
 mod server;
 mod terminal;
@@ -102,51 +102,17 @@ impl ProviderAdapter for OpenCode {
         })
     }
 }
-pub(super) fn shared_variable(key: &std::ffi::OsStr) -> bool {
-    const SYSTEM: &[&str] = &[
-        "PATH",
-        "PATHEXT",
-        "SYSTEMROOT",
-        "WINDIR",
-        "COMSPEC",
-        "SYSTEMDRIVE",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-    ];
-    key.to_str()
-        .is_some_and(|key| SYSTEM.iter().any(|system| key.eq_ignore_ascii_case(system)))
-}
-
-fn profile_environment(home: &Path) -> impl Iterator<Item = (&'static str, OsString)> {
+fn opencode_environment() -> [(&'static str, &'static str); 3] {
     [
-        ("HOME", home.to_owned()),
-        ("USERPROFILE", home.to_owned()),
-        ("APPDATA", home.join("roaming")),
-        ("LOCALAPPDATA", home.join("local")),
-        ("XDG_CONFIG_HOME", home.join("config")),
-        ("XDG_DATA_HOME", home.join("data")),
-        ("XDG_CACHE_HOME", home.join("cache")),
-        ("XDG_STATE_HOME", home.join("state")),
+        ("OPENCODE_DISABLE_AUTOUPDATE", "1"),
+        ("OPENCODE_DISABLE_PROJECT_CONFIG", "1"),
+        ("OPENCODE_DISABLE_CLAUDE_CODE", "1"),
     ]
-    .map(|(key, path)| (key, path.into_os_string()))
-    .into_iter()
-    .chain([
-        ("OPENCODE_DISABLE_AUTOUPDATE", "1".into()),
-        ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
-        ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
-    ])
 }
 
 fn profile_command(program: &Path, home: &Path) -> Command {
-    let mut command = Command::new(program);
-    command
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(key, _)| shared_variable(key)))
-        .envs(profile_environment(home));
+    let mut command = isolated_home::command(program, home);
+    command.envs(opencode_environment());
     command
 }
 
@@ -155,14 +121,11 @@ fn profile_terminal(program: &Path, home: &Path) -> PtyCommand {
 }
 
 fn isolated_terminal(program: &Path, home: &Path) -> PtyCommand {
-    let mut command = PtyCommand::new(program);
-    for (key, _) in std::env::vars_os().filter(|(key, _)| !shared_variable(key)) {
-        command = command.env_remove(key);
+    let mut terminal = isolated_home::terminal(program, home);
+    for (key, value) in opencode_environment() {
+        terminal = terminal.env(key, value);
     }
-    for (key, value) in profile_environment(home) {
-        command = command.env(key, value);
-    }
-    command
+    terminal
 }
 
 fn mcp_configuration(executable: &Path, profile: &Path, data: &Path) -> io::Result<String> {
@@ -201,7 +164,9 @@ mod tests {
     #[test]
     fn profile_env_has_its_own_stores_and_excludes_ambient_credentials() {
         let home = Path::new("/temporary/open-code-profile");
-        let environment = profile_environment(home).collect::<std::collections::HashMap<_, _>>();
+        let environment = isolated_home::home_variables(home)
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>();
         assert_eq!(
             environment["XDG_DATA_HOME"],
             home.join("data").into_os_string()
@@ -211,14 +176,18 @@ mod tests {
             home.join("config").into_os_string()
         );
         assert_eq!(environment["USERPROFILE"], home.as_os_str());
-        assert!(shared_variable(std::ffi::OsStr::new("Path")));
+        assert!(isolated_home::inherited_system_variable(
+            std::ffi::OsStr::new("Path")
+        ));
         for name in [
             "OPENAI_API_KEY",
             "ANTHROPIC_API_KEY",
             "OPENCODE_CONFIG",
             "GITHUB_TOKEN",
         ] {
-            assert!(!shared_variable(std::ffi::OsStr::new(name)));
+            assert!(!isolated_home::inherited_system_variable(
+                std::ffi::OsStr::new(name)
+            ));
         }
     }
 
