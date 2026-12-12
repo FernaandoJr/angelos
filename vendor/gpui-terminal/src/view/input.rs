@@ -241,9 +241,14 @@ impl<T: Transport> TerminalView<T> {
     fn send_input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.return_to_live_screen(cx);
         let result = self.terminal.write(bytes);
-        self.input_error = result.as_ref().err().map(|error| error.to_string().into());
+        let error = result.as_ref().err().map(|error| error.to_string().into());
+        if self.input_error != error {
+            self.input_error = error;
+            cx.notify();
+        }
+        // Terminal output schedules its own repaint. Successful writes
+        // that leave the viewport unchanged do not invalidate the grid.
         self.report(result, cx);
-        cx.notify();
     }
 
     fn return_to_live_screen(&mut self, cx: &mut Context<Self>) {
