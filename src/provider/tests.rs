@@ -43,7 +43,9 @@ fn duplicate_provider_ids_are_rejected() {
 pub(super) fn assert_capabilities_are_honest(adapter: &dyn ProviderAdapter) {
     for capability in Capability::ALL {
         let backed = match capability {
-            Capability::SignIn => adapter.login_command(Path::new("/x")).is_ok(),
+            Capability::SignIn => adapter
+                .login_command(Path::new("/x"), Path::new(adapter.executable()))
+                .is_ok(),
             Capability::ListConversations => adapter
                 .list_conversations(Path::new("/definitely/missing"), None)
                 .as_ref()
@@ -134,23 +136,21 @@ mod fake_provider {
             fs::write(home.join("fake-profile"), "ready")
         }
 
-        fn command(&self, home: &Path) -> Command {
-            let mut command = Command::new("fake-cli");
-            command.env("FAKE_HOME", home);
-            command
+        fn interactive_terminal(&self, home: &Path, program: &Path) -> gpui_terminal::PtyCommand {
+            gpui_terminal::PtyCommand::new(program).env("FAKE_HOME", home.as_os_str())
         }
 
-        fn interactive_terminal(&self, home: &Path) -> gpui_terminal::PtyCommand {
-            gpui_terminal::PtyCommand::new("fake-cli").env("FAKE_HOME", home.as_os_str())
-        }
-
-        fn start_session(&self, request: SessionRequest<'_>) -> io::Result<Box<dyn AgentSession>> {
+        fn start_session(
+            &self,
+            request: SessionRequest<'_>,
+            _program: &Path,
+        ) -> io::Result<Box<dyn AgentSession>> {
             Ok(Box::new(FakeSession(request.account.home.clone())))
         }
 
-        fn login_command(&self, home: &Path) -> Result<Command, Unavailable> {
-            let mut command = self.command(home);
-            command.arg("login");
+        fn login_command(&self, home: &Path, program: &Path) -> Result<Command, Unavailable> {
+            let mut command = Command::new(program);
+            command.env("FAKE_HOME", home).arg("login");
             Ok(command)
         }
 
@@ -174,7 +174,7 @@ mod fake_provider {
             gpui_terminal::PtyCommand::new("fake-cli").env("FAKE_HOME", self.0.as_os_str())
         }
 
-        fn hold_checkout(&mut self, _guard: fs::File) {}
+        fn hold_checkout(&mut self, _guard: ActivityGuard) {}
     }
 
     impl UsageSource for Fake {
@@ -293,7 +293,7 @@ mod fake_provider {
         // Built-in providers are untouched by the registration.
         assert!(registry.supports(&ProviderId::CODEX, Capability::Delegation));
         assert!(!registry.supports(&ProviderId::CLAUDE, Capability::Usage));
-        assert!(registry.supports(&ProviderId::CLAUDE, Capability::Delegation));
+        assert!(!registry.supports(&ProviderId::CLAUDE, Capability::Delegation));
     }
 
     #[test]

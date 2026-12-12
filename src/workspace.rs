@@ -32,7 +32,7 @@ struct CheckoutTerminal {
     project: Uuid,
     checkout: PathBuf,
     directory: PathBuf,
-    _guard: std::fs::File,
+    _guard: crate::projects::ActivityGuard,
 }
 
 actions!(
@@ -71,7 +71,7 @@ pub(crate) struct TerminalSplit {
     pub(crate) direction: SplitDirection,
     pub(crate) ratio: f32,
     pub(crate) expanded: Option<bool>,
-    _guard: Option<std::fs::File>,
+    _guard: Option<crate::projects::ActivityGuard>,
 }
 
 pub(crate) enum AgentState {
@@ -492,10 +492,12 @@ impl Workspace {
                     .find(|account| &account.home == home)
                     .map(|account| account.provider.clone())
                     .unwrap_or_default();
-                if let Ok(adapter) = provider::registry().resolve(&provider) {
+                if let Ok(adapter) = provider::registry().resolve(&provider)
+                    && let Ok(program) = adapter.locate()
+                {
                     this.open_terminal(
                         format!("{} {}", adapter.name(), index + 1),
-                        adapter.interactive_terminal(home),
+                        adapter.interactive_terminal(home, &program),
                         window,
                         cx,
                     );
@@ -585,27 +587,13 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                if this.update_in(cx, |this, window, cx| {
+                if this.update_in(cx, |this, _, cx| {
                     let mut changed = false;
                     for state in this.agents.values_mut() {
-                        if let AgentState::Ready { live, turn_status, terminal, .. } = state {
+                        if let AgentState::Ready { live, turn_status, .. } = state {
                             let latest = live.turn_status();
                             changed |= *turn_status != latest;
                             *turn_status = latest;
-                            // Work other agents delegated to a session that has no API:
-                            // type it into the terminal and submit it.
-                            let delegated = live.take_terminal_input();
-                            if !delegated.is_empty() {
-                                let terminal = terminal.clone();
-                                cx.spawn_in(window, async move |_, cx| {
-                                    for text in delegated {
-                                        let _ = terminal.update(cx, |view, cx| view.insert_snippet(&text, cx));
-                                        cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
-                                        let _ = terminal.update(cx, |view, cx| view.send_enter(cx));
-                                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
-                                    }
-                                }).detach();
-                            }
                         }
                     }
                     if changed {
@@ -768,13 +756,12 @@ impl Workspace {
                         let mut latest = std::collections::HashMap::new();
                         let mut window_history = Vec::new();
                         for (id, home, provider, ready, automatic_window) in profiles {
-                            // Profiles without usage support keep showing their stored data.
                             let adapter = provider::registry().resolve(&provider).ok();
-                            let usage_source = adapter.and_then(|adapter| adapter.usage());
+                            let Some(source) = adapter.and_then(|adapter| adapter.usage()) else { continue };
                             let due = attempted.get(&id).is_none_or(|at: &u64| {
                                 now.saturating_sub(*at) >= usage::REFRESH_SECONDS
                             });
-                            if (manual || due) && let Some(source) = usage_source {
+                            if manual || due {
                                 attempted.insert(id.clone(), now);
                                 let result = {
                                     if ready && let Ok(identity) = source.identity(&home) {
@@ -798,9 +785,7 @@ impl Workspace {
                                     Err(error) => { failures.insert(id.clone(), error.to_string()); }
                                 }
                             }
-                            let thread = usage_source
-                                .filter(|_| ready)
-                                .and_then(|source| source.usage_conversation(&home));
+                            let thread = ready.then(|| source.usage_conversation(&home)).flatten();
                             let mut value = usage::read(&home, thread.as_deref());
                             value.identity = identities.get(&id).cloned().flatten();
                             value.error = failures.get(&id).cloned();
@@ -1755,8 +1740,8 @@ impl Workspace {
         let command = provider::registry()
             .require(&provider, Capability::SignIn)
             .and_then(|adapter| {
-                adapter.locate()?;
-                adapter.login_command(&home)
+                let program = adapter.locate()?;
+                adapter.login_command(&home, &program)
             });
         let mut command = match command {
             Ok(command) => command,
@@ -3416,48 +3401,10 @@ fn list_conversations(
 
 fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<String> {
     let adapter = provider::registry().resolve(provider)?;
-    adapter.locate()?;
-    let mut version = adapter.command(home);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        version.creation_flags(0x08000000);
-    }
-    let version = version.arg("--version").output()?;
-    if !version.status.success() {
-        return Err(io::Error::other(format!(
-            "Não foi possível identificar a versão do {}.",
-            adapter.name()
-        )));
-    }
+    let version = adapter.detect()?.version.ok_or_else(|| io::Error::other(format!("Não foi possível identificar a versão do {}.", adapter.name())))?;
     let login = match adapter.login_state(home)? {
         provider::LoginState::LoggedIn => "Login ativo",
         provider::LoginState::LoggedOut => "Login indisponível",
     };
-    let delegation = match adapter.support(Capability::Delegation) {
-        provider::Support::Supported => {
-            let mut list = std::process::Command::new(env::current_exe()?);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                list.creation_flags(0x08000000);
-            }
-            let output = list
-                .args(["agent", "list"])
-                .env("ANGELOS_AGENT", home)
-                .output()?;
-            if output.status.success()
-                && serde_json::from_slice::<Vec<String>>(&output.stdout).is_ok()
-            {
-                "Listagem de agentes disponível"
-            } else {
-                "Falha na listagem de agentes"
-            }
-        }
-        provider::Support::Unsupported(_) => "Delegação não compatível com este provedor",
-    };
-    Ok(format!(
-        "{} · {login} · {delegation}",
-        String::from_utf8_lossy(&version.stdout).trim(),
-    ))
+    Ok(format!("{version} · {login}"))
 }

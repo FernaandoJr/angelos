@@ -23,7 +23,10 @@ use tungstenite::{
 };
 use uuid::Uuid;
 
-use crate::{accounts, diagnostics};
+use crate::{
+    accounts, diagnostics,
+    provider::{ProviderAdapter, codex::CodexAdapter},
+};
 
 static SERVER_START: Mutex<()> = Mutex::new(());
 
@@ -86,19 +89,19 @@ impl TurnStatus {
         Some(home.join("angelos-turn-status").join(format!("{thread}.json")))
     }
 
-    fn restore(home: &Path, thread: &str) -> Option<Self> {
+    pub(crate) fn restore(home: &Path, thread: &str) -> Option<Self> {
         let bytes = fs::read(Self::storage_path(home, thread)?).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
 
-    fn save(self, home: &Path, thread: &str) {
+    pub(crate) fn save(self, home: &Path, thread: &str) {
         let Some(path) = Self::storage_path(home, thread) else {
             return;
         };
         let result = path.parent().map_or(Ok(()), crate::platform::create_data_dir)
             .and_then(|()| accounts::write_atomic(&path, &serde_json::to_vec(&self)?));
         if let Err(error) = result {
-            diagnostics::event("codex.turn_status.save_failed", json!({"thread": thread, "error_kind": format!("{:?}", error.kind())}));
+            diagnostics::event("agent.turn_status.save_failed", json!({"thread": thread, "error_kind": format!("{:?}", error.kind())}));
         }
     }
 
@@ -112,7 +115,7 @@ impl TurnStatus {
 }
 
 pub struct LiveSession {
-    pub(crate) checkout_guard: Option<fs::File>,
+    pub(crate) checkout_guard: Option<crate::projects::ActivityGuard>,
     approvals: Arc<Approvals>,
     completed_turn: Arc<AtomicU64>,
     turn_status: Arc<AtomicU8>,
@@ -123,6 +126,7 @@ pub struct LiveSession {
     registration: PathBuf,
     endpoint: Endpoint,
     token: String,
+    program: PathBuf,
     resume_thread: Option<String>,
     cwd: Option<PathBuf>,
     terminal_address: String,
@@ -159,6 +163,7 @@ impl LiveSession {
     }
 
     pub fn start_with_thread(
+        program: &Path,
         home: &Path,
         options: &[String],
         thread: Option<&str>,
@@ -214,7 +219,7 @@ impl LiveSession {
                 .transpose()?,
         };
 
-        let mut command = accounts::codex(home);
+        let mut command = accounts::codex(program, home);
         if let Some((cwd, _, _)) = checkout {
             command.current_dir(crate::platform::terminal_directory(cwd));
         }
@@ -265,6 +270,7 @@ impl LiveSession {
             registration,
             endpoint,
             token,
+            program: program.to_owned(),
             resume_thread: None,
             cwd: checkout.map(|(cwd, _, _)| cwd.to_owned()),
             terminal_address,
@@ -402,6 +408,7 @@ impl LiveSession {
 
     pub fn terminal(&self) -> gpui_terminal::PtyCommand {
         terminal_command(
+            &self.program,
             &self.token,
             &self.terminal_address,
             self.cwd.as_deref(),
@@ -411,6 +418,7 @@ impl LiveSession {
 }
 
 fn terminal_command(
+    program: &Path,
     token: &str,
     address: &str,
     cwd: Option<&Path>,
@@ -418,7 +426,7 @@ fn terminal_command(
 ) -> gpui_terminal::PtyCommand {
     // Angelos brackets clipboard pastes, so the TUI can show typed
     // characters immediately instead of waiting for a burst to end.
-    let command = gpui_terminal::PtyCommand::new(crate::platform::CODEX)
+    let command = gpui_terminal::PtyCommand::new(program)
         .arg("-c")
         .arg("disable_paste_burst=true")
         .env(TOKEN_ENV, token)
@@ -1148,7 +1156,7 @@ fn with_profile_server<T: Send + 'static>(
     timeout: Duration,
     action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    let mut command = accounts::codex(home);
+    let mut command = accounts::codex(&CodexAdapter.locate()?, home);
     command
         .args(["app-server", "--listen", "stdio://"])
         .stdin(Stdio::piped())
@@ -1977,7 +1985,8 @@ mod tests {
 
     #[test]
     fn terminal_attaches_to_the_relay_and_resumes_the_saved_thread() {
-        let fresh = format!("{:?}", terminal_command("secret", "ws://127.0.0.1:9", None, None));
+        let program = Path::new(crate::platform::CODEX);
+        let fresh = format!("{:?}", terminal_command(program, "secret", "ws://127.0.0.1:9", None, None));
         assert!(fresh.contains("disable_paste_burst=true"));
         assert!(fresh.contains("--remote"));
         assert!(fresh.contains("ws://127.0.0.1:9"));
@@ -1988,7 +1997,7 @@ mod tests {
 
         let resumed = format!(
             "{:?}",
-            terminal_command("secret", "ws://127.0.0.1:9", Some(Path::new("/work")), Some("thread-1"))
+            terminal_command(program, "secret", "ws://127.0.0.1:9", Some(Path::new("/work")), Some("thread-1"))
         );
         assert!(resumed.contains("\"resume\", \"thread-1\""));
         assert!(resumed.contains("cwd: Some(\"/work\")"));

@@ -22,6 +22,7 @@ use crate::{
     chat::Timeline,
     live::{Conversation, ConversationTitleSource, TurnStatus},
     mcp::DelegationControl,
+    projects::ActivityGuard,
     usage::AccountIdentity,
 };
 
@@ -113,7 +114,7 @@ impl Capability {
             Self::Activity => "Atividade",
             Self::Usage => "Uso e limites",
             Self::AutomaticUsageWindow => "Janela automática de uso",
-            Self::Delegation => "Delegação",
+            Self::Delegation => "Receber delegações",
         }
     }
 }
@@ -243,18 +244,12 @@ pub trait AgentSession: Send {
         None
     }
 
-    /// Text that other agents delegated to this session. The workspace types it
-    /// into the terminal and submits it; providers with an API never need this.
-    fn take_terminal_input(&self) -> Vec<String> {
-        Vec::new()
-    }
-
     fn completed_turn_at(&self, _checkout: &Path) -> Option<u64> {
         None
     }
 
     /// Holds the checkout lock for as long as the session lives.
-    fn hold_checkout(&mut self, guard: fs::File);
+    fn hold_checkout(&mut self, guard: ActivityGuard);
 }
 
 pub trait UsageSource: Send + Sync {
@@ -304,16 +299,17 @@ pub trait ProviderAdapter: Send + Sync {
         Ok(())
     }
 
-    /// CLI command bound to the profile, with credentials from other contexts removed.
-    fn command(&self, home: &Path) -> Command;
-
     /// Plain interactive CLI in the embedded terminal, outside a tracked session.
-    fn interactive_terminal(&self, home: &Path) -> gpui_terminal::PtyCommand;
+    fn interactive_terminal(&self, home: &Path, program: &Path) -> gpui_terminal::PtyCommand;
 
-    fn start_session(&self, request: SessionRequest<'_>) -> io::Result<Box<dyn AgentSession>>;
+    fn start_session(
+        &self,
+        request: SessionRequest<'_>,
+        program: &Path,
+    ) -> io::Result<Box<dyn AgentSession>>;
 
     /// Sign-in command for the profile. Sign-in is the only way to authenticate it.
-    fn login_command(&self, _home: &Path) -> Result<Command, Unavailable> {
+    fn login_command(&self, _home: &Path, _program: &Path) -> Result<Command, Unavailable> {
         Err(self.unsupported(Capability::SignIn))
     }
 
@@ -386,7 +382,13 @@ pub trait ProviderAdapter: Send + Sync {
     /// Finds the CLI and reads its version for display.
     fn detect(&self) -> Result<CliInfo, Unavailable> {
         let path = self.locate()?;
-        let version = Command::new(&path)
+        let mut command = Command::new(&path);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let version = command
             .arg("--version")
             .output()
             .ok()
@@ -400,11 +402,28 @@ pub trait ProviderAdapter: Send + Sync {
 pub fn find_in_path(program: &str) -> Option<PathBuf> {
     let program = Path::new(program);
     if program.components().count() > 1 {
-        return program.is_file().then(|| program.to_owned());
+        return std::path::absolute(program)
+            .ok()
+            .filter(|path| executable_file(path));
     }
     std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|directory| directory.is_absolute())
         .map(|directory| directory.join(program))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| executable_file(candidate))
+}
+
+fn executable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return false;
+        }
+    }
+    metadata.is_file()
 }
 
 #[derive(Default)]
@@ -467,8 +486,8 @@ impl Registry {
 
     pub fn start_session(&self, request: SessionRequest<'_>) -> io::Result<Box<dyn AgentSession>> {
         let adapter = self.resolve(&request.account.provider)?;
-        adapter.locate()?;
-        adapter.start_session(request)
+        let program = adapter.locate()?;
+        adapter.start_session(request, &program)
     }
 }
 

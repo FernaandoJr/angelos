@@ -154,7 +154,8 @@ pub(crate) fn read_accounts(root: &Path) -> io::Result<Vec<Account>> {
             match fs::read(&metadata) {
                 Ok(bytes) => {
                     let mut account = serde_json::from_slice::<Account>(&bytes)?;
-                    account.id = account_id(&entry.path())?;
+                    account.home = entry.path();
+                    account.id = account_id(&account.home)?;
                     accounts.push(account);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -281,8 +282,8 @@ pub(crate) fn create_account(
     Ok(account)
 }
 
-pub fn codex(home: &Path) -> Command {
-    let mut command = Command::new(crate::platform::CODEX);
+pub(crate) fn codex(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
     command
         .args(["-c", SKILL_OVERRIDES])
         .env("CODEX_HOME", home)
@@ -481,7 +482,7 @@ mod tests {
     #[test]
     fn codex_command_isolates_the_profile() {
         let home = Path::new("/profiles/work");
-        let command = codex(home);
+        let command = codex(Path::new(crate::platform::CODEX), home);
         assert_eq!(command.get_program(), crate::platform::CODEX);
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["-c", SKILL_OVERRIDES]);
         let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
@@ -501,7 +502,10 @@ mod tests {
         fs::create_dir(&home)?;
         fs::write(
             home.join("account.json"),
-            json_text(&serde_json::json!({"name": "Legacy", "home": home})),
+            json_text(&serde_json::json!({
+                "name": "Legacy",
+                "home": root.path().join("old-location"),
+            })),
         )?;
         let accounts = read_accounts(root.path())?;
         assert_eq!(accounts.len(), 1);

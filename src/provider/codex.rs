@@ -45,21 +45,22 @@ impl ProviderAdapter for CodexAdapter {
         Support::Supported
     }
 
-    fn command(&self, home: &Path) -> Command {
-        accounts::codex(home)
+    fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
+        interactive_codex(program, home)
     }
 
-    fn interactive_terminal(&self, home: &Path) -> PtyCommand {
-        interactive_codex(home)
-    }
-
-    fn start_session(&self, request: SessionRequest<'_>) -> io::Result<Box<dyn AgentSession>> {
+    fn start_session(
+        &self,
+        request: SessionRequest<'_>,
+        program: &Path,
+    ) -> io::Result<Box<dyn AgentSession>> {
         let options = session_options(&request.account.home, request.executable)?;
         let checkout = request
             .checkout
             .as_ref()
             .map(|checkout| (checkout.path, checkout.id, checkout.previous));
         let session = live::LiveSession::start_with_thread(
+            program,
             &request.account.home,
             &options,
             request.conversation,
@@ -68,14 +69,14 @@ impl ProviderAdapter for CodexAdapter {
         Ok(Box::new(session))
     }
 
-    fn login_command(&self, home: &Path) -> Result<Command, Unavailable> {
-        let mut command = accounts::codex(home);
+    fn login_command(&self, home: &Path, program: &Path) -> Result<Command, Unavailable> {
+        let mut command = accounts::codex(program, home);
         command.arg("login");
         Ok(command)
     }
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState> {
-        let mut command = accounts::codex(home);
+        let mut command = accounts::codex(&self.locate()?, home);
         command.args(["login", "status"]);
         suppress_console(&mut command);
         Ok(if command.output()?.status.success() {
@@ -129,8 +130,8 @@ fn suppress_console(command: &mut Command) {
     let _ = command;
 }
 
-pub(crate) fn codex_terminal(home: &Path) -> PtyCommand {
-    PtyCommand::new(crate::platform::CODEX)
+pub(crate) fn codex_terminal(program: &Path, home: &Path) -> PtyCommand {
+    PtyCommand::new(program)
         .arg("-c")
         .arg(accounts::SKILL_OVERRIDES)
         .env("CODEX_HOME", home.as_os_str())
@@ -139,9 +140,9 @@ pub(crate) fn codex_terminal(home: &Path) -> PtyCommand {
         .env("CODEX_ACCESS_TOKEN", "")
 }
 
-pub(crate) fn interactive_codex(home: &Path) -> PtyCommand {
+pub(crate) fn interactive_codex(program: &Path, home: &Path) -> PtyCommand {
     // Windows limits the length of the daemon's Unix socket path.
-    codex_terminal(home).arg("--no-daemon")
+    codex_terminal(program, home).arg("--no-daemon")
 }
 
 pub(crate) fn session_options(home: &Path, executable: &Path) -> io::Result<[String; 6]> {
@@ -190,7 +191,7 @@ impl AgentSession for live::LiveSession {
         live::LiveSession::completed_turn_at(self, checkout)
     }
 
-    fn hold_checkout(&mut self, guard: std::fs::File) {
+    fn hold_checkout(&mut self, guard: ActivityGuard) {
         self.checkout_guard = Some(guard);
     }
 }
@@ -291,7 +292,8 @@ mod tests {
 
     #[test]
     fn codex_terminal_uses_the_profile_home_without_api_keys() {
-        let command = format!("{:?}", codex_terminal(Path::new("/profiles/work")));
+        let program = Path::new(crate::platform::CODEX);
+        let command = format!("{:?}", codex_terminal(program, Path::new("/profiles/work")));
         assert!(command.contains(crate::platform::CODEX));
         assert!(command.contains(accounts::SKILL_OVERRIDES.replace('"', "\\\"").as_str()));
         for (name, value) in [
@@ -305,22 +307,28 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(format!("{:?}", interactive_codex(Path::new("/p"))).contains("--no-daemon"));
+        assert!(
+            format!("{:?}", interactive_codex(program, Path::new("/p"))).contains("--no-daemon")
+        );
     }
 
     #[test]
     fn adapter_commands_match_the_legacy_launchers() {
         let adapter = CodexAdapter;
         let home = Path::new("/profiles/work");
+        let program = Path::new(crate::platform::CODEX);
         assert_eq!(
-            format!("{:?}", adapter.command(home)),
-            format!("{:?}", accounts::codex(home))
+            format!("{:?}", adapter.interactive_terminal(home, program)),
+            format!("{:?}", interactive_codex(program, home))
         );
         assert_eq!(
-            format!("{:?}", adapter.interactive_terminal(home)),
-            format!("{:?}", interactive_codex(home))
+            adapter
+                .login_command(home, program)
+                .unwrap()
+                .get_args()
+                .last()
+                .unwrap(),
+            "login"
         );
-        let login = adapter.login_command(home).unwrap();
-        assert_eq!(login.get_args().last().unwrap(), "login");
     }
 }

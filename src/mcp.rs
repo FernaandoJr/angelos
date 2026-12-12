@@ -389,9 +389,8 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     "unavailable_reason": unavailable.to_string(),
                 });
             };
-            let destination = capture_target(&agent).ok();
-            let thread = destination.as_ref().map(|target| target.conversation());
-            let mut snapshot = usage::read(&agent.home, thread);
+            let thread = source.usage_conversation(&agent.home);
+            let mut snapshot = usage::read(&agent.home, thread.as_deref());
             let mut refresh_failed = false;
             if refresh
                 && snapshot
@@ -399,15 +398,20 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     .as_ref()
                     .is_none_or(|limits| limits.stale(usage::now()))
             {
-                refresh_failed = source.refresh_open_session(&agent.home, true).is_err();
-                snapshot = usage::read(&agent.home, thread);
+                let result = if thread.is_some() {
+                    source.refresh_open_session(&agent.home, true)
+                } else {
+                    source.refresh_closed_profile(&agent.home, true)
+                };
+                refresh_failed = result.is_err();
+                snapshot = usage::read(&agent.home, thread.as_deref());
             }
             json!({
                 "agent": agent.name,
                 "provider": agent.provider,
                 "usage_supported": true,
                 "is_self": agent.id == sender_id,
-                "session_open": destination.is_some(),
+                "session_open": thread.is_some(),
                 "thread_id": thread,
                 "limits": snapshot.limits.as_ref().map(|limits| limits.report(usage::now())),
                 "refresh_failed": refresh_failed,
