@@ -26,7 +26,7 @@ impl<T: Transport> Render for TerminalView<T> {
         }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
-        let rows = self.terminal.with_grid(|grid| rows(grid, &colors));
+        let rows = self.terminal.with_grid(|grid| rows(grid, &colors, metrics.width));
         let view = cx.weak_entity();
         #[cfg(windows)]
         let native_input = (self.focus.clone(), super::native_input::NativeInput(view.clone()));
@@ -89,6 +89,8 @@ impl<T: Transport> Render for TerminalView<T> {
 /// One run of cells that share colours and attributes.
 struct Span {
     text:       String,
+    cells:      usize,
+    ascii:      bool,
     foreground: u32,
     background: u32,
     flags:      Flags,
@@ -96,10 +98,10 @@ struct Span {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, colors: &TerminalPalette) -> Vec<Div> {
+fn rows(grid: &Grid, colors: &TerminalPalette, cell_width: f32) -> Vec<Div> {
     let cursor = grid.cursor_in_view();
     let selection = grid.selection_range();
-    (0..grid.size().rows).map(|row| render_row(grid, row, cursor, selection, colors))
+    (0..grid.size().rows).map(|row| render_row(grid, row, cursor, selection, colors, cell_width))
                          .collect()
 }
 
@@ -130,7 +132,7 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
 }
 
 fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
-              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette)
+              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, cell_width: f32)
               -> Div {
     let mut spans: Vec<Span> = Vec::new();
     for (column, cell) in grid.row_cells(row).enumerate() {
@@ -145,15 +147,21 @@ fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                                                    Some((column, row)) == cursor,
                                                    selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
                                                    colors);
+        let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
+        let ascii = cell.c.is_ascii() && cells == 1;
         match spans.last_mut() {
             Some(span)
-                if span.foreground == foreground
+                if ascii && span.ascii
+                   && span.foreground == foreground
                    && span.background == background
                    && span.flags == cell.flags =>
             {
                 span.text.push(cell.c);
+                span.cells += cells;
             }
             _ => spans.push(Span { text: cell.c.to_string(),
+                                   cells,
+                                   ascii,
                                    foreground,
                                    background,
                                    flags: cell.flags }),
@@ -162,11 +170,16 @@ fn render_row(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
     div().flex()
          .flex_row()
          .w_full()
-         .children(spans.into_iter().map(render_span))
+         .children(spans.into_iter().map(|span| render_span(span, cell_width)))
 }
 
-fn render_span(span: Span) -> Div {
-    let mut element = div().text_color(rgb(span.foreground))
+fn render_span(span: Span, cell_width: f32) -> Div {
+    // Terminal cells own layout width. A fallback glyph, such as a warning
+    // symbol or emoji, must not push the following text past the pane edge.
+    let mut element = div().w(px(span.cells as f32 * cell_width))
+                           .flex_shrink_0()
+                           .whitespace_nowrap()
+                           .text_color(rgb(span.foreground))
                            .bg(rgb(span.background))
                            .child(span.text);
     if span.flags.contains(Flags::BOLD) {
