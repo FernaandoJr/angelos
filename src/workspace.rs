@@ -17,7 +17,7 @@ use crate::{
 };
 
 const CODEX_PROMPT_INPUT: gpui_terminal::PromptInput = gpui_terminal::PromptInput {
-    newline: b'\n',
+    newline: if cfg!(windows) { b"\x1b\r" } else { b"\n" },
     bracket_multiline_paste: true,
     accept_file_paths: true,
     accept_clipboard_images: true,

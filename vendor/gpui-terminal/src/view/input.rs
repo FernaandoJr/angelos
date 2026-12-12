@@ -191,7 +191,7 @@ impl<T: Transport> TerminalView<T> {
                 && (keystroke.key == "enter"
                     || (!cfg!(windows) && matches!(keystroke.key.as_str(), "space" | " ")))
             {
-                self.send_input(&[profile.newline], cx);
+                self.send_input(profile.newline, cx);
                 return true;
             }
             let paste = (modifiers.control && !modifiers.shift && keystroke.key.eq_ignore_ascii_case("v"))
@@ -232,7 +232,7 @@ impl<T: Transport> TerminalView<T> {
         if text == " " && modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform
             && let Some(profile) = self.prompt_input
         {
-            self.send_input(&[profile.newline], cx);
+            self.send_input(profile.newline, cx);
         } else {
             self.send_input(text.as_bytes(), cx);
         }

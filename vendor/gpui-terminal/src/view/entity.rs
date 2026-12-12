@@ -14,7 +14,7 @@ use crate::{Result, Terminal, TerminalEvent, Transport};
 /// Input capabilities of a CLI prompt, supplied by the application.
 #[derive(Clone, Copy)]
 pub struct PromptInput {
-    pub newline: u8,
+    pub newline: &'static [u8],
     pub bracket_multiline_paste: bool,
     pub accept_file_paths: bool,
     pub accept_clipboard_images: bool,
@@ -100,7 +100,7 @@ impl<T: Transport> TerminalView<T> {
     }
 
     /// Enable prompt editing for a command that accepts a dedicated newline
-    /// byte and bracketed multi-line paste. Leave normal shell input alone.
+    /// sequence and bracketed multi-line paste. Leave normal shell input alone.
     pub fn with_prompt_editing(mut self, capabilities: PromptInput) -> Self {
         self.prompt_input = Some(capabilities);
         self

@@ -58,7 +58,7 @@ For Linux, run `XDG_DATA_HOME="$(mktemp -d)" ./target/debug/angelos` in a graphi
 
 ## Terminal input by CLI
 
-The shared terminal view accepts a `PromptInput` profile from the code that launches a CLI. The Codex launcher supplies its newline byte, multiline paste behavior, and file and image capabilities. Ordinary shells keep their own input behavior. A future provider declares its supported capabilities at launch. Verify these against the provider's real CLI before enabling them.
+The shared terminal view accepts a `PromptInput` profile from the code that launches a CLI. The Codex launcher supplies its newline sequence, multiline paste behavior, and file and image capabilities. Ordinary shells keep their own input behavior. A future provider declares its supported capabilities at launch. Verify these against the provider's real CLI before enabling them.
 
 A local PTY has a bounded FIFO input queue. Keep each bracketed paste in one message and attach the writer to the specific terminal. Sending to the queue and delivering bytes to the child are distinct events. Async write failures are surfaced by the original view. Inputs up to 1 MiB are accepted by the transport, with room for framing. A shell without bracketed-paste support rejects multiline insertion.
 
