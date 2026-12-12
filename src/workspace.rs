@@ -26,6 +26,14 @@ const CODEX_PROMPT_INPUT: gpui_terminal::PromptInput = gpui_terminal::PromptInpu
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
 
+fn adjusted_zoom(current: u16, step: i8) -> u16 {
+    if step == 0 {
+        100
+    } else {
+        (current as i16 + i16::from(step) * 10).clamp(75, 160) as u16
+    }
+}
+
 struct CheckoutTerminal {
     project: Uuid,
     checkout: PathBuf,
@@ -1273,11 +1281,7 @@ impl Workspace {
 
     pub(crate) fn change_ui_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
         let current = self.ui_zoom();
-        let next = if step == 0 {
-            100
-        } else {
-            (current as i16 + i16::from(step) * 10).clamp(75, 160) as u16
-        };
+        let next = adjusted_zoom(current, step);
         if current != next {
             self.layout.ui_zoom_percent = Some(next);
             self.persist(cx);
@@ -1308,7 +1312,11 @@ impl Workspace {
     }
 
     pub(crate) fn terminal_view_style(&self, cx: &App) -> gpui_terminal::TerminalStyle {
-        let mut style = crate::theme::terminal_style(self.layout.terminal_font_family.as_deref(), self.layout.terminal_font_size, cx);
+        let mut style = crate::theme::terminal_style(
+            self.layout.terminal_font_family.as_deref(),
+            self.terminal_zoom(cx),
+            cx,
+        );
         style.link_click = match self.layout.terminal_link_click {
             accounts::TerminalLinkClick::Menu => gpui_terminal::LinkClick::Menu,
             accounts::TerminalLinkClick::Open => gpui_terminal::LinkClick::Open,
@@ -1318,9 +1326,23 @@ impl Workspace {
         style
     }
 
-    pub(crate) fn set_terminal_size(&mut self, size: Option<u16>, cx: &mut Context<Self>) {
-        self.layout.terminal_font_size = size;
-        self.apply_terminal_preferences(cx);
+    pub(crate) fn terminal_zoom(&self, cx: &App) -> u16 {
+        self.layout.terminal_zoom_percent.unwrap_or_else(|| {
+            self.layout.terminal_font_size.map_or(100, |size| {
+                let base = gpui_kit::component::Theme::global(cx).mono_font_size.as_f32();
+                (100. * f32::from(size.clamp(10, 24)) / base).round() as u16
+            })
+        }).clamp(75, 160)
+    }
+
+    pub(crate) fn change_terminal_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
+        let current = self.terminal_zoom(cx);
+        let next = adjusted_zoom(current, step);
+        if current != next {
+            self.layout.terminal_zoom_percent = Some(next);
+            self.layout.terminal_font_size = None;
+            self.apply_terminal_preferences(cx);
+        }
     }
 
     pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {

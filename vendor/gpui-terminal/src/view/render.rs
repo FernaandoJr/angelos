@@ -27,7 +27,10 @@ impl<T: Transport> Render for TerminalView<T> {
         }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
-        let rows = self.terminal.with_grid(|grid| rows(grid, &colors, self.prompt_input.and_then(|input| input.bordered_prompt_background), self.hover_link, self.style.proportional_font));
+        let blink = self.focus.is_focused(_window) && _window.is_window_active()
+            && self.terminal.with_grid(|grid| grid.cursor_blinks() && grid.visible_cursor().is_some());
+        let show_cursor = self.show_cursor_phase(blink, cx);
+        let rows = self.terminal.with_grid(|grid| rows(grid, show_cursor, &colors, self.prompt_input.and_then(|input| input.bordered_prompt_background), self.hover_link, self.style.proportional_font));
         let view = cx.weak_entity();
         #[cfg(windows)]
         let native_input = (self.focus.clone(), super::native_input::NativeInput(view.clone()));
@@ -108,11 +111,11 @@ struct Span {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>, proportional_font: bool) -> Vec<Vec<Span>> {
-    let cursor = grid.cursor_in_view();
+fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>, proportional_font: bool) -> Vec<Vec<Span>> {
+    let cursor = if show_cursor { grid.visible_cursor() } else { None };
     let selection = grid.selection_range();
     let prompt = prompt_background.and_then(|background| {
-        let (_, cursor_row) = cursor?;
+        let (_, cursor_row) = grid.cursor_in_view()?;
         if grid.display_offset() != 0 {
             return None;
         }

@@ -4,7 +4,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::{Input, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
-    select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectItem, SelectState},
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
@@ -116,23 +116,23 @@ fn fold(text: &str) -> String {
 }
 
 #[derive(Clone)]
-pub(crate) struct TerminalFontOption(Option<SharedString>);
+pub(crate) struct TerminalFontOption(SharedString);
 
 impl TerminalFontOption {
     fn preview_label(&self) -> Div {
         div()
             .min_w_0()
             .truncate()
-            .when_some(self.0.clone(), |label, family| label.font_family(family))
+            .font_family(self.0.clone())
             .child(self.title())
     }
 }
 
 impl SelectItem for TerminalFontOption {
-    type Value = Option<SharedString>;
+    type Value = SharedString;
 
     fn title(&self) -> SharedString {
-        self.0.clone().unwrap_or_else(|| "Padrão do Angelos".into())
+        self.0.clone()
     }
 
     fn value(&self) -> &Self::Value {
@@ -148,7 +148,7 @@ impl SelectItem for TerminalFontOption {
     }
 }
 
-type TerminalFontOptions = SearchableVec<SelectGroup<TerminalFontOption>>;
+type TerminalFontOptions = SearchableVec<TerminalFontOption>;
 pub(crate) type TerminalFontPicker = SelectState<TerminalFontOptions>;
 
 impl Workspace {
@@ -164,28 +164,27 @@ impl Workspace {
         let mut fonts = cx.text_system().all_font_names();
         fonts.sort_by_cached_key(|name| name.to_lowercase());
         fonts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        let (mono, other): (Vec<_>, Vec<_>) = fonts
-            .into_iter()
-            .partition(|name| crate::theme::is_monospace(name, cx));
-        let mut groups = vec![SelectGroup::new("Fonte padrão").item(TerminalFontOption(None))];
-        for (title, names) in [("Monoespaçadas", mono), ("Outras fontes", other)] {
-            if !names.is_empty() {
-                groups.push(
-                    SelectGroup::new(title)
-                        .items(names.into_iter().map(|name| TerminalFontOption(Some(name.into())))),
-                );
-            }
-        }
-        let selected = self.layout.terminal_font_family.as_ref().and_then(|family| {
-            groups.iter().enumerate().find_map(|(section, group)| {
-                group.items.iter().position(|item| item.0.as_deref() == Some(family.as_str()))
-                    .map(|row| IndexPath::default().section(section).row(row))
-            })
+        let mut installed_fonts = fontdb::Database::new();
+        installed_fonts.load_system_fonts();
+        fonts.retain(|name| {
+            installed_fonts
+                .query(&fontdb::Query {
+                    families: &[fontdb::Family::Name(name)],
+                    ..Default::default()
+                })
+                .and_then(|id| installed_fonts.face(id))
+                .is_some_and(|face| face.monospaced)
         });
+        let active_family = self.terminal_view_style(cx).font_family;
+        let selected = fonts
+            .iter()
+            .position(|name| name == active_family.as_str())
+            .map(IndexPath::new);
+        let options: Vec<_> = fonts.into_iter().map(|name| TerminalFontOption(name.into())).collect();
         let picker = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(groups),
-                selected.or(Some(IndexPath::default())),
+                SearchableVec::new(options),
+                selected,
                 window,
                 cx,
             )
@@ -195,7 +194,7 @@ impl Workspace {
             let SelectEvent::Confirm(Some(name)) = event else {
                 return;
             };
-            this.layout.terminal_font_family = name.as_ref().map(ToString::to_string);
+            this.layout.terminal_font_family = Some(name.to_string());
             this.apply_terminal_preferences(cx);
         })
         .detach();
@@ -1254,13 +1253,7 @@ impl Workspace {
                 .into_any_element(),
             SettingsPage::Appearance => section("Aparência")
                 .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
-                    .child(div().flex().items_center().gap_2()
-                        .children([("Diminuir zoom", "−", -1), ("Restaurar zoom", "", 0), ("Aumentar zoom", "+", 1)]
-                            .into_iter().map(|(id, label, step)| {
-                                let label = if step == 0 { format!("{}%", self.ui_zoom()) } else { label.to_owned() };
-                                crate::ui::action_button(id).small().label(label).tooltip(id)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.change_ui_zoom(step, cx)))
-                            }))))
+                    .child(zoom_buttons(self.ui_zoom(), Workspace::change_ui_zoom, cx)))
                 .child(
                     setting_row("Indicador de uso", "Mostrar os limites do Codex no rodapé.")
                         .child(
@@ -1324,13 +1317,14 @@ impl Workspace {
                 .child(
                     setting_row(
                         "Fonte do terminal",
-                        "As fontes monoespaçadas mantêm as colunas alinhadas e aparecem primeiro na lista.",
+                        "Escolha uma fonte instalada no seu sistema.",
                     )
                     .children(self.terminal_font_picker.iter().map(|picker| {
                         div().w(crate::theme::ui_rem(225.)).child(
                             Select::new(picker)
                                 .id("terminal-font-family")
                                 .accessibility_label("Fonte do terminal")
+                                .placeholder(self.terminal_view_style(cx).font_family)
                                 .search_placeholder("Buscar fontes instaladas"),
                         )
                     })),
@@ -1338,30 +1332,9 @@ impl Workspace {
                 .child(
                     setting_row(
                         "Zoom do terminal",
-                        "Fonte padrão. Com o terminal em foco, use Ctrl +, Ctrl − e Ctrl 0 para ajustar o painel.",
+                        "Ajusta a escala dos terminais. Com um painel em foco, Ctrl +, Ctrl − e Ctrl 0 ajustam apenas aquele painel.",
                     )
-                    .child(
-                        div().flex().gap_1().children(
-                            [
-                                ("Padrão", None),
-                                ("12", Some(12)),
-                                ("14", Some(14)),
-                                ("16", Some(16)),
-                                ("18", Some(18)),
-                            ]
-                            .into_iter()
-                            .map(|(label, size)| {
-                                crate::ui::action_button(label)
-                                    .label(label)
-                                    .small()
-                                    .ghost()
-                                    .selected(self.layout.terminal_font_size == size)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.set_terminal_size(size, cx)
-                                    }))
-                            }),
-                        ),
-                    ),
+                    .child(zoom_buttons(self.terminal_zoom(cx), Workspace::change_terminal_zoom, cx)),
                 )
                 .child({
                     let style = self.terminal_view_style(cx);
@@ -1500,6 +1473,25 @@ fn section(title: &'static str) -> Div {
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
             .child(title),
+    )
+}
+
+fn zoom_buttons(
+    percent: u16,
+    change: fn(&mut Workspace, i8, &mut Context<Workspace>),
+    cx: &Context<Workspace>,
+) -> Div {
+    div().flex().items_center().gap_2().children(
+        [("Diminuir zoom", "−", -1), ("Restaurar zoom", "", 0), ("Aumentar zoom", "+", 1)]
+            .into_iter()
+            .map(|(id, label, step)| {
+                let label = if step == 0 { format!("{percent}%") } else { label.to_owned() };
+                crate::ui::action_button(id)
+                    .small()
+                    .label(label)
+                    .tooltip(id)
+                    .on_click(cx.listener(move |this, _, _, cx| change(this, step, cx)))
+            }),
     )
 }
 

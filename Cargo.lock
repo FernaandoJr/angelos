@@ -275,6 +275,7 @@ dependencies = [
 name = "angelos"
 version = "0.0.3"
 dependencies = [
+ "fontdb 0.23.0",
  "gpui-icons",
  "gpui-kit",
  "gpui-pre-reqwest",

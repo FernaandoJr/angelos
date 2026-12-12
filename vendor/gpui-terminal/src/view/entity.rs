@@ -1,6 +1,7 @@
 //! The view entity: its state, its pump, and what a host can ask of it.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Pixels, Point, Subscription, Task,
@@ -31,7 +32,7 @@ pub struct TerminalView<T> {
     pub(super) terminal:         Terminal<T>,
     pub(super) focus:            FocusHandle,
     base_font_size: Pixels,
-    font_override: Option<Pixels>,
+    font_offset: Option<Pixels>,
     pub(super) style:            TerminalStyle,
     /// Measured for `style`, on the first render after it changed. Input
     /// handlers read it too, which is sound: an event only reaches the view
@@ -51,6 +52,9 @@ pub struct TerminalView<T> {
     pub(super) link_press: Option<(Point<Pixels>, String, bool)>,
     pub(super) link_menu: Option<(Point<Pixels>, String)>,
     pub(super) hover_link: Option<(usize, usize)>,
+    cursor_blink: Option<Task<()>>,
+    cursor_on: bool,
+    last_cursor_input: Option<Instant>,
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
@@ -83,7 +87,7 @@ impl<T: Transport> TerminalView<T> {
         Self { terminal,
                focus,
                base_font_size: style.font_size,
-               font_override: None,
+               font_offset: None,
                style,
                metrics: None,
                #[cfg(windows)]
@@ -97,6 +101,9 @@ impl<T: Transport> TerminalView<T> {
                link_press: None,
                link_menu: None,
                hover_link: None,
+               cursor_blink: None,
+               cursor_on: true,
+               last_cursor_input: None,
                exit_reported: false,
                _pump: pump,
                #[cfg(windows)]
@@ -153,22 +160,57 @@ impl<T: Transport> TerminalView<T> {
         &self.style
     }
 
+    pub(super) fn show_cursor_phase(&mut self, blink: bool, cx: &mut Context<Self>) -> bool {
+        const INTERVAL: Duration = Duration::from_millis(500);
+        if !blink {
+            self.cursor_blink = None;
+            self.cursor_on = true;
+        } else if self.cursor_blink.is_none() {
+            self.cursor_blink = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(INTERVAL).await;
+                let _ = view.update(cx, |view, cx| {
+                    let recently_typed = view.last_cursor_input
+                        .is_some_and(|input| input.elapsed() < INTERVAL);
+                    view.cursor_on = recently_typed || !view.cursor_on;
+                    view.cursor_blink = None;
+                    cx.notify();
+                });
+            }));
+        }
+        self.cursor_on
+    }
+
+    pub(super) fn show_cursor_on_input(&mut self, cx: &mut Context<Self>) {
+        self.last_cursor_input = Some(Instant::now());
+        if !self.cursor_on {
+            self.cursor_on = true;
+            cx.notify();
+        }
+    }
+
     /// Changes the font, re-measuring and refitting on the next frame. A
     /// no-op when `style` is the one already in use, so a host may call it
     /// every frame.
     pub fn set_style(&mut self, mut style: TerminalStyle, cx: &mut Context<Self>) {
         self.base_font_size = style.font_size;
-        style.font_size = self.font_override.unwrap_or(self.base_font_size);
+        style.font_size = self.panel_font_size();
         self.update_style(style, cx);
     }
 
     pub fn zoom_font(&mut self, step: i8, cx: &mut Context<Self>) {
-        self.font_override = (step != 0).then(|| {
+        self.font_offset = (step != 0).then(|| {
             gpui_kit::px((self.style.font_size.as_f32() + f32::from(step)).clamp(8., 32.))
+                - self.base_font_size
         });
         let mut style = self.style.clone();
-        style.font_size = self.font_override.unwrap_or(self.base_font_size);
+        style.font_size = self.panel_font_size();
         self.update_style(style, cx);
+    }
+
+    fn panel_font_size(&self) -> Pixels {
+        self.font_offset.map_or(self.base_font_size, |offset| {
+            gpui_kit::px((self.base_font_size + offset).as_f32().clamp(8., 32.))
+        })
     }
 
     fn update_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {

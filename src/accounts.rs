@@ -65,6 +65,8 @@ pub struct WorkspaceState {
     pub(crate) notify_approval_pending: bool,
     pub(crate) ui_zoom_percent: Option<u16>,
     pub(crate) terminal_font_family: Option<String>,
+    pub(crate) terminal_zoom_percent: Option<u16>,
+    // Read the old absolute size until the user changes terminal zoom.
     pub(crate) terminal_font_size: Option<u16>,
     pub(crate) start_without_unpinned_tabs: bool,
 }
@@ -390,6 +392,7 @@ mod tests {
             notify_approval_pending: true,
             ui_zoom_percent: Some(120),
             terminal_font_family: Some("Cascadia Mono".into()),
+            terminal_zoom_percent: Some(110),
             terminal_font_size: Some(16),
             start_without_unpinned_tabs: true,
         };
@@ -428,6 +431,7 @@ mod tests {
         assert!(restored.notify_approval_pending);
         assert_eq!(restored.ui_zoom_percent, Some(120));
         assert_eq!(restored.terminal_font_family.as_deref(), Some("Cascadia Mono"));
+        assert_eq!(restored.terminal_zoom_percent, Some(110));
         assert_eq!(restored.terminal_font_size, Some(16));
         assert!(restored.start_without_unpinned_tabs);
         Ok(())

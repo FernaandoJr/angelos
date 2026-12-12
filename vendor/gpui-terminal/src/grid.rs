@@ -11,7 +11,7 @@ use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
-use alacritty_terminal::vte::ansi::Processor;
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 
 /// A terminal's visible size, in columns and rows. Scrollback beyond `rows`
 /// is tracked by the grid; [`Grid::scroll_display`] moves the visible rows
@@ -62,7 +62,11 @@ pub struct Grid {
 impl Grid {
     pub fn new(size: GridSize) -> Self {
         let (tx, rx) = mpsc::channel();
-        let term = Term::new(TermConfig::default(), &size, EventForwarder(tx));
+        let config = TermConfig {
+            default_cursor_style: CursorStyle { shape: CursorShape::Block, blinking: true },
+            ..TermConfig::default()
+        };
+        let term = Term::new(config, &size, EventForwarder(tx));
         Self { term,
                parser: Processor::new(),
                events: rx,
@@ -100,6 +104,17 @@ impl Grid {
         let (column, row) = self.cursor();
         let row = row + self.display_offset();
         (row < self.size().rows).then_some((column, row))
+    }
+
+    pub(crate) fn visible_cursor(&self) -> Option<(usize, usize)> {
+        (self.term.mode().contains(TermMode::SHOW_CURSOR)
+            && self.term.cursor_style().shape != CursorShape::Hidden)
+            .then(|| self.cursor_in_view())
+            .flatten()
+    }
+
+    pub(crate) fn cursor_blinks(&self) -> bool {
+        self.term.cursor_style().blinking
     }
 
     /// Moves the visible rows `lines` back into the scrollback (negative:

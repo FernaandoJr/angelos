@@ -74,12 +74,11 @@ pub(crate) fn is_monospace(family: &str, cx: &App) -> bool {
     })
 }
 
-pub(crate) fn terminal_style(family: Option<&str>, size: Option<u16>, cx: &App) -> TerminalStyle {
+pub(crate) fn terminal_style(family: Option<&str>, zoom: u16, cx: &App) -> TerminalStyle {
     let theme = Theme::global(cx);
     let mut style = TerminalStyle::new(
         family.map_or_else(|| theme.mono_font_family.clone(), |name| name.to_owned().into()),
-        size.map(|size| gpui_kit::px(size.clamp(10, 24) as f32))
-            .unwrap_or(theme.mono_font_size),
+        theme.mono_font_size * (f32::from(zoom) / 100.),
     )
     .palette(TerminalPalette {
         foreground: TEXT,

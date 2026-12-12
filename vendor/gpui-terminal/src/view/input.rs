@@ -243,6 +243,7 @@ impl<T: Transport> TerminalView<T> {
     }
 
     fn send_input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.show_cursor_on_input(cx);
         self.return_to_live_screen(cx);
         let result = self.terminal.write(bytes);
         let error = result.as_ref().err().map(|error| error.to_string().into());
