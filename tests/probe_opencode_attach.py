@@ -34,6 +34,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--concurrent", action="store_true", help="Submit a second prompt during the first turn.")
+    parser.add_argument("--switch-session", action="store_true", help="Change the attached TUI route before submitting.")
     args = parser.parse_args()
     executable = str(args.executable.resolve(strict=True))
     with (tempfile.TemporaryDirectory(prefix="angelos-opencode-attach-") as temp,
@@ -77,7 +78,7 @@ def main():
                     return response.read()
 
             session = json.loads(request("/session", {}))["id"]
-            other_session = json.loads(request("/session", {}))["id"]
+            other_session = json.loads(request("/session", {"title": "other-angelos-conversation"}))["id"]
             try:
                 with urlopen(url + f"/session/{session}/message", timeout=5):
                     raise RuntimeError("OpenCode allowed unauthenticated conversation access")
@@ -87,6 +88,10 @@ def main():
             argv = [executable, "--pure", "attach", url, "--dir", str(root), "--session", session]
             with terminal_output(argv, root, env) as output:
                 wait_for(output, b"commands")
+                if args.switch_session:
+                    request("/tui/select-session", {"sessionID": other_session})
+                    wait_for(output, b"other-angelos-conversation")
+                    print("The attached terminal changed conversations after startup")
                 message_id = "msg_" + secrets.token_hex(12)
                 payload = {
                     "messageID": message_id,
@@ -129,6 +134,11 @@ def main():
                         if "resposta de teste" not in text:
                             raise RuntimeError(f"Missing fixture reply in history for {prompt_id}")
                     print("Both replies were recoverable from session history by their parent IDs")
+                if args.switch_session:
+                    if wait_for(output, b"resposta de teste", timeout=2, required=False):
+                        raise RuntimeError("The reply appeared while another conversation was selected")
+                    print("The reply stayed in its original conversation after the terminal switched")
+                    request("/tui/select-session", {"sessionID": session})
                 wait_for(output, b"resposta de teste")
                 if json.loads(request(f"/session/{other_session}/message")) != []:
                     raise RuntimeError("The other conversation received messages")
@@ -183,8 +193,8 @@ def terminal_output(argv, cwd, env):
             os.close(master)
 
 
-def wait_for(chunks, text):
-    deadline = time.monotonic() + 20
+def wait_for(chunks, text, *, timeout=20, required=True):
+    deadline = time.monotonic() + timeout
     output = b""
     while (remaining := deadline - time.monotonic()) > 0:
         try:
@@ -195,8 +205,10 @@ def wait_for(chunks, text):
             break
         output = (output + chunk)[-65536:]
         if text in re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output):
-            return
-    raise RuntimeError(f"Missing {text!r} in terminal output: {output[-800:]!r}")
+            return True
+    if required:
+        raise RuntimeError(f"Missing {text!r} in terminal output: {output[-800:]!r}")
+    return False
 
 
 if __name__ == "__main__":
