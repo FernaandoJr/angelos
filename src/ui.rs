@@ -1909,6 +1909,7 @@ impl Workspace {
             .iter()
             .filter(|account| registry.resolve(&account.provider).is_err())
             .collect();
+        let planned: Vec<_> = crate::provider::catalog::planned(registry).collect();
         div().id("accounts-view").w_full().child(
             div()
                 .max_w(crate::theme::ui_rem(660.))
@@ -1923,7 +1924,7 @@ impl Workspace {
                 .when(!orphans.is_empty(), |view| {
                     view.child(self.unavailable_provider_accounts(&orphans))
                 })
-                .child(
+                .when(!planned.is_empty(), |view| view.child(
                     div()
                         .flex()
                         .flex_col()
@@ -1932,7 +1933,7 @@ impl Workspace {
                             div().font_weight(FontWeight::SEMIBOLD).child("Integrações planejadas"),
                         )
                         .child(div().flex().flex_wrap().gap_2().children(
-                            crate::provider::catalog::planned(registry).map(|candidate| {
+                            planned.into_iter().map(|candidate| {
                                 control(
                                     (
                                         ElementId::from("planned-provider"),
@@ -1945,7 +1946,7 @@ impl Workspace {
                                 .on_click(move |_, _, cx| cx.open_url(candidate.documentation))
                             }),
                         )),
-                ),
+                )),
         )
     }
 
@@ -1997,6 +1998,14 @@ impl Workspace {
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(adapter.name()),
+                    )
+                    .when_some(
+                        crate::provider::catalog::CANDIDATES.iter().find(|candidate| candidate.id == provider),
+                        |heading, candidate| heading.child(
+                            control(SharedString::from(format!("provider-docs-{provider}")), "Documentação")
+                                .icon(Icon::default().path(LucideIcon::ExternalLink.asset_path()))
+                                .on_click(move |_, _, cx| cx.open_url(candidate.documentation)),
+                        ),
                     ),
             )
             .child(
