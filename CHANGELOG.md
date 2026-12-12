@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add Grok Build, GitHub Copilot CLI, Gemini CLI, Qwen Code, and Google Antigravity previews in **Settings > Providers**. Each uses the installed vendor CLI and a separate local profile. Availability depends on the connector and the installed CLI.
+- Show Grok Build's reported quota and reset time, and GitHub Copilot CLI's recorded conversation tokens. Copilot's account quota is unavailable.
+
 - Show Gemini CLI conversation tokens in the usage footer and MCP. Angelos uses Gemini's session events to keep each profile's transcript and counters separate.
 
 - Open OpenCode conversations in the native terminal through a local server scoped to their Angelos profile and workspace. Closing the agent session stops its server. Other Angelos agents can delegate to the conversation selected in the OpenCode tab and receive its reply through MCP. The usage footer and MCP report tokens for the selected conversation when OpenCode supplies them.

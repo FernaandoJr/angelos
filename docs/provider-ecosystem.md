@@ -82,14 +82,18 @@ The Windows and Ubuntu OpenCode attach probe also pauses its fixture model respo
 
 The overlapping-turn probe recovered both assistant replies from the session's message history by matching the session ID and each submitted parent ID. The synchronous response body alone cannot identify the original caller's reply during overlap.
 
-| Connector | Account setup | Conversation resume | Outgoing MCP | Usage shown |
-| --- | --- | --- | --- | --- |
-| OpenCode | Native `/connect` | Saved ID | Enabled | Selected conversation tokens |
-| Grok Build | Browser login | Saved ID | Enabled | Account quota |
-| GitHub Copilot | Browser login | Saved ID | Enabled | Open conversation tokens |
-| Gemini CLI | Native `/auth` | Saved ID | Enabled | Active conversation tokens |
-| Qwen Code | Native `/auth` | Saved ID | Pending interactive validation | — |
-| Google Antigravity | Browser login | Enabled, signed-in TUI transition pending validation | Registered, authenticated tool call pending validation | — |
+| Connector | Account setup in Angelos | Resume | Sends via MCP | Receives in open terminal | Usage |
+| --- | --- | --- | --- | --- | --- |
+| Codex | Browser login | Saved ID and history picker | Enabled | Enabled | Account quota and conversation tokens |
+| Claude Code | Browser login | Saved ID | Enabled | Unavailable | Unavailable |
+| OpenCode | Native `/connect` | Saved ID | Enabled | Enabled | Selected conversation tokens |
+| Grok Build | Browser login | Saved ID | Enabled | Unavailable | Account quota |
+| GitHub Copilot | Browser login | Saved ID | Enabled | Unavailable | Open conversation tokens |
+| Gemini CLI | Native `/auth` | Saved ID | Enabled | Unavailable | Last observed conversation tokens |
+| Qwen Code | Native `/auth` | Saved ID | Disabled in the preview's safe mode | Unavailable | Unavailable |
+| Google Antigravity | Browser login | Implemented, signed-in round trip pending | Registered, authenticated tool call pending | Unavailable | Unavailable |
+
+Comparison scope: the table lists Angelos behavior, while the qualification log above records the native CLI paths and accounts tested. Codex has prior profile-backed quota validation. For the new connectors, Grok Build and Copilot have a successful single-account Windows sign-in. OpenCode passed a real free-model turn without sign-in. Separate disposable profiles and fixture credentials validate routing, and independent subscription billing still needs provider-side evidence from distinct signed-in accounts. No new connector in this PR has that billing evidence.
 
 OpenCode can receive a delegated turn in its selected terminal conversation. The other preview connectors still require a verified inbound transport. On Windows (with `pywinpty` installed) and Ubuntu, `python tests/probe_opencode_attach.py /absolute/path/to/opencode` verified a candidate transport: OpenCode 1.19.6 served a password-protected loopback endpoint, the full TUI attached to the exact session, and the TUI displayed the fixture reply after an HTTP submission to that same session. The API returned the session ID and the caller-supplied message ID as the reply's parent. The mini TUI did not display the reply in the earlier probe. This experiment uses a local model fixture. The Angelos preview now opens the saved conversation through a local server owned by the tab. [OpenCode server API](https://opencode.ai/docs/build/api/)
 
