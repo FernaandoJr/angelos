@@ -66,6 +66,10 @@ impl PtyCommand {
             command.cwd(cwd);
         }
         strip_host_terminal_env(&mut command);
+        // Describe this PTY independently of the process that launched the app.
+        command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        command.env_remove("NO_COLOR");
         for (key, value) in &self.env {
             command.env(key, value);
         }
