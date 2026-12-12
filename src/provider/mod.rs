@@ -34,12 +34,10 @@ mod claude_live;
 mod cli_output;
 pub(crate) mod codex;
 mod copilot;
-mod gemini;
 mod grok;
 mod isolated_home;
 mod mcp_config;
 mod opencode;
-mod qwen;
 
 #[cfg(test)]
 mod tests;
@@ -449,24 +447,6 @@ fn cli_invocation(path: &Path) -> (PathBuf, Option<&Path>) {
     (path.to_owned(), None)
 }
 
-fn check_workspace_environment(cwd: &Path, provider: &str, scoped_env: &str) -> io::Result<()> {
-    for directory in cwd.ancestors() {
-        for suffix in [".env", scoped_env] {
-            let path = directory.join(suffix);
-            if path.try_exists()? {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!(
-                        "O {provider} pode carregar credenciais de {}. Abra o agente em um workspace sem esse arquivo para preservar a conta do perfil.",
-                        path.display()
-                    ),
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
 pub fn find_in_path(program: &str) -> Option<PathBuf> {
     let program = Path::new(program);
     if program.components().count() > 1 {
@@ -508,8 +488,6 @@ impl Registry {
             Arc::new(opencode::OpenCode),
             Arc::new(grok::Grok),
             Arc::new(copilot::Copilot),
-            Arc::new(qwen::Qwen),
-            Arc::new(gemini::Gemini),
             Arc::new(antigravity::Antigravity),
         ] {
             registry

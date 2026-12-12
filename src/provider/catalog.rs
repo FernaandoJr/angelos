@@ -43,16 +43,6 @@ pub(crate) const CANDIDATES: &[Candidate] = &[
         "GitHub Copilot CLI",
         "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference",
     ),
-    Candidate::new(
-        "gemini-cli",
-        "Gemini CLI",
-        "https://github.com/google-gemini/gemini-cli",
-    ),
-    Candidate::new(
-        "qwen-code",
-        "Qwen Code",
-        "https://qwenlm.github.io/qwen-code-docs/en/users/features/headless/",
-    ),
 ];
 
 pub(crate) fn planned(registry: &super::Registry) -> impl Iterator<Item = &'static Candidate> {

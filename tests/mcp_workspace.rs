@@ -34,11 +34,6 @@ fn copilot_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::e
 }
 
 #[test]
-fn gemini_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("gemini-cli")
-}
-
-#[test]
 fn copilot_mcp_reports_live_session_tokens_without_account_limits()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
@@ -265,7 +260,7 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     assert!(own["limits"].is_null());
     let usage_supported = matches!(
         sender_provider,
-        "codex" | "grok-build" | "github-copilot" | "opencode" | "gemini-cli"
+        "codex" | "grok-build" | "github-copilot" | "opencode"
     );
     assert_eq!(own["usage_supported"], usage_supported, "{own}");
     if usage_supported {
