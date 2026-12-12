@@ -144,7 +144,7 @@ pub fn accounts() -> io::Result<Vec<Account>> {
     read_accounts(&root()?)
 }
 
-fn read_accounts(root: &Path) -> io::Result<Vec<Account>> {
+pub(crate) fn read_accounts(root: &Path) -> io::Result<Vec<Account>> {
     crate::platform::create_data_dir(root)?;
     let mut accounts = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -233,7 +233,7 @@ pub fn new_account(provider: &ProviderId, name: &str) -> io::Result<Account> {
     create_account(provider::registry(), &root()?, provider, name)
 }
 
-fn create_account(
+pub(crate) fn create_account(
     registry: &provider::Registry,
     root: &Path,
     provider: &ProviderId,

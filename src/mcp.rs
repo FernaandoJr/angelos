@@ -308,7 +308,14 @@ fn participants() -> io::Result<(crate::accounts::Account, Vec<crate::accounts::
 
 /// The open conversation of `agent`, or why it cannot receive delegations.
 fn capture_target(agent: &crate::accounts::Account) -> io::Result<Box<dyn DelegationTarget>> {
-    crate::provider::registry()
+    capture_target_in(crate::provider::registry(), agent)
+}
+
+pub(crate) fn capture_target_in(
+    registry: &crate::provider::Registry,
+    agent: &crate::accounts::Account,
+) -> io::Result<Box<dyn DelegationTarget>> {
+    registry
         .require(&agent.provider, Capability::Delegation)?
         .delegation()
         .ok_or_else(|| io::Error::other("Delegação indisponível."))?
