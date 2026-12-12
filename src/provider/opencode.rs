@@ -258,6 +258,40 @@ mod tests {
     #[test]
     #[ignore = "requires native OpenCode and the loopback fixture run by probe_opencode_attach.py"]
     fn native_delegation_reaches_the_open_pty() -> io::Result<()> {
+        let backend = std::env::var("ANGELOS_TEST_OPENCODE_BACKEND").map_err(io::Error::other)?;
+        native_delegation(
+            json!({
+                "model": "fixture/model",
+                "enabled_providers": ["fixture"],
+                "provider": {"fixture": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "options": {"baseURL": backend, "apiKey": "fixture-key"},
+                    "models": {"model": {"name": "Fixture"}}
+                }},
+            }),
+            "Reply briefly.",
+            "resposta de teste",
+            Some(23),
+        )
+    }
+
+    #[test]
+    #[ignore = "requires network access and the native OpenCode CLI; sends one turn to its free model"]
+    fn native_free_model_delegation_reaches_the_open_pty() -> io::Result<()> {
+        native_delegation(
+            json!({"model": "opencode/big-pickle", "enabled_providers": ["opencode"]}),
+            "Concatenate ANG_ and CHECK_OK. Reply with only the result. Do not use tools.",
+            "ANG_CHECK_OK",
+            None,
+        )
+    }
+
+    fn native_delegation(
+        config: serde_json::Value,
+        prompt: &'static str,
+        expected: &str,
+        fixture_total: Option<u64>,
+    ) -> io::Result<()> {
         use gpui_terminal::{GridSize, PtyTransport, TerminalBuilder};
         use std::{
             sync::mpsc,
@@ -269,7 +303,6 @@ mod tests {
             std::env::var_os("ANGELOS_TEST_OPENCODE")
                 .ok_or_else(|| io::Error::other("ANGELOS_TEST_OPENCODE is required"))?,
         );
-        let backend = std::env::var("ANGELOS_TEST_OPENCODE_BACKEND").map_err(io::Error::other)?;
         let fixture = tempfile::tempdir()?;
         let checkout = fixture.path().join("workspace");
         fs::create_dir(&checkout)?;
@@ -279,19 +312,11 @@ mod tests {
             &ID,
             "OpenCode PTY",
         )?;
-        let config = profile.home.join("config/opencode");
-        fs::create_dir_all(&config)?;
+        let config_dir = profile.home.join("config/opencode");
+        fs::create_dir_all(&config_dir)?;
         fs::write(
-            config.join("opencode.json"),
-            serde_json::to_vec(&json!({
-                "model": "fixture/model",
-                "enabled_providers": ["fixture"],
-                "provider": {"fixture": {
-                    "npm": "@ai-sdk/openai-compatible",
-                    "options": {"baseURL": backend, "apiKey": "fixture-key"},
-                    "models": {"model": {"name": "Fixture"}}
-                }},
-            }))?,
+            config_dir.join("opencode.json"),
+            serde_json::to_vec(&config)?,
         )?;
         let session = OpenCode.start_session(
             SessionRequest {
@@ -336,16 +361,14 @@ mod tests {
         };
         target.check_conversation(Some(target.conversation()))?;
         assert!(target.check_conversation(Some("ses_wrong")).is_err());
-        let reply = thread::spawn(move || target.send("Fixture sender", "Reply briefly.", None));
-        while !String::from_utf8_lossy(&output).contains("resposta de teste")
-            && !reply.is_finished()
-        {
+        let reply = thread::spawn(move || target.send("Fixture sender", prompt, None));
+        while !String::from_utf8_lossy(&output).contains(expected) && !reply.is_finished() {
             if let Ok(chunk) = output_rx.recv_timeout(Duration::from_millis(100)) {
                 output.extend(chunk);
             }
         }
         let reply = reply.join().expect("delegation thread")?;
-        assert_eq!(reply.concat(), "resposta de teste");
+        assert_eq!(reply.concat().trim(), expected);
         let id = OpenCode
             .usage_conversation(&profile.home)
             .expect("open usage conversation");
@@ -353,10 +376,14 @@ mod tests {
         let tokens = crate::usage::read(&profile.home, Some(&id))
             .tokens
             .expect("native usage");
-        assert_eq!(tokens.total.total_tokens, 23);
-        assert_eq!(tokens.last.cached_input_tokens, 3);
+        if let Some(total) = fixture_total {
+            assert_eq!(tokens.total.total_tokens, total);
+            assert_eq!(tokens.last.cached_input_tokens, 3);
+        } else {
+            assert!(tokens.total.total_tokens > 0);
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !String::from_utf8_lossy(&output).contains("resposta de teste") {
+        while !String::from_utf8_lossy(&output).contains(expected) {
             output.extend(
                 output_rx
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
