@@ -5,6 +5,7 @@ use std::{ffi::OsStr, fs, io, path::Path, process::Command};
 use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 use serde::Deserialize;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::{acp, *};
@@ -44,7 +45,9 @@ impl ProviderAdapter for Copilot {
 
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::SignIn | Capability::ResumeConversation => Support::Supported,
+            Capability::SignIn | Capability::ResumeConversation | Capability::McpTools => {
+                Support::Supported
+            }
             _ => Support::Unsupported("este recurso ainda está em validação no Copilot"),
         }
     }
@@ -104,7 +107,13 @@ impl ProviderAdapter for Copilot {
         request: SessionRequest<'_>,
         program: &Path,
     ) -> io::Result<Box<dyn AgentSession>> {
-        let terminal = self.interactive_terminal(&request.account.home, program);
+        let home = &request.account.home;
+        let configuration =
+            mcp_configuration(request.executable, home, &crate::platform::data_dir()?)?;
+        let terminal = self
+            .interactive_terminal(home, program)
+            .arg("--additional-mcp-config")
+            .arg(configuration);
         acp::session::open_terminal(request, terminal, "--session-id", |_, saved| match saved {
             Some(id) => Uuid::parse_str(id)
                 .map(|_| id.to_owned())
@@ -112,6 +121,29 @@ impl ProviderAdapter for Copilot {
             None => Ok(Uuid::new_v4().to_string()),
         })
     }
+}
+
+fn mcp_configuration(executable: &Path, home: &Path, data: &Path) -> io::Result<String> {
+    let data_root = data.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Raiz de dados do Angelos inválida.",
+        )
+    })?;
+    let platform_key = if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else {
+        "XDG_DATA_HOME"
+    };
+    Ok(json!({"mcpServers": {"angelos": {
+        "type": "local",
+        "command": executable,
+        "args": ["agent", "serve"],
+        "tools": ["*"],
+        "env": {"ANGELOS_AGENT": home, (platform_key): data_root},
+        "timeout": 120_000
+    }}})
+    .to_string())
 }
 
 fn profile_environment(home: &Path) -> [(&'static str, std::ffi::OsString); 3] {
@@ -208,6 +240,27 @@ mod tests {
         assert!(start(&second, Some(&saved)).is_err());
         drop(start(&first, Some(&saved))?);
         assert_eq!(saved, binding(&first.home)?);
+        Ok(())
+    }
+
+    #[test]
+    fn copilot_mcp_environment_targets_the_desktop_store_and_calling_profile() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let executable = root.path().join("app with spaces").join("angelos");
+        let data = root.path().join("angelos");
+        let profile = data.join("accounts").join("copilot-profile");
+        let config: serde_json::Value =
+            serde_json::from_str(&mcp_configuration(&executable, &profile, &data)?)?;
+        let server = &config["mcpServers"]["angelos"];
+        let platform_key = if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "XDG_DATA_HOME"
+        };
+        assert_eq!(server["command"], json!(executable));
+        assert_eq!(server["args"], json!(["agent", "serve"]));
+        assert_eq!(server["env"]["ANGELOS_AGENT"], json!(profile));
+        assert_eq!(server["env"][platform_key], json!(root.path()));
         Ok(())
     }
 }

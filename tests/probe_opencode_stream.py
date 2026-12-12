@@ -18,12 +18,7 @@ class LocalBackend(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.received.append((self.path, self.headers.get("Authorization"), payload["model"]))
         packets = []
-        for delta, reason in [
-            ({"role": "assistant"}, None),
-            ({"content": "resposta "}, None),
-            ({"content": "de teste"}, None),
-            ({}, "stop"),
-        ]:
+        for delta, reason in self.response_deltas(payload):
             packets.append({
                 "id": "chatcmpl-angelos-fixture", "object": "chat.completion.chunk",
                 "created": 0, "model": payload["model"],
@@ -36,6 +31,14 @@ class LocalBackend(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def response_deltas(self, payload):
+        return [
+            ({"role": "assistant"}, None),
+            ({"content": "resposta "}, None),
+            ({"content": "de teste"}, None),
+            ({}, "stop"),
+        ]
 
 
 def run_turn(process, frames, checkout, model):
