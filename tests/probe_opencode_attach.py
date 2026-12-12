@@ -13,12 +13,21 @@ import select
 import subprocess
 import tempfile
 import termios
-from threading import Thread
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread
 import time
 from urllib.request import Request, urlopen
 
 from probe_acp import profile_environment
 from probe_opencode_stream import LocalBackend
+
+
+class PausedBackend(LocalBackend):
+    def response_deltas(self, payload):
+        self.server.prompt_received.set()
+        if not self.server.release_reply.wait(15):
+            raise RuntimeError("Timeout waiting for the status check")
+        return super().response_deltas(payload)
 
 
 def main():
@@ -27,9 +36,11 @@ def main():
     args = parser.parse_args()
     executable = str(args.executable.resolve(strict=True))
     with (tempfile.TemporaryDirectory(prefix="angelos-opencode-attach-") as temp,
-          ThreadingHTTPServer(("127.0.0.1", 0), LocalBackend) as backend):
+          ThreadingHTTPServer(("127.0.0.1", 0), PausedBackend) as backend):
         root = Path(temp)
         backend.received = []
+        backend.prompt_received = Event()
+        backend.release_reply = Event()
         worker = Thread(target=backend.serve_forever, daemon=True)
         worker.start()
         password = secrets.token_urlsafe(24)
@@ -53,9 +64,10 @@ def main():
             if not url.startswith("http://127.0.0.1:"):
                 raise RuntimeError(f"Invalid loopback server address: {line}")
 
-            def request(path, body):
+            def request(path, body=None):
                 auth = base64.b64encode(f"opencode:{password}".encode()).decode()
-                with urlopen(Request(url + path, data=json.dumps(body).encode(), headers={
+                data = json.dumps(body).encode() if body is not None else None
+                with urlopen(Request(url + path, data=data, headers={
                     "Authorization": f"Basic {auth}", "Content-Type": "application/json",
                 }), timeout=20) as response:
                     return response.read()
@@ -69,11 +81,22 @@ def main():
                 try:
                     wait_for(master, b"commands")
                     message_id = "msg_" + secrets.token_hex(12)
-                    reply = request(f"/session/{session}/message", {
+                    payload = {
                         "messageID": message_id,
                         "model": {"providerID": "fixture", "modelID": "model"},
                         "parts": [{"type": "text", "text": "external-terminal-fixture"}],
-                    })
+                    }
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        pending = pool.submit(request, f"/session/{session}/message", payload)
+                        try:
+                            if not backend.prompt_received.wait(12):
+                                raise RuntimeError("OpenCode did not call the fixture model")
+                            status = json.loads(request("/session/status"))
+                            if status.get(session, {}).get("type") != "busy":
+                                raise RuntimeError(f"Expected busy status for the active session: {status}")
+                        finally:
+                            backend.release_reply.set()
+                        reply = pending.result()
                     if b"resposta de teste" not in reply:
                         raise RuntimeError(f"OpenCode returned no fixture reply: {reply[:600]!r}")
                     info = json.loads(reply)["info"]

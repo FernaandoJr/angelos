@@ -78,6 +78,8 @@ Group accounts by the executable they use. In each supported section, show runti
 
 ## Preview capabilities in Angelos
 
+The Ubuntu OpenCode attach probe also pauses its fixture model response and checks that `GET /session/status` reports the exact active conversation as busy. This establishes status visibility during a turn. It leaves concurrent submission behavior unverified.
+
 | Connector | Account setup | Conversation resume | Outgoing MCP | Usage shown |
 | --- | --- | --- | --- | --- |
 | OpenCode | Native `/connect` | Saved ID | Enabled | — |
