@@ -26,6 +26,10 @@ impl ProviderAdapter for CodexAdapter {
         "Codex"
     }
 
+    fn description(&self) -> &'static str {
+        "Cada agente usa o próprio login do Codex."
+    }
+
     fn icon(&self) -> IconSource {
         IconSource {
             path: "icons/angelos-openai.svg",

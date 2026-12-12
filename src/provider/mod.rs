@@ -285,6 +285,8 @@ pub trait ActivityFeed: Send + Sync {
 pub trait ProviderAdapter: Send + Sync {
     fn id(&self) -> ProviderId;
     fn name(&self) -> &'static str;
+    /// One sentence for the Providers settings page.
+    fn description(&self) -> &'static str;
     fn icon(&self) -> IconSource;
     /// Program name looked up on `PATH`.
     fn executable(&self) -> &'static str;

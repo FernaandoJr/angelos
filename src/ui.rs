@@ -1253,14 +1253,22 @@ impl Workspace {
         let inspector_enabled = self.active.as_ref() == Some(&Tab::Agent(id.clone()))
             && matches!(self.agents.get(&id), Some(AgentState::Ready { .. }));
         let inspector = self.inspector;
+        // Providers without these features keep them out of the menu.
+        let registry = crate::provider::registry();
+        let history = registry.supports(&account.provider, crate::provider::Capability::ListConversations);
+        let activity = registry.supports(&account.provider, crate::provider::Capability::Activity);
         move |popup| {
-            let popup = if inspector_enabled {
-                [
-                    ("Histórico", LucideIcon::Clock, Inspector::History),
-                    ("Atividade", LucideIcon::Activity, Inspector::Activity),
-                ]
+            let inspector_items: Vec<_> = [
+                ("Histórico", LucideIcon::Clock, Inspector::History, history),
+                ("Atividade", LucideIcon::Activity, Inspector::Activity, activity),
+            ]
+            .into_iter()
+            .filter(|item| item.3)
+            .collect();
+            let popup = if inspector_enabled && !inspector_items.is_empty() {
+                inspector_items
                 .into_iter()
-                .fold(popup, |popup, (label, icon, pane)| {
+                .fold(popup, |popup, (label, icon, pane, _)| {
                     let weak = weak.clone();
                     let id = id.clone();
                     popup.item(
@@ -1892,57 +1900,219 @@ impl Workspace {
     }
 
     pub(crate) fn accounts_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let registry = crate::provider::registry();
+        let orphans: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|account| registry.resolve(&account.provider).is_err())
+            .collect();
         div().id("accounts-view").w_full().child(
             div()
                 .max_w(crate::theme::ui_rem(660.))
                 .flex()
                 .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Codex"),
+                .gap_6()
+                .children(
+                    registry
+                        .adapters()
+                        .map(|adapter| self.provider_section(adapter.as_ref(), cx)),
                 )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(rgb(MUTED))
-                        .child("Cada agente usa o próprio login do Codex."),
-                )
-                .child(
+                .when(!orphans.is_empty(), |view| {
+                    view.child(self.unavailable_provider_accounts(&orphans))
+                }),
+        )
+    }
+
+    fn provider_section(
+        &self,
+        adapter: &dyn crate::provider::ProviderAdapter,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        use crate::provider::{Capability, Support};
+        let provider = adapter.id();
+        let accounts: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|account| account.provider == provider)
+            .collect();
+        let form_here = match &self.adding_provider {
+            Some(adding) => adding == &provider,
+            None => self
+                .editing
+                .as_ref()
+                .and_then(|id| self.agent(id))
+                .is_some_and(|account| account.provider == provider),
+        };
+        let cli = match self.provider_cli.get(&provider) {
+            Some(Ok((path, version))) => (
+                format!(
+                    "CLI encontrada: {}{}",
+                    path.display(),
+                    version.as_deref().map_or_else(String::new, |version| format!(" · {version}"))
+                ),
+                SUCCESS,
+            ),
+            Some(Err(message)) => (message.clone(), ERROR),
+            None => ("Procurando a CLI…".to_owned(), MUTED),
+        };
+        div()
+            .id(SharedString::from(format!("provider-{provider}")))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(provider_icon(&provider))
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(adapter.name()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(MUTED))
+                    .child(adapter.description()),
+            )
+            .child(div().text_xs().text_color(rgb(cli.1)).child(cli.0))
+            .child(
+                div().flex().flex_col().gap_1().children(Capability::ALL.map(|capability| {
+                    let (mark, color, text) = match adapter.support(capability) {
+                        Support::Supported => ("✓", SUCCESS, capability.label().to_owned()),
+                        Support::Unsupported(reason) => {
+                            ("—", MUTED, format!("{}: {reason}", capability.label()))
+                        }
+                    };
                     div()
                         .flex()
-                        .flex_wrap()
-                        .items_center()
                         .gap_2()
-                        .p(spacing::SIDEBAR_INSET)
-                        .child(
-                            div()
-                                .w(crate::theme::ui_rem(230.))
-                                .child(Input::new(&self.account_name)),
-                        )
-                        .child(
-                            control(
-                                "save-account",
-                                if self.editing.is_some() {
-                                    "Salvar nome"
-                                } else {
-                                    "Adicionar conta"
-                                },
+                        .text_xs()
+                        .child(div().text_color(rgb(color)).child(mark))
+                        .child(div().flex_1().min_w_0().text_color(rgb(MUTED)).child(text))
+                })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Contas"),
                             )
-                            .primary()
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.save_account(window, cx)),
+                            .child(
+                                control(
+                                    (
+                                        ElementId::from("add-account"),
+                                        SharedString::from(provider.to_string()),
+                                    ),
+                                    "Adicionar conta",
+                                )
+                                .on_click({
+                                    let provider = provider.clone();
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.begin_account(provider.clone(), window, cx)
+                                    })
+                                }),
                             ),
+                    )
+                    .when(form_here, |card| {
+                        card.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .w(crate::theme::ui_rem(230.))
+                                        .child(Input::new(&self.account_name)),
+                                )
+                                .child(
+                                    control(
+                                        "save-account",
+                                        if self.editing.is_some() {
+                                            "Salvar nome"
+                                        } else {
+                                            "Adicionar conta"
+                                        },
+                                    )
+                                    .primary()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_account(window, cx)
+                                    })),
+                                )
+                                .child(control("cancel-edit", "Cancelar").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.clear_account_edit(window, cx)
+                                    }),
+                                )),
                         )
-                        .when(self.editing.is_some(), |row| {
-                            row.child(control("cancel-edit", "Cancelar").on_click(cx.listener(
-                                |this, _, window, cx| this.clear_account_edit(window, cx),
-                            )))
-                        }),
-                )
-                .children(self.accounts.iter().map(|account| {
+                    })
+                    .when(accounts.is_empty(), |card| {
+                        card.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(MUTED))
+                                .child("Nenhuma conta adicionada."),
+                        )
+                    })
+                    .children(
+                        accounts
+                            .into_iter()
+                            .map(|account| self.account_row(account, adapter, cx)),
+                    ),
+            )
+    }
+
+    fn unavailable_provider_accounts(&self, accounts: &[&Account]) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Provedores indisponíveis"),
+            )
+            .children(accounts.iter().map(|account| {
+                let reason = crate::provider::Unavailable::UnknownProvider(account.provider.clone());
+                div()
+                    .p_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .child(format!("{} · {}", account.name, account.provider))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(reason.to_string()))
+            }))
+    }
+
+    fn account_row(
+        &self,
+        account: &Account,
+        adapter: &dyn crate::provider::ProviderAdapter,
+        cx: &Context<Self>,
+    ) -> Div {
+        use crate::provider::Capability;
+        let automatic_window = adapter
+            .support(Capability::AutomaticUsageWindow)
+            .is_supported();
                     let id = account.id.clone();
                     let menu = self.agent_menu(account, cx);
                     div()
@@ -1982,7 +2152,7 @@ impl Workspace {
                                 }
                             })),
                         )
-                        .child(
+                        .when(automatic_window, |row| row.child(
                             icon_control(
                                 (ElementId::from("automatic-usage-window"), SharedString::from(id.clone())),
                                 LucideIcon::Timer,
@@ -1996,7 +2166,7 @@ impl Workspace {
                                     this.edit_usage_schedule(&id, window, cx);
                                 }
                             })),
-                        )
+                        ))
                         .when_some(self.browser_logins.get(&id), |row, result| match result {
                             None => row.child(
                                 div()
@@ -2047,8 +2217,6 @@ impl Workspace {
                                 menu(popup)
                             }),
                         )
-                })),
-        )
     }
 
     fn edit_usage_schedule(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {

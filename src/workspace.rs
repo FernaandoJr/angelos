@@ -190,7 +190,9 @@ pub(crate) struct Workspace {
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
     pub(crate) editing: Option<AccountId>,
-    pub(crate) new_account_provider: ProviderId,
+    /// Provider chosen for the account being added.
+    pub(crate) adding_provider: Option<ProviderId>,
+    pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), String>>,
     pub(crate) error: Option<String>,
     pub(crate) focus: FocusHandle,
     pub(crate) narrow_sidebar_open: bool,
@@ -404,7 +406,8 @@ impl Workspace {
                 account_name,
                 search,
                 editing: None,
-                new_account_provider: ProviderId::default(),
+                adding_provider: None,
+                provider_cli: Default::default(),
                 error,
             }
         });
@@ -463,6 +466,7 @@ impl Workspace {
             this.schedule_workspace_scans(cx);
             Self::watch_notifications(window, cx).detach();
             this.check_updates(UpdateCheckSource::Startup, window, cx);
+            this.refresh_provider_cli(window, cx);
             if let Some(project) = this
                 .projects
                 .iter()
@@ -2873,8 +2877,52 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Starts the add-account form under `provider`'s section.
+    pub(crate) fn begin_account(
+        &mut self,
+        provider: ProviderId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editing = None;
+        self.error = None;
+        self.adding_provider = Some(provider);
+        self.account_name.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus_handle(cx).focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx
+                .background_spawn(async {
+                    provider::registry()
+                        .adapters()
+                        .map(|adapter| {
+                            (
+                                adapter.id(),
+                                adapter
+                                    .detect()
+                                    .map(|cli| (cli.path, cli.version))
+                                    .map_err(|error| error.to_string()),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.provider_cli = found.into_iter().collect();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn clear_account_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing = None;
+        self.adding_provider = None;
         self.account_name
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
@@ -2888,6 +2936,7 @@ impl Workspace {
         self.settings_page = Some(crate::settings::SettingsPage::Providers);
         self.settings_search
             .update(cx, |input, cx| input.set_value("", window, cx));
+        self.adding_provider = None;
         self.editing = Some(id);
         self.account_name.update(cx, |input, cx| {
             input.set_value(name, window, cx);
@@ -2905,7 +2954,7 @@ impl Workspace {
         let renaming = previous.is_some();
         let result = match previous {
             Some(account) => accounts::rename_account(account, &name),
-            None => accounts::new_account(&self.new_account_provider, &name),
+            None => accounts::new_account(&self.adding_provider.clone().unwrap_or_default(), &name),
         }
         .and_then(|account| Ok((account, accounts::accounts()?)));
         match result {
