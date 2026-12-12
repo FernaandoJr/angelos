@@ -676,6 +676,25 @@ impl Project {
         Ok(rows)
     }
 
+    pub(crate) fn apply_reviewed_change(
+        &self,
+        data: &Path,
+        path: &Path,
+        file: Option<&Path>,
+        expected: &crate::git::Changes,
+        action: crate::git::ChangeAction,
+    ) -> io::Result<()> {
+        let _activity = self.session_guard(data)?;
+        let _lock = lock_file(&self.checkout_state(data).join("create.lock"))?;
+        let checkout = self.resolve_checkout(path)?;
+        if crate::git::changes(&checkout, file)? != *expected {
+            return Err(io::Error::other(
+                "O checkout mudou. Atualize o painel e revise as alterações antes de continuar.",
+            ));
+        }
+        crate::git::apply_change(&checkout, action)
+    }
+
     pub(crate) fn resolve_checkout(&self, path: &Path) -> io::Result<PathBuf> {
         let checkout = self
             .checkouts()?

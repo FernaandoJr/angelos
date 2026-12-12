@@ -151,6 +151,7 @@ pub(crate) struct Changes {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct BranchStatus {
+    oid: String,
     pub(crate) name: String,
     pub(crate) detached: bool,
     pub(crate) unborn: bool,
@@ -182,6 +183,7 @@ fn branch_status(path: &Path) -> io::Result<BranchStatus> {
         ))
     });
     Ok(BranchStatus {
+        oid: oid.to_owned(),
         name: if detached {
             oid.chars().take(12).collect()
         } else {
@@ -194,8 +196,15 @@ fn branch_status(path: &Path) -> io::Result<BranchStatus> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineStats {
+    Binary,
+    Text(u64, u64),
+}
+
 #[derive(PartialEq, Eq)]
 pub(crate) struct ChangedFile {
+    pub(crate) stats: Option<LineStats>,
     pub(crate) path: PathBuf,
     pub(crate) previous: Option<PathBuf>,
     pub(crate) staged: bool,
@@ -349,6 +358,7 @@ fn parse_changed_files(records: &[u8]) -> io::Result<Vec<ChangedFile>> {
             || *worktree == b'U'
             || matches!((*index, *worktree), (b'A', b'A') | (b'D', b'D'));
         files.push(ChangedFile {
+            stats: None,
             path: native_path(name)?,
             previous: origin.filter(|_| renamed),
             staged: !conflicted && !matches!(index, b' ' | b'?'),
@@ -378,12 +388,64 @@ fn pending_operation(git_dir: &Path) -> io::Result<Option<&'static str>> {
     Ok(None)
 }
 
+fn line_stats(
+    path: &Path,
+    unborn: bool,
+) -> io::Result<std::collections::HashMap<PathBuf, LineStats>> {
+    let base = if unborn { "--cached" } else { "HEAD" };
+    let output = run(
+        path,
+        &[
+            "diff",
+            "--numstat",
+            "-z",
+            "--find-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            base,
+            "--",
+        ],
+    )?;
+    let mut stats = std::collections::HashMap::new();
+    let mut records = output.split(|byte| *byte == 0);
+    while let Some(row) = records.next().filter(|row| !row.is_empty()) {
+        let mut fields = row.splitn(3, |byte| *byte == b'\t');
+        let added = fields.next().ok_or_else(invalid_output)?;
+        let removed = fields.next().ok_or_else(invalid_output)?;
+        let mut name = fields.next().ok_or_else(invalid_output)?;
+        if name.is_empty() {
+            // A rename is encoded as an empty path, then old and new NUL-delimited paths.
+            records.next().ok_or_else(invalid_output)?;
+            name = records.next().ok_or_else(invalid_output)?;
+        }
+        let count = |bytes| {
+            std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(invalid_output)
+        };
+        let stat = if added == b"-" && removed == b"-" {
+            LineStats::Binary
+        } else {
+            LineStats::Text(count(added)?, count(removed)?)
+        };
+        stats.insert(native_path(name)?, stat);
+    }
+    Ok(stats)
+}
+
 pub(crate) fn changes(path: &Path, file: Option<&Path>) -> io::Result<Changes> {
-    let files = changed_files(path)?;
+    let mut files = changed_files(path)?;
+    let branch = branch_status(path)?;
+    if files.iter().any(|file| !file.untracked) {
+        let mut stats = line_stats(path, branch.unborn)?;
+        for file in &mut files {
+            file.stats = stats.remove(&file.path);
+        }
+    }
     let previous = file
         .and_then(|file| files.iter().find(|row| row.path == file))
         .and_then(|row| row.previous.as_deref());
-    let branch = branch_status(path)?;
     let staged = read_diff(path, true, file, previous)?;
     let unstaged = read_diff(path, false, file, previous)?;
     Ok(Changes {
@@ -860,6 +922,29 @@ mod tests {
     }
 
     #[test]
+    fn reviewed_stage_rejects_a_new_file_and_detects_binary_content() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let project = fixture_project(fixture.path())?;
+        let repo = &project.primary_checkout;
+        std::fs::write(repo.join("document.txt"), "line\nsecond\n")?;
+        let reviewed = changes(repo, None)?;
+        std::fs::write(repo.join("image.bin"), b"a\0b")?;
+        assert!(
+            project
+                .apply_reviewed_change(&data, repo, None, &reviewed, ChangeAction::StageAll)
+                .is_err()
+        );
+        let updated = changes(repo, None)?;
+        assert!(updated.files.iter().all(|file| !file.staged));
+        project.apply_reviewed_change(&data, repo, None, &updated, ChangeAction::StageAll)?;
+        let staged = changes(repo, None)?;
+        assert_eq!(staged.files[0].stats, Some(LineStats::Text(2, 0)));
+        assert_eq!(staged.files[1].stats, Some(LineStats::Binary));
+        Ok(())
+    }
+
+    #[test]
     fn archive_suggestions_are_advisory_and_project_scoped() -> io::Result<()> {
         let fixture = tempfile::tempdir()?;
         let data = fixture.path().join("data");
@@ -1161,6 +1246,7 @@ mod tests {
             Some(Path::new("antes.txt"))
         );
         assert!(diff.staged.contains("rename from antes.txt"));
+        assert_eq!(diff.files[0].stats, Some(LineStats::Text(0, 0)));
         apply_change(path, ChangeAction::Unstage("depois.txt".into()))?;
         assert!(changed_files(path)?.iter().all(|file| !file.staged));
         assert!(path.join("depois.txt").is_file());
@@ -1187,6 +1273,7 @@ mod tests {
         let preview = changes(path, None)?;
         assert_eq!(preview.files.len(), 1);
         assert!(preview.files[0].staged);
+        assert_eq!(preview.files[0].stats, Some(LineStats::Text(1, 0)));
         assert!(!preview.files[0].untracked);
         Ok(())
     }

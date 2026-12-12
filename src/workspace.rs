@@ -1663,17 +1663,28 @@ impl Workspace {
         let mutating = action.is_some();
         let committing = matches!(action, Some(crate::git::ChangeAction::Commit(_)));
         let file = self.git_diff_file.clone();
+        let reviewed = self
+            .git_preview
+            .take()
+            .and_then(|(_, _, _, result)| result?.ok());
         self.git_mutating |= mutating;
         self.git_preview = Some((request, project.clone(), path.clone(), None));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let checkout = project.resolve_checkout(&path)?;
                     if let Some(action) = action {
-                        crate::git::apply_change(&checkout, action)?;
+                        let expected =
+                            reviewed.ok_or_else(|| io::Error::other("Atualize o painel Git."))?;
+                        project.apply_reviewed_change(
+                            &crate::platform::data_dir()?,
+                            &path,
+                            file.as_deref(),
+                            &expected,
+                            action,
+                        )?;
                     }
-                    crate::git::changes(&checkout, file.as_deref())
+                    crate::git::changes(&project.resolve_checkout(&path)?, file.as_deref())
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {

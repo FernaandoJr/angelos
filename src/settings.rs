@@ -1,6 +1,6 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable,
+    Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::Input,
     menu::{DropdownMenu, PopupMenuItem},
@@ -654,7 +654,9 @@ impl Workspace {
                 )
                 .child(match result {
                     None => div().child("Consultando o checkout…"),
-                    Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.clone()),
+                    Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.clone())
+                        .child(crate::ui::action_button("retry-git").label("Atualizar").small()
+                            .on_click(cx.listener(|this, _, window, cx| this.reload_git_preview(window, cx)))),
                     Some(Ok(changes)) => div()
                         .child(
                             div()
@@ -787,36 +789,27 @@ impl Workspace {
                             let diff = stage.clone();
                             div()
                                 .flex()
-                                .gap_2()
+                                .gap_1().py_1()
                                 .items_center()
-                                .child(
-                                    div()
-                                        .id(("diff-file", index))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .cursor_pointer()
-                                        .rounded_md()
-                                        .px_1()
-                                        .when(
-                                            self.git_diff_file.as_ref() == Some(&file.path),
-                                            |row| row.bg(rgb(SURFACE)),
-                                        )
-                                        .hover(|row| row.bg(rgb(SURFACE)))
-                                        .child(file.previous.as_ref().map_or_else(
-                                            || file.path.display().to_string(),
-                                            |previous| {
-                                                format!(
-                                                    "{} → {}",
-                                                    previous.display(),
-                                                    file.path.display()
-                                                )
-                                            },
-                                        ))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.filter_git_diff(Some(diff.clone()), window, cx);
-                                        })),
-                                )
+                                .child(Icon::default().path(LucideIcon::FileText.asset_path()).size(px(13.)))
+                                .child(div().id(("diff-file", index)).flex_1().min_w_0().flex().items_center().gap_1()
+                                    .text_xs().cursor_pointer().rounded_md().px_1()
+                                    .when(self.git_diff_file.as_ref() == Some(&file.path), |row| row.bg(rgb(SURFACE)))
+                                    .hover(|row| row.bg(rgb(SURFACE)))
+                                    .child(div().truncate().child(file.path.file_name().unwrap_or_default().to_string_lossy().into_owned()))
+                                    .when_some(file.previous.as_deref().or_else(|| file.path.parent()).filter(|path| !path.as_os_str().is_empty()), |row, path| {
+                                        let location = if file.previous.is_some() { format!("← {}", path.display()) } else { path.display().to_string() };
+                                        row.child(div().truncate().text_color(rgb(MUTED)).child(location))
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.filter_git_diff(Some(diff.clone()), window, cx);
+                                    })))
+                                .when_some(file.stats, |row, stats| match stats {
+                                    crate::git::LineStats::Binary => row.child(div().text_xs().text_color(rgb(MUTED)).child("Binário")),
+                                    crate::git::LineStats::Text(added, removed) => row
+                                        .when(added > 0, |row| row.child(div().text_xs().text_color(rgb(crate::theme::SUCCESS)).child(format!("+{added}"))))
+                                        .when(removed > 0, |row| row.child(div().text_xs().text_color(rgb(ERROR)).child(format!("-{removed}")))),
+                                })
                                 .when(file.untracked, |row| {
                                     row.child(div().text_xs().text_color(rgb(MUTED)).child("Novo"))
                                 })
@@ -827,8 +820,7 @@ impl Workspace {
                                 })
                                 .when(file.unstaged, |row| {
                                     row.child(
-                                        crate::ui::action_button(("stage-file", index))
-                                            .label("Stage")
+                                        crate::ui::icon_control(("stage-file", index), LucideIcon::Plus, "Stage").tooltip("Stage")
                                             .small()
                                             .disabled(self.git_mutating)
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -842,8 +834,7 @@ impl Workspace {
                                 })
                                 .when(file.staged, |row| {
                                     row.child(
-                                        crate::ui::action_button(("unstage-file", index))
-                                            .label("Unstage")
+                                        crate::ui::icon_control(("unstage-file", index), LucideIcon::Minus, "Unstage").tooltip("Unstage")
                                             .small()
                                             .disabled(self.git_mutating)
                                             .on_click(cx.listener(move |this, _, window, cx| {
