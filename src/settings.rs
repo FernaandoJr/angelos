@@ -1,9 +1,10 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable,
+    Disableable, Icon, IndexPath, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
+    select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectState},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
@@ -114,7 +115,58 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
+const DEFAULT_TERMINAL_FONT: &str = "Padrão do Angelos";
+type TerminalFontOptions = SearchableVec<SelectGroup<SharedString>>;
+pub(crate) type TerminalFontPicker = SelectState<TerminalFontOptions>;
+
 impl Workspace {
+    pub(crate) fn prepare_terminal_font_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal_font_picker.is_some() {
+            return;
+        }
+
+        let mut fonts = cx.text_system().all_font_names();
+        fonts.sort_by_cached_key(|name| name.to_lowercase());
+        fonts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let (mono, other): (Vec<_>, Vec<_>) = fonts
+            .into_iter()
+            .partition(|name| crate::theme::is_monospace(name, cx));
+        let mut groups = vec![SelectGroup::new("Fonte padrão").item(DEFAULT_TERMINAL_FONT.into())];
+        for (title, names) in [("Monoespaçadas", mono), ("Outras fontes", other)] {
+            if !names.is_empty() {
+                groups.push(SelectGroup::new(title).items(names.into_iter().map(SharedString::from)));
+            }
+        }
+        let selected = self.layout.terminal_font_family.as_ref().and_then(|family| {
+            groups.iter().enumerate().find_map(|(section, group)| {
+                group.items.iter().position(|name| name.as_str() == family)
+                    .map(|row| IndexPath::default().section(section).row(row))
+            })
+        });
+        let picker = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(groups),
+                selected.or(Some(IndexPath::default())),
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        cx.subscribe(&picker, |this, _, event, cx| {
+            let SelectEvent::Confirm(Some(name)) = event else {
+                return;
+            };
+            this.layout.terminal_font_family = (name.as_str() != DEFAULT_TERMINAL_FONT)
+                .then(|| name.to_string());
+            this.apply_terminal_preferences(cx);
+        })
+        .detach();
+        self.terminal_font_picker = Some(picker);
+    }
     pub(crate) fn settings_view(&self, page: SettingsPage, cx: &Context<Self>) -> impl IntoElement {
         let query = fold(self.settings_search.read(cx).value().trim());
         let groups = GROUPS
@@ -135,6 +187,9 @@ impl Workspace {
                                     this.load_history(window, cx);
                                 }
                                 this.settings_page = Some(item);
+                                if item == SettingsPage::Terminal {
+                                    this.prepare_terminal_font_picker(window, cx);
+                                }
                                 crate::diagnostics::event(
                                     "workspace.settings.page",
                                     serde_json::json!({"page": item.title()}),
@@ -1234,6 +1289,20 @@ impl Workspace {
                 })
                 .child(
                     setting_row(
+                        "Fonte do terminal",
+                        "As fontes monoespaçadas mantêm as colunas alinhadas e aparecem primeiro na lista.",
+                    )
+                    .children(self.terminal_font_picker.iter().map(|picker| {
+                        div().w(crate::theme::ui_rem(225.)).child(
+                            Select::new(picker)
+                                .id("terminal-font-family")
+                                .accessibility_label("Fonte do terminal")
+                                .search_placeholder("Buscar fontes instaladas"),
+                        )
+                    })),
+                )
+                .child(
+                    setting_row(
                         "Zoom do terminal",
                         "Fonte padrão. Com o terminal em foco, use Ctrl +, Ctrl − e Ctrl 0 para ajustar o painel.",
                     )
@@ -1261,12 +1330,12 @@ impl Workspace {
                     ),
                 )
                 .child({
-                    let style = crate::theme::terminal_style(self.layout.terminal_font_size, cx);
+                    let style = self.terminal_view_style(cx);
                     let palette = style.palette;
                     div().mt_3().p_3().rounded_md().border_1().border_color(rgb(BORDER))
                         .font_family(style.font_family).text_size(style.font_size)
                         .bg(rgb(palette.background)).text_color(rgb(palette.foreground))
-                        .child(div().child("$ cargo test"))
+                        .child(div().child("$ cargo test  |  0123456789"))
                         .child(div().text_color(rgb(palette.ansi[2])).child("test result: ok"))
                         .child(div().mt_2().flex().gap_1().children(palette.ansi.into_iter().map(|color| {
                             div().size(px(14.)).rounded_sm().bg(rgb(color))

@@ -147,6 +147,7 @@ pub(crate) struct Workspace {
     pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, String>)>,
     history_switch_pending: bool,
     pub(crate) settings_page: Option<SettingsPage>,
+    pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
     pub(crate) update_check: UpdateCheck,
     pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
@@ -225,6 +226,11 @@ impl Workspace {
             "Sem prefixo",
         ]
         .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        if let Some(family) = &layout.terminal_font_family
+            && !cx.text_system().all_font_names().contains(family)
+        {
+            layout.terminal_font_family = None;
+        }
         let defaults = &layout.project_defaults;
         let default_inputs = [
             ("HEAD", defaults.base.clone()),
@@ -326,6 +332,7 @@ impl Workspace {
                 projects,
                 focus: cx.focus_handle(),
                 settings_page: None,
+                terminal_font_picker: None,
                 settings_search,
                 update_check: UpdateCheck::default(),
                 history_search,
@@ -1300,8 +1307,8 @@ impl Workspace {
         true
     }
 
-    fn terminal_view_style(&self, cx: &App) -> gpui_terminal::TerminalStyle {
-        let mut style = crate::theme::terminal_style(self.layout.terminal_font_size, cx);
+    pub(crate) fn terminal_view_style(&self, cx: &App) -> gpui_terminal::TerminalStyle {
+        let mut style = crate::theme::terminal_style(self.layout.terminal_font_family.as_deref(), self.layout.terminal_font_size, cx);
         style.link_click = match self.layout.terminal_link_click {
             accounts::TerminalLinkClick::Menu => gpui_terminal::LinkClick::Menu,
             accounts::TerminalLinkClick::Open => gpui_terminal::LinkClick::Open,
@@ -2589,6 +2596,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings_page = Some(page);
+        if page == SettingsPage::Terminal {
+            self.prepare_terminal_font_picker(window, cx);
+        }
         self.settings_search.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus_handle(cx).focus(window, cx);

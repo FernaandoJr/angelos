@@ -26,6 +26,7 @@ pub enum LinkClick {
 pub struct TerminalStyle {
     pub font_family: SharedString,
     pub font_size:   Pixels,
+    pub proportional_font: bool,
     pub link_click: LinkClick,
     pub clipboard_writes: bool,
     pub palette:     TerminalPalette,
@@ -37,6 +38,7 @@ impl TerminalStyle {
     pub fn new(font_family: impl Into<SharedString>, font_size: Pixels) -> Self {
         Self { font_family: font_family.into(),
                font_size,
+               proportional_font: false,
                link_click: LinkClick::default(),
                clipboard_writes: false,
                palette: TerminalPalette::default() }

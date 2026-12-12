@@ -64,6 +64,7 @@ pub struct WorkspaceState {
     pub(crate) notify_delegation_failure: bool,
     pub(crate) notify_approval_pending: bool,
     pub(crate) ui_zoom_percent: Option<u16>,
+    pub(crate) terminal_font_family: Option<String>,
     pub(crate) terminal_font_size: Option<u16>,
     pub(crate) start_without_unpinned_tabs: bool,
 }
@@ -388,6 +389,7 @@ mod tests {
             notify_delegation_failure: false,
             notify_approval_pending: true,
             ui_zoom_percent: Some(120),
+            terminal_font_family: Some("Cascadia Mono".into()),
             terminal_font_size: Some(16),
             start_without_unpinned_tabs: true,
         };
@@ -425,6 +427,7 @@ mod tests {
         assert!(restored.notify_delegation_success);
         assert!(restored.notify_approval_pending);
         assert_eq!(restored.ui_zoom_percent, Some(120));
+        assert_eq!(restored.terminal_font_family.as_deref(), Some("Cascadia Mono"));
         assert_eq!(restored.terminal_font_size, Some(16));
         assert!(restored.start_without_unpinned_tabs);
         Ok(())

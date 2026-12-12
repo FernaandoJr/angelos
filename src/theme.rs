@@ -59,10 +59,25 @@ pub(crate) fn ui_rem(value: f32) -> gpui_kit::Rems {
     gpui_kit::rems(value / 16.0)
 }
 
-pub(crate) fn terminal_style(size: Option<u16>, cx: &App) -> TerminalStyle {
+pub(crate) fn is_monospace(family: &str, cx: &App) -> bool {
+    let text = cx.text_system();
+    let font = text.resolve_font(&gpui_kit::font(family.to_owned()));
+    let size = gpui_kit::px(32.);
+    let Ok(first) = text.advance(font, size, 'i') else {
+        return false;
+    };
+    first.width > gpui_kit::px(0.)
+        && ['W', 'm', '0', '.', ' '].into_iter().all(|ch| {
+            text.advance(font, size, ch).is_ok_and(|advance| {
+                (advance.width - first.width).as_f32().abs() < 0.05
+            })
+    })
+}
+
+pub(crate) fn terminal_style(family: Option<&str>, size: Option<u16>, cx: &App) -> TerminalStyle {
     let theme = Theme::global(cx);
-    TerminalStyle::new(
-        theme.mono_font_family.clone(),
+    let mut style = TerminalStyle::new(
+        family.map_or_else(|| theme.mono_font_family.clone(), |name| name.to_owned().into()),
         size.map(|size| gpui_kit::px(size.clamp(10, 24) as f32))
             .unwrap_or(theme.mono_font_size),
     )
@@ -75,5 +90,7 @@ pub(crate) fn terminal_style(size: Option<u16>, cx: &App) -> TerminalStyle {
             0x252830, 0xe67e80, 0xa7c080, 0xdbbc7f, 0x83a9e7, 0xd699b6, 0x83c6bf, 0xd8dee9,
             0x777f91, 0xff9b9d, 0xbde194, 0xffdb9e, 0xa9c8ff, 0xf2b6d4, 0xa5e4dc, 0xffffff,
         ],
-    })
+    });
+    style.proportional_font = family.is_some_and(|name| !is_monospace(name, cx));
+    style
 }

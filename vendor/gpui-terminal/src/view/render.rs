@@ -27,7 +27,7 @@ impl<T: Transport> Render for TerminalView<T> {
         }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
-        let rows = self.terminal.with_grid(|grid| rows(grid, &colors, self.prompt_input.and_then(|input| input.bordered_prompt_background), self.hover_link));
+        let rows = self.terminal.with_grid(|grid| rows(grid, &colors, self.prompt_input.and_then(|input| input.bordered_prompt_background), self.hover_link, self.style.proportional_font));
         let view = cx.weak_entity();
         #[cfg(windows)]
         let native_input = (self.focus.clone(), super::native_input::NativeInput(view.clone()));
@@ -108,7 +108,7 @@ struct Span {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>) -> Vec<Vec<Span>> {
+fn rows(grid: &Grid, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>, proportional_font: bool) -> Vec<Vec<Span>> {
     let cursor = grid.cursor_in_view();
     let selection = grid.selection_range();
     let prompt = prompt_background.and_then(|background| {
@@ -147,7 +147,7 @@ fn rows(grid: &Grid, colors: &TerminalPalette, prompt_background: Option<u32>, h
             }
             palette.background = *background;
         }
-        row_spans(grid, row, cursor, selection, &palette, hover.filter(|(_, y)| *y == row).and_then(|(x, _)| super::links::link_at(grid, x, row).map(|link| link.columns)))
+        row_spans(grid, row, cursor, selection, &palette, hover.filter(|(_, y)| *y == row).and_then(|(x, _)| super::links::link_at(grid, x, row).map(|link| link.columns)), proportional_font)
     }).collect()
 }
 
@@ -178,7 +178,7 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
 }
 
 fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
-              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>)
+              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>, proportional_font: bool)
               -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     for (column, cell) in grid.row_cells(row).enumerate() {
@@ -196,7 +196,9 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
         let hovered = hover.as_ref().is_some_and(|range| range.contains(&column));
         let foreground = if hovered { 0x91bcff } else { foreground };
         let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        let ascii = cell.c.is_ascii() && cells == 1 && cell.zerowidth().is_none();
+        // Proportional glyphs need their own spans so each starts on a grid column.
+        let ascii = (!proportional_font || cell.c == ' ')
+            && cell.c.is_ascii() && cells == 1 && cell.zerowidth().is_none();
         let horizontal_rule = cell.c == '─' && cells == 1 && cell.zerowidth().is_none();
         match spans.last_mut() {
             Some(span) if horizontal_rule && span.horizontal_rule
@@ -207,6 +209,7 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
             Some(span)
                 if !span.ascii && !span.horizontal_rule && span.cells < 2
                    && cell.c == ' ' && ascii
+                   && (!proportional_font || !span.text.is_ascii())
                    && span.background == background
                    && !cell.flags.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE | Flags::STRIKEOUT)
                    && Some((column, row)) != cursor
