@@ -259,7 +259,7 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     assert!(own["limits"].is_null());
     let usage_supported = matches!(
         sender_provider,
-        "codex" | "grok-build" | "github-copilot" | "opencode"
+        "codex" | "grok-build" | "github-copilot" | "opencode" | "gemini-cli"
     );
     assert_eq!(own["usage_supported"], usage_supported, "{own}");
     if usage_supported {

@@ -87,7 +87,7 @@ The overlapping-turn probe recovered both assistant replies from the session's m
 | OpenCode | Native `/connect` | Saved ID | Enabled | Selected conversation tokens |
 | Grok Build | Browser login | Saved ID | Enabled | Account quota |
 | GitHub Copilot | Browser login | Saved ID | Enabled | Open conversation tokens |
-| Gemini CLI | Native `/auth` | Saved ID | Enabled | — |
+| Gemini CLI | Native `/auth` | Saved ID | Enabled | Active conversation tokens |
 | Qwen Code | Native `/auth` | Saved ID | Pending interactive validation | — |
 | Google Antigravity | Browser login | Enabled, signed-in TUI transition pending validation | Registered, authenticated tool call pending validation | — |
 
@@ -101,7 +101,9 @@ OpenCode usage comes from the selected conversation's native aggregate counters 
 
 On Windows, OpenCode 1.19.6 completed a short real turn with `opencode/big-pickle` from a fresh profile with no inherited credentials. The CLI returned the expected text and reported zero cost. This qualifies the free model route only. Console sign-in, usage attribution and independent limits need authenticated tests. [OpenCode Console models](https://opencode.ai/docs/console/models/)
 
-The Gemini CLI 0.73.0 fixture accepts `--verify-lifecycle` to exercise native `SessionStart` on startup and resume. On Windows and Ubuntu, both disposable profiles reported the exact session ID and checkout in both events. Only one of the two hook transcript paths per profile matched the file that contained the actual JSONL, so an adapter should locate the transcript inside the profile and verify its full header ID. Both resumed turns retained their native token records. The Windows fixture selects the system PowerShell for hooks because spawning the PowerShell Store alias failed on this machine. The fixture is headless and does not verify switching via the interactive resume picker. [Gemini CLI hooks reference](https://geminicli.com/docs/hooks/reference/)
+The Gemini CLI 0.73.0 fixture accepts `--verify-lifecycle` to exercise native `SessionStart` on startup and resume. On Windows and Ubuntu, both disposable profiles reported the exact session ID and checkout in both events. Only one of the two hook transcript paths per profile matched the file that contained the actual JSONL, so an adapter should locate the transcript inside the profile and verify its full header ID. Both resumed turns retained their native token records. The Windows launcher uses system PowerShell unless a PowerShell executable was explicitly configured through `ComSpec`. Spawning the Store alias failed in the fixture. The fixture is headless and does not verify switching via the interactive resume picker. [Gemini CLI hooks reference](https://geminicli.com/docs/hooks/reference/)
+
+Angelos tracks Gemini's active session through its own `SessionStart` observer. It reads the profile-local transcript by full session ID, handles replaced and rewound records and uses the vendor's totals for the retained conversation. With `--verify-lifecycle --angelos /absolute/path/to/angelos`, the fixture exercises the compiled observer and checks the MCP report for both profiles across resume. This measures transcript tokens. Subscription quotas and billing are unverified.
 
 Repeat the credential-free startup probe with `python tests/probe_acp.py /absolute/path/to/agy acp`. For OpenCode, pass `--verify-session-store` before the executable to create, list, and load two independent conversations. The probes send no model prompts and cannot verify billing.
 

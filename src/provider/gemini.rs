@@ -16,6 +16,8 @@ use uuid::Uuid;
 
 use super::{acp, *};
 
+mod usage;
+
 const ID: ProviderId = ProviderId::from_static("gemini-cli");
 const PROGRAM: &str = if cfg!(windows) {
     "gemini.exe"
@@ -47,7 +49,9 @@ impl ProviderAdapter for Gemini {
 
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::ResumeConversation | Capability::McpTools => Support::Supported,
+            Capability::ResumeConversation | Capability::McpTools | Capability::Usage => {
+                Support::Supported
+            }
             Capability::SignIn => Support::Unsupported("use /auth no terminal do Gemini CLI"),
             _ => Support::Unsupported("este recurso ainda está em validação no Gemini CLI"),
         }
@@ -86,6 +90,14 @@ impl ProviderAdapter for Gemini {
             .env("CLOUDSDK_CONFIG", home.join("gcloud"))
     }
 
+    fn usage(&self) -> Option<&dyn UsageSource> {
+        Some(self)
+    }
+
+    fn handle_hook(&self, input: &mut dyn io::Read) -> io::Result<()> {
+        usage::handle_hook(input)
+    }
+
     fn start_session(
         &self,
         request: SessionRequest<'_>,
@@ -94,7 +106,7 @@ impl ProviderAdapter for Gemini {
         let home = &request.account.home;
         let request_executable = request.executable;
         let terminal = self.interactive_terminal(home, program);
-        acp::session::open_terminal(request, terminal, |cwd, saved| {
+        acp::session::open_bound(request, |cwd, saved| {
             super::check_workspace_environment(cwd, "Gemini CLI", ".gemini/.env")?;
             let id = match saved {
                 Some(id) => Uuid::parse_str(id).map_err(io::Error::other)?,
@@ -106,7 +118,11 @@ impl ProviderAdapter for Gemini {
                 "--session-id"
             };
             configure_mcp(home, request_executable, &crate::platform::data_dir()?)?;
-            Ok((flag, id.to_string()))
+            let id = id.to_string();
+            let terminal = terminal.cwd(cwd).arg(flag).arg(&id);
+            let (terminal, usage) =
+                usage::SessionUsage::attach(home, cwd, request_executable, terminal)?;
+            Ok((id, terminal, usage))
         })
     }
 }
@@ -129,6 +145,10 @@ fn entries(path: &Path) -> io::Result<Option<fs::ReadDir>> {
 }
 
 fn has_transcript(root: &Path, id: Uuid) -> io::Result<bool> {
+    Ok(find_transcript(root, id)?.is_some())
+}
+
+fn find_transcript(root: &Path, id: Uuid) -> io::Result<Option<PathBuf>> {
     #[derive(Deserialize)]
     struct Header {
         #[serde(rename = "sessionId")]
@@ -151,16 +171,20 @@ fn has_transcript(root: &Path, id: Uuid) -> io::Result<bool> {
             if !name.starts_with("session-") || !name.ends_with(&suffix) {
                 continue;
             }
-            let file = fs::File::open(chat.path())?;
+            if !chat.file_type()?.is_file() {
+                continue;
+            }
+            let path = chat.path();
+            let file = fs::File::open(&path)?;
             if let Some(line) = BufReader::new(file).lines().next() {
                 let header: Header = serde_json::from_str(&line?)?;
                 if header.session_id == id {
-                    return Ok(true);
+                    return Ok(Some(path));
                 }
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 #[cfg(test)]

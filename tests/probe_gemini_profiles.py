@@ -78,7 +78,7 @@ def main():
                 config = {"security": {"auth": {"selectedType": "gemini-api-key"}}}
                 hook_env = {}
                 if args.verify_lifecycle:
-                    hook_env = configure_lifecycle(config, profile, command[0])
+                    hook_env = configure_lifecycle(config, profile, checkout, command[0], args.angelos)
                 (settings / "settings.json").write_text(json.dumps(config), encoding="utf-8")
                 key = f"fixture-key-{label}"
                 session = str(uuid4())
@@ -96,6 +96,9 @@ def main():
                            prior_prompt=label)
                 if args.verify_lifecycle:
                     verify_lifecycle(Path(env["GEMINI_CLI_HOME"]), checkout, session)
+                    if args.angelos:
+                        check_angelos_usage(args.angelos, root, Path(env["GEMINI_CLI_HOME"]),
+                                            Path(env["ANGELOS_GEMINI_RUNTIME"]), session)
                 foreign = next(value[0] for value in profiles.values() if value[0] != session)
                 server.received.clear()
                 result = run(command, checkout, env, ["--resume", foreign], "foreign-session")
@@ -147,7 +150,7 @@ def main():
             worker.join()
 
 
-def configure_lifecycle(config, profile, node):
+def configure_lifecycle(config, profile, checkout, node, angelos):
     observer = profile / "observe lifecycle.cjs"
     observer.write_text(r"""
 const fs = require("node:fs");
@@ -167,6 +170,18 @@ process.stdout.write("{}");
     config["hooks"] = {"SessionStart": [{"hooks": [{
         "name": "angelos-session-fixture", "type": "command", "command": command, "env": hook_env,
     }]}]}
+    if angelos:
+        runtime = profile / "angelos fixture runtime"
+        runtime.mkdir()
+        (runtime / "checkout.json").write_text(json.dumps(str(checkout)), encoding="utf-8")
+        hook_env.update(ANGELOS_GEMINI_RUNTIME=str(runtime),
+                        ANGELOS_GEMINI_EXECUTABLE=str(angelos.resolve(strict=True)))
+        callback = ('if ($env:ANGELOS_GEMINI_RUNTIME) { & $env:ANGELOS_GEMINI_EXECUTABLE agent hook gemini-cli }'
+                    if os.name == "nt" else
+                    'if [ -n "${ANGELOS_GEMINI_RUNTIME:-}" ]; then "$ANGELOS_GEMINI_EXECUTABLE" agent hook gemini-cli; fi')
+        config["hooks"]["SessionStart"][0]["hooks"].append({
+            "name": "angelos-session-observer", "type": "command", "command": callback, "timeout": 5000,
+        })
     if os.name == "nt":
         return {**hook_env, "ComSpec": str(Path(os.environ["SystemRoot"]) /
                 "System32/WindowsPowerShell/v1.0/powershell.exe")}
@@ -196,6 +211,38 @@ def verify_lifecycle(profile, checkout, session):
     expected = {"input": 2, "output": 3, "cached": 0, "thoughts": 0, "tool": 0, "total": 5}
     if len(messages) != 2 or any(item.get("tokens") != expected for item in messages.values()):
         raise RuntimeError("The two resumed turns did not retain their exact token counts")
+
+
+def check_angelos_usage(angelos, root, profile, runtime, session):
+    if (runtime / "conversation").read_text(encoding="utf-8") != session:
+        raise RuntimeError("The Angelos hook did not record the resumed session")
+    (profile / "account.json").write_text(json.dumps({
+        "name": profile.name, "home": str(profile), "provider": "gemini-cli",
+    }), encoding="utf-8")
+    (profile / "angelos-gemini-terminal.json").write_text(json.dumps(str(runtime)), encoding="utf-8")
+    key = "LOCALAPPDATA" if os.name == "nt" else "XDG_DATA_HOME"
+    env = dict(os.environ, ANGELOS_AGENT=str(profile), **{key: str(root)})
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "get_usage", "arguments": {"scope": "self"}}}
+    with (profile / "angelos-session.lock").open("w+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result = subprocess.run([str(angelos.resolve(strict=True)), "agent", "serve"],
+                                env=env, input=json.dumps(payload) + "\n", text=True,
+                                encoding="utf-8", capture_output=True, timeout=20, check=True)
+    report = json.loads(json.loads(result.stdout)["result"]["content"][0]["text"])
+    row, = report["profiles"]
+    if (row["thread_id"] != session or not row["is_self"] or row["limits"] is not None or
+            row["conversation_tokens"]["total"]["totalTokens"] != 10 or
+            row["conversation_tokens"]["last"]["totalTokens"] != 5):
+        raise RuntimeError("The Angelos MCP did not report the profile's exact token totals")
+    print(f"{profile.name}: Angelos MCP reported both turns for the current session")
 
 
 def run(command, checkout, env, session_args, prompt):

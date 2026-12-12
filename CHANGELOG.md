@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show Gemini CLI conversation tokens in the usage footer and MCP. Angelos uses Gemini's session events to keep each profile's transcript and counters separate.
+
 - Open OpenCode conversations in the native terminal through a local server scoped to their Angelos profile and workspace. Closing the agent session stops its server. Other Angelos agents can delegate to the conversation selected in the OpenCode tab and receive its reply through MCP. The usage footer and MCP report tokens for the selected conversation when OpenCode supplies them.
 
 - Add Claude Code profiles under Settings > Providers. The installed CLI handles sign-in, each profile uses a separate configuration directory, and saved conversations reopen in their own checkout. Claude sessions can send tasks to Codex through Angelos MCP. The UI reports that Claude usage, inbound delegation, and the conversation picker are unavailable.
