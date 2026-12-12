@@ -147,7 +147,12 @@ fn message(label: &'static str, text: String, from_user: bool) -> Div {
                 .flex()
                 .justify_between()
                 .items_center()
-                .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
+                .child(
+                    div()
+                        .text_size(crate::theme::ui_rem(12.))
+                        .text_color(rgb(MUTED))
+                        .child(label),
+                )
                 .child(
                     crate::ui::icon_control(
                         "copy-message",
@@ -159,14 +164,19 @@ fn message(label: &'static str, text: String, from_user: bool) -> Div {
                     }),
                 ),
         )
-        .child(div().text_size(px(14.)).text_color(rgb(TEXT)).child(text))
+        .child(
+            div()
+                .text_size(crate::theme::ui_rem(14.))
+                .text_color(rgb(TEXT))
+                .child(text),
+        )
 }
 
 fn activity(text: impl Into<SharedString>) -> Div {
     div()
         .px_4()
         .py_1()
-        .text_size(px(12.))
+        .text_size(crate::theme::ui_rem(12.))
         .text_color(rgb(MUTED))
         .child(text.into())
 }
@@ -196,7 +206,7 @@ fn render_item(item: &Item) -> Option<Div> {
 pub fn render(timeline: &Timeline) -> impl IntoElement {
     div()
         .w_full()
-        .max_w(px(820.))
+        .max_w(crate::theme::ui_rem(820.))
         .mx_auto()
         .px_4()
         .py_4()

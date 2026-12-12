@@ -4,7 +4,7 @@ Angelos is a Rust and GPUI desktop app for running agents with separate local pr
 
 ## Before changing code
 
-- Read the working tree and current branch. Development targets `dev`. Preserve unrelated edits and existing data.
+- Read the working tree and current branch. Development targets `dev`. Preserve unrelated edits and existing data. In the maintainer workspace, push validated commits to `origin/dev` after committing. Use the fork workflow in CONTRIBUTING.md when working from a fork.
 - Trace the normal entry point from the UI, CLI, or MCP tool through to persistence and back to the visible result. For bugs, reproduce the issue with a temporary fixture or inspect the relevant log events.
 - Reuse the existing GPUI components, theme, and state transitions. Keep Git and provider I/O off the UI thread. After an async operation, confirm the destination is still current before applying its result.
 - Write project documentation, PR descriptions, commit subjects, and release notes in English. Use Conventional Commits.

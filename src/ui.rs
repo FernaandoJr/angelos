@@ -39,6 +39,7 @@ impl Render for TerminalDivider {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(px(16. * f32::from(self.ui_zoom()) / 100.));
         self.sync_project_dialog(window, cx);
         if let Some(page) = self.settings_page {
             return div()
@@ -54,7 +55,9 @@ impl Render for Workspace {
                 })
                 .into_any_element();
         }
-        let compact = if window.viewport_size().width < px(720.) {
+        let compact = if window.viewport_size().width
+            < crate::theme::ui_rem(720.).to_pixels(window.rem_size())
+        {
             !self.narrow_sidebar_open
         } else {
             self.layout.sidebar_collapsed
@@ -104,9 +107,11 @@ impl Render for Workspace {
             .text_color(rgb(TEXT))
             .on_drag_move::<SidebarDrag>(cx.listener(
                 |this, event: &DragMoveEvent<SidebarDrag>, window, cx| {
-                    let max = (window.viewport_size().width.as_f32() - 430.).clamp(200., 360.);
+                    let scale = f32::from(this.ui_zoom()) / 100.;
+                    let max =
+                        (window.viewport_size().width.as_f32() / scale - 430.).clamp(200., 360.);
                     this.layout.sidebar_width =
-                        Some(event.event.position.x.as_f32().clamp(200., max));
+                        Some((event.event.position.x.as_f32() / scale).clamp(200., max));
                     cx.notify();
                 },
             ))
@@ -116,7 +121,7 @@ impl Render for Workspace {
                 root.child(
                     div()
                         .id("sidebar-resize")
-                        .w(px(4.))
+                        .w(crate::theme::ui_rem(4.))
                         .flex_shrink_0()
                         .cursor_col_resize()
                         .hover(|style| style.bg(rgb(BORDER)))
@@ -208,7 +213,7 @@ impl Render for Workspace {
 impl Workspace {
     fn git_sidebar(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
         div()
-            .w(px(if compact { 275. } else { 344. }))
+            .w(crate::theme::ui_rem(if compact { 275. } else { 344. }))
             .flex_shrink_0()
             .min_h_0()
             .flex()
@@ -218,7 +223,7 @@ impl Workspace {
             .border_color(rgb(BORDER))
             .child(
                 div()
-                    .h(px(36.))
+                    .h(crate::theme::ui_rem(36.))
                     .px_3()
                     .flex()
                     .items_center()
@@ -338,7 +343,7 @@ impl Workspace {
                 })
             });
         div()
-            .w(px(if compact {
+            .w(crate::theme::ui_rem(if compact {
                 54.
             } else {
                 self.layout.sidebar_width.unwrap_or(248.)
@@ -712,7 +717,7 @@ impl Workspace {
                                         .rounded_sm()
                                         .px_1()
                                         .bg(rgb(CHROME))
-                                        .text_size(px(10.))
+                                        .text_size(crate::theme::ui_rem(10.))
                                         .text_color(rgb(MUTED))
                                         .child(badge),
                                 )
@@ -1072,7 +1077,7 @@ impl Workspace {
     fn tab_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("session-tabs")
-            .h(px(46.))
+            .h(crate::theme::ui_rem(46.))
             .overflow_x_scroll()
             .flex()
             .items_center()
@@ -1102,7 +1107,7 @@ impl Workspace {
                         .when(selected, |tab| tab.bg(rgb(SELECTED)))
                         .child(
                             control((ElementId::from("select-tab"), id.clone()), name)
-                                .max_w(px(200.))
+                                .max_w(crate::theme::ui_rem(200.))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.activate(select.clone(), window, cx)
                                 })),
@@ -1235,9 +1240,11 @@ impl Workspace {
                             row.child(
                                 div()
                                     .id("terminal-divider")
-                                    .when(vertical, |divider| divider.h(px(4.)).cursor_row_resize())
+                                    .when(vertical, |divider| {
+                                        divider.h(crate::theme::ui_rem(4.)).cursor_row_resize()
+                                    })
                                     .when(!vertical, |divider| {
-                                        divider.w(px(4.)).cursor_col_resize()
+                                        divider.w(crate::theme::ui_rem(4.)).cursor_col_resize()
                                     })
                                     .flex_shrink_0()
                                     .bg(rgb(BORDER))
@@ -1295,58 +1302,62 @@ impl Workspace {
                 ),
             )
             .when(self.terminal_find_target.is_some(), |bar| {
-                bar.child(div().w(px(150.)).child(Input::new(&self.terminal_find)))
-                    .child(
-                        action_button("terminal-search-case")
-                            .small()
-                            .ghost()
-                            .label("Aa")
-                            .tooltip("Diferenciar maiúsculas e minúsculas")
-                            .selected(self.terminal_find_case)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.terminal_find_case = !this.terminal_find_case;
-                                this.find_terminal_text(false, true, cx);
-                            })),
+                bar.child(
+                    div()
+                        .w(crate::theme::ui_rem(150.))
+                        .child(Input::new(&self.terminal_find)),
+                )
+                .child(
+                    action_button("terminal-search-case")
+                        .small()
+                        .ghost()
+                        .label("Aa")
+                        .tooltip("Diferenciar maiúsculas e minúsculas")
+                        .selected(self.terminal_find_case)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.terminal_find_case = !this.terminal_find_case;
+                            this.find_terminal_text(false, true, cx);
+                        })),
+                )
+                .child(
+                    action_button("terminal-search-regex")
+                        .small()
+                        .ghost()
+                        .label(".*")
+                        .tooltip("Expressão regular")
+                        .selected(self.terminal_find_regex)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.terminal_find_regex = !this.terminal_find_regex;
+                            this.find_terminal_text(false, true, cx);
+                        })),
+                )
+                .child(
+                    icon_control(
+                        "previous-terminal-match",
+                        LucideIcon::ChevronUp,
+                        "Resultado anterior",
                     )
-                    .child(
-                        action_button("terminal-search-regex")
-                            .small()
-                            .ghost()
-                            .label(".*")
-                            .tooltip("Expressão regular")
-                            .selected(self.terminal_find_regex)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.terminal_find_regex = !this.terminal_find_regex;
-                                this.find_terminal_text(false, true, cx);
-                            })),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.find_terminal_text(true, false, cx)),
+                    ),
+                )
+                .child(
+                    icon_control(
+                        "next-terminal-match",
+                        LucideIcon::ChevronDown,
+                        "Próximo resultado",
                     )
-                    .child(
-                        icon_control(
-                            "previous-terminal-match",
-                            LucideIcon::ChevronUp,
-                            "Resultado anterior",
-                        )
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.find_terminal_text(true, false, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_control(
-                            "next-terminal-match",
-                            LucideIcon::ChevronDown,
-                            "Próximo resultado",
-                        )
-                        .on_click(
-                            cx.listener(|this, _, _, cx| this.find_terminal_text(false, false, cx)),
-                        ),
-                    )
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(
-                        self.terminal_find_error.clone().unwrap_or_else(|| {
-                            self.terminal_match
-                                .map(|(index, total)| format!("{index}/{total}"))
-                                .unwrap_or_else(|| "0 resultados".to_owned())
-                        }),
-                    ))
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.find_terminal_text(false, false, cx)),
+                    ),
+                )
+                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                    self.terminal_find_error.clone().unwrap_or_else(|| {
+                        self.terminal_match
+                            .map(|(index, total)| format!("{index}/{total}"))
+                            .unwrap_or_else(|| "0 resultados".to_owned())
+                    }),
+                ))
             })
     }
 
@@ -1419,7 +1430,7 @@ impl Workspace {
                                 }
                                 Ok(conversations) => div()
                                     .id("recovery-list")
-                                    .max_h(px(300.))
+                                    .max_h(crate::theme::ui_rem(300.))
                                     .overflow_y_scroll()
                                     .flex()
                                     .flex_col()
@@ -1482,7 +1493,7 @@ impl Workspace {
             Inspector::Activity => "Delegações recebidas",
         };
         div()
-            .w(px(306.))
+            .w(crate::theme::ui_rem(306.))
             .max_w(relative(0.48))
             .flex_shrink_0()
             .flex()
@@ -1562,7 +1573,7 @@ impl Workspace {
     pub(crate) fn accounts_view(&self, cx: &Context<Self>) -> impl IntoElement {
         div().id("accounts-view").w_full().child(
             div()
-                .max_w(px(660.))
+                .max_w(crate::theme::ui_rem(660.))
                 .flex()
                 .flex_col()
                 .gap_3()
@@ -1585,7 +1596,11 @@ impl Workspace {
                         .items_center()
                         .gap_2()
                         .py_2()
-                        .child(div().w(px(230.)).child(Input::new(&self.account_name)))
+                        .child(
+                            div()
+                                .w(crate::theme::ui_rem(230.))
+                                .child(Input::new(&self.account_name)),
+                        )
                         .child(
                             control(
                                 "save-account",

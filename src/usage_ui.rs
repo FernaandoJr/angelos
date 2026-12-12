@@ -56,7 +56,7 @@ impl Workspace {
             .ghost()
             .small()
             .compact()
-            .h(px(20.))
+            .h(crate::theme::ui_rem(20.))
             .accessibility_label("Uso e contas do Codex")
             .tooltip(tooltip)
             .child(
@@ -64,7 +64,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .text_size(px(11.))
+                    .text_size(crate::theme::ui_rem(11.))
                     .child(openai_logo())
                     .child(
                         div()
@@ -76,7 +76,7 @@ impl Workspace {
         let weak = cx.entity().downgrade();
         div()
             .id("usage-bar")
-            .h(px(24.))
+            .h(crate::theme::ui_rem(24.))
             .flex_shrink_0()
             .flex()
             .items_center()
@@ -87,7 +87,7 @@ impl Workspace {
             .bg(rgb(CHROME))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(crate::theme::ui_rem(11.))
                     .text_color(rgb(MUTED))
                     .child(display.label()),
             )
@@ -114,7 +114,7 @@ impl Workspace {
             .ghost()
             .small()
             .compact()
-            .h(px(20.))
+            .h(crate::theme::ui_rem(20.))
             .icon(Icon::default().path(LucideIcon::RefreshCw.asset_path()))
             .accessibility_label("Atualizar uso")
             .tooltip(if self.usage_refreshing {
@@ -186,7 +186,7 @@ impl Workspace {
             .child(
                 div()
                     .id("usage-roster")
-                    .max_h(px(360.))
+                    .max_h(crate::theme::ui_rem(360.))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
@@ -307,7 +307,7 @@ impl Workspace {
                             .text_xs()
                             .child(
                                 div()
-                                    .w(px(55.))
+                                    .w(crate::theme::ui_rem(55.))
                                     .text_color(rgb(MUTED))
                                     .child(duration.unwrap_or_else(|| "Limite".into())),
                             )
@@ -367,8 +367,8 @@ fn usage_window(window: &LimitWindow, now: u64, display: UsageDisplay) -> Div {
         .text_color(rgb(color))
         .child(
             div()
-                .w(px(72.))
-                .h(px(4.))
+                .w(crate::theme::ui_rem(72.))
+                .h(crate::theme::ui_rem(4.))
                 .rounded_full()
                 .bg(rgb(BORDER))
                 .child(

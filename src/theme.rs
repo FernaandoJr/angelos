@@ -54,6 +54,11 @@ pub(crate) fn install(cx: &mut App) {
     Theme::sync_base(cx);
 }
 
+/// Express an existing 100%-scale layout measurement as a GPUI rem.
+pub(crate) fn ui_rem(value: f32) -> gpui_kit::Rems {
+    gpui_kit::rems(value / 16.0)
+}
+
 pub(crate) fn terminal_style(size: Option<u16>, cx: &App) -> TerminalStyle {
     let theme = Theme::global(cx);
     TerminalStyle::new(

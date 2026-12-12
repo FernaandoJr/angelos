@@ -369,6 +369,19 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
+            let zoom_owner = cx.weak_entity();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let Some(step) = crate::welcome::zoom_step(&event.keystroke) else {
+                    return;
+                };
+                if zoom_owner
+                    .update(cx, |this, cx| this.zoom_focused_surface(step, window, cx))
+                    .unwrap_or(false)
+                {
+                    cx.stop_propagation();
+                }
+            })
+            .detach();
             let search_owner = cx.weak_entity();
             cx.intercept_keystrokes(move |event, window, cx| {
                 if event.keystroke.key.as_str() != "escape" {
@@ -1244,6 +1257,46 @@ impl Workspace {
             self.split_terminals.remove(index);
             self.activate(tab, window, cx);
         }
+    }
+
+    pub(crate) fn ui_zoom(&self) -> u16 {
+        self.layout.ui_zoom_percent.unwrap_or(100).clamp(75, 160)
+    }
+
+    pub(crate) fn change_ui_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
+        let current = self.ui_zoom();
+        let next = if step == 0 {
+            100
+        } else {
+            (current as i16 + i16::from(step) * 10).clamp(75, 160) as u16
+        };
+        if current != next {
+            self.layout.ui_zoom_percent = Some(next);
+            self.persist(cx);
+        }
+    }
+
+    fn zoom_focused_surface(&mut self, step: i8, window: &Window, cx: &mut Context<Self>) -> bool {
+        if self.settings_page.is_none()
+            && !self.project_dialog_open
+            && let Some(tab) = self.active.as_ref()
+        {
+            let auxiliary = self
+                .split_terminals
+                .iter()
+                .find(|split| &split.owner == tab)
+                .map(|split| &split.view);
+            let terminal = auxiliary
+                .into_iter()
+                .chain(self.main_terminal(tab))
+                .find(|view| view.focus_handle(cx).is_focused(window));
+            if let Some(view) = terminal {
+                view.update(cx, |terminal, cx| terminal.zoom_font(step, cx));
+                return true;
+            }
+        }
+        self.change_ui_zoom(step, cx);
+        true
     }
 
     fn terminal_view_style(&self, cx: &App) -> gpui_terminal::TerminalStyle {
@@ -2614,7 +2667,7 @@ impl Workspace {
 
     pub(crate) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.toggle_sidebar", json!({}));
-        if window.viewport_size().width < px(720.) {
+        if window.viewport_size().width < crate::theme::ui_rem(720.).to_pixels(window.rem_size()) {
             self.narrow_sidebar_open = !self.narrow_sidebar_open;
             cx.notify();
             return;
@@ -2625,7 +2678,7 @@ impl Workspace {
 
     pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.focus_search", json!({}));
-        if window.viewport_size().width < px(720.) {
+        if window.viewport_size().width < crate::theme::ui_rem(720.).to_pixels(window.rem_size()) {
             self.narrow_sidebar_open = true;
             cx.notify();
         } else if self.layout.sidebar_collapsed {

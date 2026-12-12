@@ -29,6 +29,8 @@ pub struct PromptInput {
 pub struct TerminalView<T> {
     pub(super) terminal:         Terminal<T>,
     pub(super) focus:            FocusHandle,
+    base_font_size: Pixels,
+    font_override: Option<Pixels>,
     pub(super) style:            TerminalStyle,
     /// Measured for `style`, on the first render after it changed. Input
     /// handlers read it too, which is sound: an event only reaches the view
@@ -77,6 +79,8 @@ impl<T: Transport> TerminalView<T> {
         let keys = Self::take_keys(focus.clone(), cx);
         Self { terminal,
                focus,
+               base_font_size: style.font_size,
+               font_override: None,
                style,
                metrics: None,
                #[cfg(windows)]
@@ -147,7 +151,22 @@ impl<T: Transport> TerminalView<T> {
     /// Changes the font, re-measuring and refitting on the next frame. A
     /// no-op when `style` is the one already in use, so a host may call it
     /// every frame.
-    pub fn set_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
+    pub fn set_style(&mut self, mut style: TerminalStyle, cx: &mut Context<Self>) {
+        self.base_font_size = style.font_size;
+        style.font_size = self.font_override.unwrap_or(self.base_font_size);
+        self.update_style(style, cx);
+    }
+
+    pub fn zoom_font(&mut self, step: i8, cx: &mut Context<Self>) {
+        self.font_override = (step != 0).then(|| {
+            gpui_kit::px((self.style.font_size.as_f32() + f32::from(step)).clamp(8., 32.))
+        });
+        let mut style = self.style.clone();
+        style.font_size = self.font_override.unwrap_or(self.base_font_size);
+        self.update_style(style, cx);
+    }
+
+    fn update_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
         if self.style != style {
             self.style = style;
             self.metrics = None;

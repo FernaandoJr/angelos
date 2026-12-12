@@ -63,7 +63,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
             (
                 SettingsPage::Appearance,
                 LucideIcon::Palette,
-                "rodapé barra de uso porcentagem restante usado",
+                "rodapé barra de uso porcentagem restante usado zoom escala interface",
             ),
             (
                 SettingsPage::Shortcuts,
@@ -169,8 +169,8 @@ impl Workspace {
             .child(
                 div()
                     .w(relative(0.27))
-                    .min_w(px(140.))
-                    .max_w(px(224.))
+                    .min_w(crate::theme::ui_rem(140.))
+                    .max_w(crate::theme::ui_rem(224.))
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
@@ -214,7 +214,7 @@ impl Workspace {
                             .items_center()
                             .justify_between()
                             .px_4()
-                            .h(px(42.))
+                            .h(crate::theme::ui_rem(42.))
                             .border_b_1()
                             .border_color(rgb(BORDER))
                             .child(
@@ -243,7 +243,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .w_full()
-                                    .max_w(px(700.))
+                                    .max_w(crate::theme::ui_rem(700.))
                                     .mx_auto()
                                     .p_4()
                                     .flex()
@@ -374,7 +374,7 @@ impl Workspace {
                                             .map(
                                                 |((label, help), input)| {
                                                     setting_row(label, help).child(
-                                                        div().w(px(240.)).child(Input::new(input)),
+                                                        div().w(crate::theme::ui_rem(240.)).child(Input::new(input)),
                                                     )
                                                 },
                                             ),
@@ -503,7 +503,7 @@ impl Workspace {
                             setting_row(row.title.clone(), row.path.display().to_string()).child(
                                 div()
                                     .text_xs()
-                                    .max_w(px(200.))
+                                    .max_w(crate::theme::ui_rem(200.))
                                     .text_color(rgb(MUTED))
                                     .child(status.to_owned()),
                             )
@@ -1137,7 +1137,7 @@ impl Workspace {
                 .children(["Referência base", "Pasta de worktrees", "Prefixo de branch"]
                     .into_iter().zip(&self.default_inputs).map(|(label, input)| {
                         setting_row(label, "Padrão para novos workspaces.")
-                            .child(div().w(px(245.)).child(Input::new(input)))
+                            .child(div().w(crate::theme::ui_rem(245.)).child(Input::new(input)))
                     }))
                 .child(div().flex().justify_end().child(crate::ui::action_button("save-project-defaults")
                     .label("Salvar padrões").small().on_click(cx.listener(|this, _, window, cx| {
@@ -1163,7 +1163,15 @@ impl Workspace {
                         }))))
                 .child(self.open_in_settings(cx))
                 .into_any_element(),
-            SettingsPage::Appearance => section("Barra de status")
+            SettingsPage::Appearance => section("Aparência")
+                .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
+                    .child(div().flex().items_center().gap_2()
+                        .children([("Diminuir zoom", "−", -1), ("Restaurar zoom", "", 0), ("Aumentar zoom", "+", 1)]
+                            .into_iter().map(|(id, label, step)| {
+                                let label = if step == 0 { format!("{}%", self.ui_zoom()) } else { label.to_owned() };
+                                crate::ui::action_button(id).small().label(label).tooltip(id)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.change_ui_zoom(step, cx)))
+                            }))))
                 .child(
                     setting_row("Indicador de uso", "Mostrar os limites do Codex no rodapé.")
                         .child(
@@ -1226,8 +1234,8 @@ impl Workspace {
                 })
                 .child(
                     setting_row(
-                        "Tamanho da fonte",
-                        "Aplica a alteração aos terminais abertos.",
+                        "Zoom do terminal",
+                        "Fonte padrão. Com o terminal em foco, use Ctrl +, Ctrl − e Ctrl 0 para ajustar o painel.",
                     )
                     .child(
                         div().flex().gap_1().children(
