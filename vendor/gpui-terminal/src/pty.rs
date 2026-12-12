@@ -29,6 +29,7 @@ pub struct PtyCommand {
     args:    Vec<OsString>,
     cwd:     Option<PathBuf>,
     env:     Vec<(OsString, OsString)>,
+    env_remove: Vec<OsString>,
 }
 
 impl PtyCommand {
@@ -36,7 +37,8 @@ impl PtyCommand {
         Self { program: program.into(),
                args:    Vec::new(),
                cwd:     None,
-               env:     Vec::new(), }
+               env:     Vec::new(),
+               env_remove: Vec::new(), }
     }
 
     /// The user's shell: `$SHELL`, or `/bin/sh` without one.
@@ -59,6 +61,13 @@ impl PtyCommand {
         self
     }
 
+    /// Keeps `key` from the host environment out of the child. A later
+    /// [`Self::env`] for the same key still wins.
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.env_remove.push(key.into());
+        self
+    }
+
     fn to_builder(&self) -> CommandBuilder {
         let mut command = CommandBuilder::new(&self.program);
         command.args(&self.args);
@@ -70,6 +79,9 @@ impl PtyCommand {
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         command.env_remove("NO_COLOR");
+        for key in &self.env_remove {
+            command.env_remove(key);
+        }
         for (key, value) in &self.env {
             command.env(key, value);
         }

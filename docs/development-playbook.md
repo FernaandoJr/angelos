@@ -6,6 +6,7 @@
 | --- | --- |
 | Navigation, tabs, and settings | [ui.rs](../src/ui.rs), [settings.rs](../src/settings.rs), [workspace.rs](../src/workspace.rs), and [project_dialog.rs](../src/project_dialog.rs) |
 | Profiles, login, and saved state | [accounts.rs](../src/accounts.rs), [workspace.rs](../src/workspace.rs), and [platform.rs](../src/platform.rs) |
+| Providers (contract, registry, adapters) | [provider/mod.rs](../src/provider/mod.rs), [codex.rs](../src/provider/codex.rs), and [claude.rs](../src/provider/claude.rs) |
 | Codex conversations and history | [live.rs](../src/live.rs) and [chat.rs](../src/chat.rs) |
 | MCP and usage | [mcp.rs](../src/mcp.rs), [delegations.rs](../src/delegations.rs), [usage.rs](../src/usage.rs), and [usage_ui.rs](../src/usage_ui.rs) |
 | Projects, Git, and worktrees | [projects.rs](../src/projects.rs), [git.rs](../src/git.rs), and the [workspace design notes](projects-workspaces-git-plan.md) |
@@ -35,6 +36,10 @@ The vendored dependency's own tests are separate from the app suite. For termina
 | Git and workspace | Create a local repo and linked worktree. Verify the terminal and Git panel target the selected checkout. Stage a file there and confirm the primary index is unaffected. In archive tests, change a file after review and confirm the action is rejected. |
 | Terminal | Test ABNT2 on Windows with `/`, `?`, AltGr, dead keys, accented text, and paste. Check selection while the TUI captures the mouse, search of wrapped output, Ctrl+C, and Ctrl+Shift+C. Divide the panel, verify both working directories, drag the divider, and close the auxiliary shell while the original keeps running. Repeat shared behavior in a graphical Linux session. |
 | Layout and dialogs | Test a normal and narrow window. Verify focus enters a dialog, Esc closes it when allowed, and the original terminal can receive input again afterward. |
+
+## Adding a provider
+
+Implement `ProviderAdapter` in `src/provider/<name>.rs` and add it to `Registry::builtin`. CLI discovery, launch arguments, auth isolation and protocol translation stay in the adapter. Declare each capability as `Supported` or `Unsupported(reason)` and return the matching interface (`usage()`, `delegation()`, and so on) only when it is real; `assert_capabilities_are_honest` checks that the two agree. Shared code must not branch on provider names. The fake provider in `src/provider/tests.rs` shows the minimum surface and proves shared account, session, delegation and usage flows need no other edits. Verify any machine-readable interface against the real CLI before declaring it supported.
 
 ## Isolated desktop runs
 

@@ -7,15 +7,12 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::provider::{self, ProviderId};
+
 pub const SKILL_OVERRIDES: &str =
     r#"skills.config=[{name="orca-cli",enabled=false},{name="orca-computer-use",enabled=false}]"#;
 
 pub type AccountId = String;
-
-#[derive(Clone, Copy)]
-pub(crate) enum Provider {
-    Codex,
-}
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Account {
@@ -25,12 +22,9 @@ pub struct Account {
     pub home: PathBuf,
     #[serde(default)]
     pub pinned: bool,
-}
-
-impl Account {
-    pub(crate) fn provider(&self) -> Provider {
-        Provider::Codex
-    }
+    /// Accounts saved before providers existed belong to Codex.
+    #[serde(default)]
+    pub provider: ProviderId,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -105,6 +99,9 @@ pub(crate) struct CheckoutSession {
     pub(crate) id: uuid::Uuid,
     pub(crate) project: uuid::Uuid,
     pub(crate) account: AccountId,
+    /// Provider of the account that owns this binding.
+    #[serde(default)]
+    pub(crate) provider: ProviderId,
     pub(crate) path: PathBuf,
 }
 
@@ -147,7 +144,7 @@ pub fn accounts() -> io::Result<Vec<Account>> {
     read_accounts(&root()?)
 }
 
-fn read_accounts(root: &Path) -> io::Result<Vec<Account>> {
+pub(crate) fn read_accounts(root: &Path) -> io::Result<Vec<Account>> {
     crate::platform::create_data_dir(root)?;
     let mut accounts = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -232,9 +229,19 @@ pub fn set_pinned(account: &mut Account, pinned: bool) -> io::Result<()> {
     Ok(())
 }
 
-pub fn new_account(name: &str) -> io::Result<Account> {
+pub fn new_account(provider: &ProviderId, name: &str) -> io::Result<Account> {
+    create_account(provider::registry(), &root()?, provider, name)
+}
+
+pub(crate) fn create_account(
+    registry: &provider::Registry,
+    root: &Path,
+    provider: &ProviderId,
+    name: &str,
+) -> io::Result<Account> {
+    let adapter = registry.resolve(provider)?;
     let name = valid_name(name)?;
-    if accounts()?
+    if read_accounts(root)?
         .iter()
         .any(|account| account.name.to_lowercase() == name.to_lowercase())
     {
@@ -243,7 +250,7 @@ pub fn new_account(name: &str) -> io::Result<Account> {
             "Já existe um agente com esse nome.",
         ));
     }
-    let home = root()?.join(
+    let home = root.join(
         name.to_lowercase()
             .as_bytes()
             .iter()
@@ -262,8 +269,15 @@ pub fn new_account(name: &str) -> io::Result<Account> {
         name: name.into(),
         home,
         pinned: false,
+        provider: provider.clone(),
     };
-    save_account(&account)?;
+    let saved = adapter
+        .prepare_profile(&account.home)
+        .and_then(|()| save_account(&account));
+    if let Err(error) = saved {
+        let _ = fs::remove_dir_all(&account.home);
+        return Err(error);
+    }
     Ok(account)
 }
 
@@ -314,7 +328,12 @@ pub fn agent_cli(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Resu
                 })
                 .map(|account| account.name)
                 .unwrap_or(sender);
-            let messages = crate::live::send(&worker.home, &sender_name, &body)?;
+            let target = provider::registry()
+                .require(&worker.provider, provider::Capability::Delegation)?
+                .delegation()
+                .ok_or_else(|| io::Error::other("Delegação indisponível."))?
+                .capture(&worker.home)?;
+            let messages = target.send(&sender_name, &body, None)?;
             if messages.is_empty() {
                 return Err(io::Error::other("O agente terminou sem resposta."));
             }
@@ -369,6 +388,7 @@ mod tests {
             id: uuid::Uuid::new_v4(),
             project: uuid::Uuid::new_v4(),
             account: accounts[1].id.clone(),
+            provider: ProviderId::CODEX,
             path: root.path().join("checkout"),
         };
         let state = WorkspaceState {
@@ -455,6 +475,156 @@ mod tests {
         assert_eq!(restored.local_profile_name, "Alex");
         assert_eq!(restored.local_profile_email, "alex@example.com");
         assert!(restored.start_without_unpinned_tabs);
+        Ok(())
+    }
+
+    #[test]
+    fn codex_command_isolates_the_profile() {
+        let home = Path::new("/profiles/work");
+        let command = codex(home);
+        assert_eq!(command.get_program(), crate::platform::CODEX);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["-c", SKILL_OVERRIDES]);
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            envs[std::ffi::OsStr::new("CODEX_HOME")].map(Path::new),
+            Some(home),
+        );
+        for removed in ["CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"] {
+            assert_eq!(envs[std::ffi::OsStr::new(removed)], None, "{removed}");
+        }
+    }
+
+    #[test]
+    fn legacy_account_files_load_with_defaults() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("legacy");
+        fs::create_dir(&home)?;
+        fs::write(
+            home.join("account.json"),
+            json_text(&serde_json::json!({"name": "Legacy", "home": home})),
+        )?;
+        let accounts = read_accounts(root.path())?;
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].id, "legacy");
+        assert_eq!(accounts[0].name, "Legacy");
+        assert_eq!(accounts[0].home, home);
+        assert!(!accounts[0].pinned);
+        assert_eq!(accounts[0].provider, ProviderId::CODEX);
+        Ok(())
+    }
+
+    fn json_text(value: &serde_json::Value) -> String {
+        value.to_string()
+    }
+
+    #[test]
+    fn new_accounts_get_unique_hex_homes_and_reject_duplicate_names() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let account = create_account(provider::registry(), root.path(), &ProviderId::CODEX, "  Ana  ")?;
+        assert_eq!(account.name, "Ana");
+        assert_eq!(account.id, "616e61");
+        assert_eq!(account.home, root.path().join("616e61"));
+        assert!(!account.pinned);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(account.home.join("account.json"))?)?;
+        assert_eq!(stored["name"], "Ana");
+        assert_eq!(stored["pinned"], false);
+        assert_eq!(
+            create_account(provider::registry(), root.path(), &ProviderId::CODEX, "ANA").err().map(|e| e.kind()),
+            Some(io::ErrorKind::AlreadyExists)
+        );
+        for invalid in ["", "   ", "a|b"] {
+            assert_eq!(
+                create_account(provider::registry(), root.path(), &ProviderId::CODEX, invalid).err().map(|e| e.kind()),
+                Some(io::ErrorKind::InvalidInput)
+            );
+        }
+        assert_eq!(read_accounts(root.path())?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn existing_checkout_bindings_survive_a_restart() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        legacy_account(root.path(), "first", "First", true)?;
+        let checkout = uuid::Uuid::new_v4();
+        let project = uuid::Uuid::new_v4();
+        fs::write(
+            root.path().join("workspace.json"),
+            serde_json::json!({
+                "active": "first",
+                "tabs": ["first"],
+                "active_checkouts": {"first": checkout},
+                "checkout_sessions": [{
+                    "id": checkout, "project": project, "account": "first",
+                    "path": "/work/repo"
+                }]
+            })
+            .to_string(),
+        )?;
+        let accounts = read_accounts(root.path())?;
+        let state = load_workspace_from(root.path(), &accounts)?;
+        assert_eq!(state.active.as_deref(), Some("first"));
+        assert_eq!(state.active_checkouts["first"], checkout);
+        let binding = &state.checkout_sessions[0];
+        assert_eq!(
+            (binding.id, binding.project, binding.account.as_str()),
+            (checkout, project, "first")
+        );
+        assert_eq!(binding.path, PathBuf::from("/work/repo"));
+        // Bindings saved before providers existed belong to Codex.
+        assert_eq!(binding.provider, ProviderId::CODEX);
+        Ok(())
+    }
+
+    #[test]
+    fn new_accounts_record_their_provider_and_legacy_ones_migrate_to_codex() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        legacy_account(root.path(), "old", "Old", false)?;
+        let created = create_account(
+            provider::registry(),
+            root.path(),
+            &ProviderId::CODEX,
+            "New",
+        )?;
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(created.home.join("account.json"))?)?;
+        assert_eq!(stored["provider"], "codex");
+        let accounts = read_accounts(root.path())?;
+        assert!(accounts.iter().all(|account| account.provider == ProviderId::CODEX));
+        // Rewriting a legacy file stores the migrated provider and keeps its data.
+        let mut old = accounts.iter().find(|account| account.id == "old").unwrap().clone();
+        set_pinned(&mut old, true)?;
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(old.home.join("account.json"))?)?;
+        assert_eq!((stored["provider"].as_str(), stored["pinned"].as_bool()), (Some("codex"), Some(true)));
+        Ok(())
+    }
+
+    #[test]
+    fn accounts_of_unknown_providers_load_and_survive_edits() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("future");
+        fs::create_dir(&home)?;
+        fs::write(
+            home.join("account.json"),
+            serde_json::json!({"name": "Future", "home": home, "provider": "future-cli"})
+                .to_string(),
+        )?;
+        let accounts = read_accounts(root.path())?;
+        assert_eq!(accounts[0].provider, ProviderId::new("future-cli"));
+        assert!(provider::registry().resolve(&accounts[0].provider).is_err());
+        let mut account = accounts[0].clone();
+        set_pinned(&mut account, true)?;
+        let reread = read_accounts(root.path())?;
+        assert_eq!(reread[0].provider, ProviderId::new("future-cli"));
+        assert!(reread[0].pinned);
+        // New accounts for a provider without an adapter are refused before touching disk.
+        assert!(
+            create_account(provider::registry(), root.path(), &ProviderId::new("nope"), "X")
+                .is_err()
+        );
+        assert_eq!(read_accounts(root.path())?.len(), 1);
         Ok(())
     }
 
