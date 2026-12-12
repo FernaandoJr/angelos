@@ -27,6 +27,7 @@ use crate::{
 };
 
 mod acp;
+mod antigravity;
 pub(crate) mod catalog;
 pub(crate) mod claude;
 mod claude_live;
@@ -479,6 +480,7 @@ impl Registry {
             Arc::new(copilot::Copilot),
             Arc::new(qwen::Qwen),
             Arc::new(gemini::Gemini),
+            Arc::new(antigravity::Antigravity),
         ] {
             registry
                 .register(adapter)

@@ -93,7 +93,7 @@ impl ProviderAdapter for OpenCode {
         })
     }
 }
-fn shared_variable(key: &std::ffi::OsStr) -> bool {
+pub(super) fn shared_variable(key: &std::ffi::OsStr) -> bool {
     const SYSTEM: &[&str] = &[
         "PATH",
         "PATHEXT",
