@@ -11,6 +11,8 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
+pub(super) mod session;
+
 const MAX_FRAME: usize = 1024 * 1024;
 
 pub(super) struct Client {
@@ -30,6 +32,13 @@ pub(super) struct Initialization {
     #[serde(default)]
     pub(super) agent_capabilities: Capabilities,
     pub(super) agent_info: Option<AgentInfo>,
+    #[serde(default)]
+    pub(super) auth_methods: Vec<AuthMethod>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct AuthMethod {
+    pub(super) id: String,
 }
 
 #[derive(Deserialize)]
@@ -169,9 +178,15 @@ impl Client {
             if let Some(result) = message.get("result") {
                 return serde_json::from_value(result.clone()).map_err(io::Error::other);
             }
+            let code = message["error"]["code"].as_i64().unwrap_or(-32603);
+            if code == -32000 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Faça login no perfil do provedor antes de abrir a sessão.",
+                ));
+            }
             return Err(io::Error::other(format!(
-                "A operação ACP {method} falhou (código {}).",
-                message["error"]["code"].as_i64().unwrap_or(-32603)
+                "A operação ACP {method} falhou (código {code})."
             )));
         }
     }

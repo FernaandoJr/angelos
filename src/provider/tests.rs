@@ -51,7 +51,7 @@ pub(super) fn assert_capabilities_are_honest(adapter: &dyn ProviderAdapter) {
                 .as_ref()
                 .map_or_else(|error| unavailable_in(error).is_none(), |_| true),
             // Launch-time resume has no separate interface to probe.
-            Capability::ResumeConversation => continue,
+            Capability::ResumeConversation | Capability::McpTools => continue,
             Capability::Activity => adapter.activity().is_some(),
             Capability::Usage => adapter.usage().is_some(),
             Capability::AutomaticUsageWindow => adapter.automatic_window().is_some(),

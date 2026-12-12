@@ -216,11 +216,11 @@ struct CodexUsage;
 
 impl UsageSource for CodexUsage {
     fn refresh_open_session(&self, home: &Path, manual: bool) -> io::Result<()> {
-        usage::refresh(home, manual)
+        refresh_usage(home, manual, live::read_rate_limits)
     }
 
     fn refresh_closed_profile(&self, home: &Path, manual: bool) -> io::Result<()> {
-        usage::refresh_inactive(home, manual)
+        refresh_usage(home, manual, live::read_inactive_profile_limits)
     }
 
     fn identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
@@ -233,6 +233,41 @@ impl UsageSource for CodexUsage {
 }
 
 struct CodexDelegation;
+
+pub(crate) fn refresh_usage(
+    home: &Path,
+    manual: bool,
+    read: impl FnOnce(&Path) -> io::Result<serde_json::Value>,
+) -> io::Result<()> {
+    usage::refresh_with(home, manual, |home| {
+        let response = read(home)?;
+        let groups = &response["rateLimitsByLimitId"];
+        let group = groups.get("codex").unwrap_or(&response["rateLimits"]);
+        let mut result = decode_sparse_usage(group)?;
+        result.other_limits = groups
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| id.as_str() != "codex")
+            .filter_map(|(id, value)| {
+                let pair: usage::LimitPair = serde_json::from_value(value.clone()).ok()?;
+                pair.windows().next()?;
+                Some((id.to_owned(), pair))
+            })
+            .collect();
+        Ok(result)
+    })
+}
+
+pub(crate) fn decode_sparse_usage(
+    snapshot: &serde_json::Value,
+) -> io::Result<usage::LimitObservation> {
+    Ok(usage::LimitObservation {
+        primary_id: "codex".into(),
+        pair: serde_json::from_value(snapshot.clone())?,
+        other_limits: Default::default(),
+    })
+}
 
 impl DelegationEndpoint for CodexDelegation {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {

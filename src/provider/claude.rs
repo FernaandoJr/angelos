@@ -66,9 +66,10 @@ impl ProviderAdapter for ClaudeAdapter {
 
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::SignIn | Capability::ResumeConversation | Capability::Activity => {
-                Support::Supported
-            }
+            Capability::SignIn
+            | Capability::ResumeConversation
+            | Capability::Activity
+            | Capability::McpTools => Support::Supported,
             Capability::Delegation => Support::Unsupported(NO_INBOUND),
             Capability::ListConversations => Support::Unsupported(NO_HISTORY),
             Capability::Usage | Capability::AutomaticUsageWindow => Support::Unsupported(NO_USAGE),

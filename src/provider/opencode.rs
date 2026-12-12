@@ -1,6 +1,6 @@
 //! OpenCode 1.x terminal sessions with ACP-backed creation and validation.
 
-use std::{ffi::OsString, fs, io, path::Path, process::Command, time::Duration};
+use std::{ffi::OsString, io, path::Path, process::Command};
 
 use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
@@ -14,7 +14,6 @@ const PROGRAM: &str = if cfg!(windows) {
     "opencode"
 };
 const ID: ProviderId = ProviderId::from_static("opencode");
-const TIMEOUT: Duration = Duration::from_secs(20);
 
 pub(super) struct OpenCode;
 
@@ -44,7 +43,7 @@ impl ProviderAdapter for OpenCode {
 
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::ResumeConversation => Support::Supported,
+            Capability::ResumeConversation | Capability::McpTools => Support::Supported,
             Capability::SignIn => Support::Unsupported("configure sua conta com /connect na CLI"),
             Capability::Usage | Capability::AutomaticUsageWindow => {
                 Support::Unsupported("o Angelos ainda não verifica os limites do OpenCode")
@@ -72,126 +71,28 @@ impl ProviderAdapter for OpenCode {
         program: &Path,
     ) -> io::Result<Box<dyn AgentSession>> {
         let home = &request.account.home;
-        let lock = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(home.join("angelos-session.lock"))?;
-        lock.try_lock().map_err(|error| {
-            io::Error::other(format!("Este perfil já tem uma sessão aberta: {error}"))
-        })?;
-        let checkout = request.checkout.as_ref();
-        let cwd = checkout
-            .map(|target| target.path.to_owned())
-            .or_else(std::env::home_dir)
-            .unwrap_or_else(|| home.clone())
-            .canonicalize()?;
-        let cwd = crate::platform::terminal_directory(&cwd);
-        let scope = checkout.map_or_else(|| "unscoped".into(), |target| target.id.to_string());
-        let binding = home.join(format!("angelos-opencode-{scope}.json"));
         let mut command = profile_command(program, home);
-        command.args(["acp", "--pure"]).current_dir(cwd);
-        let mut acp = acp::Client::spawn(&mut command)?;
-        let initialization = acp.initialize(TIMEOUT)?;
-        if !initialization.agent_capabilities.load_session
-            || !initialization.agent_info.as_ref().is_some_and(|agent| {
-                agent.name.eq_ignore_ascii_case("OpenCode")
-                    && semver::Version::parse(&agent.version)
-                        .is_ok_and(|version| version.major == 1)
-            })
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Este conector requer OpenCode 1.x com suporte à retomada ACP.",
-            ));
-        }
-        let saved = match fs::read(&binding) {
-            Ok(contents) => Some(serde_json::from_slice::<Binding>(&contents)?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        let conversation = match (request.conversation, saved.as_ref()) {
-            (Some(requested), Some(saved)) if requested == saved.id => Some(saved),
-            (Some(_), _) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "A conversa não pertence a este perfil e workspace.",
-                ));
-            }
-            (None, saved) => saved,
-        };
-        let conversation = if let Some(saved) = conversation {
-            if saved.cwd.canonicalize()? != cwd.canonicalize()? {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "O diretório da conversa mudou. O Angelos preservou o histórico.",
-                ));
-            }
-            acp.request::<serde_json::Value>(
-                "session/load",
-                json!({"sessionId": saved.id, "cwd": cwd, "mcpServers": []}),
-                TIMEOUT,
-            )?;
-            saved.id.clone()
-        } else {
-            let session: Session = acp.request(
-                "session/new",
-                json!({"cwd": cwd, "mcpServers": []}),
-                TIMEOUT,
-            )?;
-            if session.session_id.is_empty() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "A CLI retornou uma sessão vazia.",
-                ));
-            }
-            let saved = Binding {
-                id: session.session_id,
-                cwd: cwd.to_owned(),
-            };
-            crate::accounts::write_atomic(&binding, &serde_json::to_vec(&saved)?)?;
-            saved.id
-        };
+        command.args(["acp", "--pure"]);
         let mcp = mcp_configuration(request.executable, home, &crate::platform::data_dir()?)?;
-        Ok(Box::new(OpenCodeSession {
-            terminal: profile_terminal(program, home)
-                .cwd(cwd)
-                .arg("--session")
-                .arg(conversation)
-                .env("OPENCODE_CONFIG_CONTENT", mcp),
-            _profile: lock,
-            checkout: None,
-        }))
+        let terminal = profile_terminal(program, home).env("OPENCODE_CONFIG_CONTENT", mcp);
+        acp::session::open(request, command, terminal, "--session", |initialization| {
+            if initialization.agent_capabilities.load_session
+                && initialization.agent_info.as_ref().is_some_and(|agent| {
+                    agent.name.eq_ignore_ascii_case("OpenCode")
+                        && semver::Version::parse(&agent.version)
+                            .is_ok_and(|version| version.major == 1)
+                })
+            {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Este conector requer OpenCode 1.x com suporte à retomada ACP.",
+                ))
+            }
+        })
     }
 }
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Session {
-    session_id: String,
-}
-
-#[derive(Deserialize, Serialize)]
-struct Binding {
-    id: String,
-    cwd: PathBuf,
-}
-
-struct OpenCodeSession {
-    terminal: PtyCommand,
-    _profile: fs::File,
-    checkout: Option<ActivityGuard>,
-}
-
-impl AgentSession for OpenCodeSession {
-    fn terminal(&self) -> PtyCommand {
-        self.terminal.clone()
-    }
-    fn hold_checkout(&mut self, guard: ActivityGuard) {
-        self.checkout = Some(guard);
-    }
-}
-
 fn shared_variable(key: &std::ffi::OsStr) -> bool {
     const SYSTEM: &[&str] = &[
         "PATH",
@@ -282,6 +183,7 @@ fn mcp_configuration(executable: &Path, profile: &Path, data: &Path) -> io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn profile_env_has_its_own_stores_and_excludes_ambient_credentials() {
@@ -400,7 +302,7 @@ mod tests {
                 &program,
             )
         };
-        let checkpoint = |home: &Path| -> io::Result<Binding> {
+        let checkpoint = |home: &Path| -> io::Result<acp::session::Binding> {
             Ok(serde_json::from_slice(&fs::read(
                 home.join(format!("angelos-opencode-{checkout_id}.json")),
             )?)?)

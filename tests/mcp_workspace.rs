@@ -18,6 +18,16 @@ fn claude_can_delegate_to_codex_and_is_reported_as_unavailable_for_inbound_tasks
     check_delegation("claude")
 }
 
+#[test]
+fn opencode_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("opencode")
+}
+
+#[test]
+fn grok_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("grok-build")
+}
+
 fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
     let data = fixture
@@ -138,8 +148,9 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     assert_eq!(own["agent"], "sender");
     assert_eq!(own["is_self"], true);
     assert!(own["limits"].is_null());
-    assert_eq!(own["usage_supported"], sender_provider == "codex", "{own}");
-    if sender_provider == "codex" {
+    let usage_supported = matches!(sender_provider, "codex" | "grok-build");
+    assert_eq!(own["usage_supported"], usage_supported, "{own}");
+    if usage_supported {
         assert_eq!(own["refresh_failed"], true);
     } else {
         assert!(own["unavailable_reason"].is_string());
@@ -167,6 +178,7 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     assert_eq!(agents[0]["agent"], "receiver");
     assert_eq!(agents[0]["thread_id"], "current");
     assert_eq!(agents[1]["agent"], "z-claude");
+    assert_eq!(agents[1]["can_use_angelos_mcp"], true);
     assert_eq!(agents[1]["available"], false);
     assert!(agents[1]["unavailable_reason"].is_string());
     assert_eq!(

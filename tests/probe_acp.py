@@ -48,7 +48,7 @@ def request(process, frames, request_id, method, params, on_notification=lambda 
         on_notification(response)
 
 
-def probe(argv, root, checkout, operation, config=None):
+def probe(argv, root, checkout, operation, config=None, environment=None):
     directories = {
         "HOME": root,
         "USERPROFILE": root,
@@ -67,6 +67,8 @@ def probe(argv, root, checkout, operation, config=None):
     env.update(OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1")
     if config is not None:
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
+    if environment is not None:
+        env.update(environment)
     with subprocess.Popen(
         argv, cwd=checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

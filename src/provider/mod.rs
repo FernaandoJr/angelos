@@ -31,6 +31,7 @@ pub(crate) mod catalog;
 pub(crate) mod claude;
 mod claude_live;
 pub(crate) mod codex;
+mod grok;
 mod opencode;
 
 #[cfg(test)]
@@ -82,17 +83,19 @@ pub enum Capability {
     Activity,
     Usage,
     AutomaticUsageWindow,
+    McpTools,
     Delegation,
 }
 
 impl Capability {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::SignIn,
         Self::ResumeConversation,
         Self::ListConversations,
         Self::Activity,
         Self::Usage,
         Self::AutomaticUsageWindow,
+        Self::McpTools,
         Self::Delegation,
     ];
 
@@ -105,6 +108,7 @@ impl Capability {
             Self::Activity => "activity",
             Self::Usage => "usage",
             Self::AutomaticUsageWindow => "automatic_usage_window",
+            Self::McpTools => "mcp_tools",
             Self::Delegation => "delegation",
         }
     }
@@ -117,6 +121,7 @@ impl Capability {
             Self::Activity => "Atividade",
             Self::Usage => "Uso e limites",
             Self::AutomaticUsageWindow => "Janela automática de uso",
+            Self::McpTools => "Usar o MCP do Angelos",
             Self::Delegation => "Receber delegações",
         }
     }
@@ -441,6 +446,7 @@ impl Registry {
             Arc::new(codex::CodexAdapter) as Arc<dyn ProviderAdapter>,
             Arc::new(claude::ClaudeAdapter),
             Arc::new(opencode::OpenCode),
+            Arc::new(grok::Grok),
         ] {
             registry
                 .register(adapter)

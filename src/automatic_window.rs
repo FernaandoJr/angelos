@@ -415,11 +415,13 @@ mod tests {
                 },
                 [
                     usage::LimitWindow {
+                        precise_used_percent: None,
                         window_duration_mins: Some(300),
                         resets_at: short_reset,
                         used_percent: short_used,
                     },
                     usage::LimitWindow {
+                        precise_used_percent: None,
                         window_duration_mins: Some(10_080),
                         resets_at: Some(300),
                         used_percent: weekly_used,
@@ -469,7 +471,7 @@ mod tests {
         let now = usage::now();
         let enabled_at = now - 60;
         let record = |used, reset| {
-            usage::observe(
+            usage::observe_codex(
                 profile.path(),
                 &serde_json::json!({
                     "method": "account/rateLimits/updated",

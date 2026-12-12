@@ -1,0 +1,131 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+use gpui_terminal::PtyCommand;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{Client, Initialization};
+use crate::{
+    accounts, platform,
+    projects::ActivityGuard,
+    provider::{AgentSession, SessionRequest},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+pub(in crate::provider) fn open(
+    request: SessionRequest<'_>,
+    mut command: Command,
+    terminal: PtyCommand,
+    resume_arg: &str,
+    compatible: impl FnOnce(&Initialization) -> io::Result<()>,
+) -> io::Result<Box<dyn AgentSession>> {
+    let home = &request.account.home;
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join("angelos-session.lock"))?;
+    lock.try_lock().map_err(|error| {
+        io::Error::other(format!("Este perfil já tem uma sessão aberta: {error}"))
+    })?;
+    let checkout = request.checkout.as_ref();
+    let canonical = checkout
+        .map(|target| target.path.to_owned())
+        .or_else(std::env::home_dir)
+        .unwrap_or_else(|| home.clone())
+        .canonicalize()?;
+    let cwd = platform::terminal_directory(&canonical);
+    let scope = checkout.map_or_else(|| "unscoped".into(), |target| target.id.to_string());
+    let binding = home.join(format!("angelos-{}-{scope}.json", request.account.provider));
+    let saved = match fs::read(&binding) {
+        Ok(contents) => Some(serde_json::from_slice::<Binding>(&contents)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    if let Some(requested) = request.conversation
+        && !saved.as_ref().is_some_and(|saved| requested == saved.id)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A conversa não pertence a este perfil e workspace.",
+        ));
+    }
+    let mut client = Client::spawn(command.current_dir(cwd))?;
+    let initialization = client.initialize(TIMEOUT)?;
+    compatible(&initialization)?;
+    let id = match saved {
+        Some(saved) => {
+            if saved.cwd.canonicalize()? != canonical {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "O diretório da conversa mudou. O Angelos preservou o histórico.",
+                ));
+            }
+            client.request::<Value>(
+                "session/load",
+                json!({"sessionId": saved.id, "cwd": cwd, "mcpServers": []}),
+                TIMEOUT,
+            )?;
+            saved.id
+        }
+        None => new_binding(&mut client, cwd, &binding)?,
+    };
+    Ok(Box::new(TerminalSession {
+        terminal: terminal.cwd(cwd).arg(resume_arg).arg(id),
+        _profile: lock,
+        checkout: None,
+    }))
+}
+
+fn new_binding(client: &mut Client, cwd: &Path, path: &Path) -> io::Result<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct NewSession {
+        session_id: String,
+    }
+    let session: NewSession = client.request(
+        "session/new",
+        json!({"cwd": cwd, "mcpServers": []}),
+        TIMEOUT,
+    )?;
+    if session.session_id.is_empty() || session.session_id.starts_with('-') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "A CLI retornou uma sessão inválida.",
+        ));
+    }
+    let saved = Binding {
+        id: session.session_id,
+        cwd: cwd.to_owned(),
+    };
+    accounts::write_atomic(path, &serde_json::to_vec(&saved)?)?;
+    Ok(saved.id)
+}
+
+#[derive(Deserialize, Serialize)]
+pub(in crate::provider) struct Binding {
+    pub(in crate::provider) id: String,
+    cwd: PathBuf,
+}
+
+struct TerminalSession {
+    terminal: PtyCommand,
+    _profile: fs::File,
+    checkout: Option<ActivityGuard>,
+}
+
+impl AgentSession for TerminalSession {
+    fn terminal(&self) -> PtyCommand {
+        self.terminal.clone()
+    }
+
+    fn hold_checkout(&mut self, guard: ActivityGuard) {
+        self.checkout = Some(guard);
+    }
+}

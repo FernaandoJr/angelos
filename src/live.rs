@@ -870,7 +870,7 @@ fn relay_terminal(
         if let Some(message) = read_frame(&mut server)? {
             log_frame(home, "from_codex", &message);
             if let Some(response) = json_frame(&message) {
-                crate::usage::observe(home, &response);
+                crate::usage::observe_codex(home, &response);
                 observe_approval(approvals, &response);
                 if checkpoint_id.as_ref() == response.get("id") && checkpoint_id.is_some() {
                     checkpoint_id = None;
@@ -1316,7 +1316,7 @@ fn run_window_check(
         rpc.deadline = Instant::now() + Duration::from_secs(2);
         let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread}));
         rpc.deadline = Instant::now() + Duration::from_secs(4);
-        let refreshed = crate::usage::refresh_with(home, true, |_| {
+        let refreshed = codex::refresh_usage(home, true, |_| {
             rpc.call("account/rateLimits/read", Value::Null)
         });
         diagnostics::event(

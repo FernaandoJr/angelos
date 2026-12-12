@@ -435,6 +435,7 @@ fn invoke(params: &Value) -> io::Result<String> {
                         "agent": agent.name,
                         "provider": agent.provider,
                         "available": context.is_ok(),
+                        "can_use_angelos_mcp": crate::provider::registry().supports(&agent.provider, Capability::McpTools),
                     });
                     // A structured reason tells the caller the agent cannot take delegations.
                     if let Err(error) = &context
