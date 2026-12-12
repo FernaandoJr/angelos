@@ -9,6 +9,7 @@ use std::{
 use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{acp, *};
@@ -44,7 +45,7 @@ impl ProviderAdapter for Gemini {
 
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::ResumeConversation => Support::Supported,
+            Capability::ResumeConversation | Capability::McpTools => Support::Supported,
             Capability::SignIn => Support::Unsupported("use /auth no terminal do Gemini CLI"),
             _ => Support::Unsupported("este recurso ainda está em validação no Gemini CLI"),
         }
@@ -89,6 +90,7 @@ impl ProviderAdapter for Gemini {
         program: &Path,
     ) -> io::Result<Box<dyn AgentSession>> {
         let home = &request.account.home;
+        let request_executable = request.executable;
         let terminal = self.interactive_terminal(home, program);
         acp::session::open_terminal(request, terminal, |_, saved| {
             let id = match saved {
@@ -100,9 +102,62 @@ impl ProviderAdapter for Gemini {
             } else {
                 "--session-id"
             };
+            configure_mcp(home, request_executable, &crate::platform::data_dir()?)?;
             Ok((flag, id.to_string()))
         })
     }
+}
+
+fn configure_mcp(home: &Path, executable: &Path, data: &Path) -> io::Result<()> {
+    let data_root = data
+        .parent()
+        .ok_or_else(|| io::Error::other("Raiz de dados do Angelos inválida."))?;
+    let settings_dir = home.join(".gemini");
+    let path = settings_dir.join("settings.json");
+    let mut settings: Value = match fs::read(&path) {
+        Ok(contents) => serde_json::from_slice(&contents)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(error) => return Err(error),
+    };
+    let invalid_settings = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Configuração do Gemini inválida.",
+        )
+    };
+    let servers = settings
+        .as_object_mut()
+        .ok_or_else(invalid_settings)?
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(invalid_settings)?;
+    let platform_key = if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else {
+        "XDG_DATA_HOME"
+    };
+    let desired = json!({
+        "command": executable, "args": ["agent", "serve"],
+        "env": {"ANGELOS_AGENT": home, (platform_key): data_root},
+        "timeout": 120_000
+    });
+    if let Some(existing) = servers.get("angelos") {
+        if existing == &desired {
+            return Ok(());
+        }
+        if existing["args"] != desired["args"]
+            || existing["env"]["ANGELOS_AGENT"] != desired["env"]["ANGELOS_AGENT"]
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "O perfil do Gemini já tem um servidor MCP chamado angelos.",
+            ));
+        }
+    }
+    servers.insert("angelos".into(), desired);
+    fs::create_dir_all(&settings_dir)?;
+    crate::accounts::write_atomic(&path, &serde_json::to_vec_pretty(&settings)?)
 }
 
 fn entries(path: &Path) -> io::Result<Option<fs::ReadDir>> {
@@ -166,5 +221,38 @@ fn gemini_checks_the_full_session_id_in_the_profile_transcript() -> io::Result<(
         serde_json::json!({"sessionId": id.to_string()}).to_string(),
     )?;
     assert!(has_transcript(root.path(), id)?);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn gemini_mcp_registration_preserves_auth_and_other_servers() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("profile");
+    let settings = home.join(".gemini/settings.json");
+    let data = root.path().join("Angelos");
+    fs::create_dir_all(home.join(".gemini"))?;
+    fs::write(&settings, br#"{"security":{"auth":{"selectedType":"gemini-api-key"}},"mcpServers":{"other":{"command":"other"}}}"#)?;
+    configure_mcp(&home, &root.path().join("angelos"), &data)?;
+    let registered = fs::read(&settings)?;
+    let config: Value = serde_json::from_slice(&registered)?;
+    assert_eq!(config["security"]["auth"]["selectedType"], "gemini-api-key");
+    assert_eq!(config["mcpServers"]["other"]["command"], "other");
+    assert_eq!(
+        config["mcpServers"]["angelos"]["env"]["ANGELOS_AGENT"],
+        json!(home)
+    );
+    configure_mcp(&home, &root.path().join("angelos"), &data)?;
+    assert_eq!(registered, fs::read(&settings)?);
+    fs::write(
+        &settings,
+        br#"{"mcpServers":{"angelos":{"command":"custom"}}}"#,
+    )?;
+    assert_eq!(
+        configure_mcp(&home, &root.path().join("angelos"), &data)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
     Ok(())
 }

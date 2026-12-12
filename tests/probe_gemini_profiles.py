@@ -3,6 +3,7 @@
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,8 +21,23 @@ class GeminiBackend(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         key = self.headers.get("x-goog-api-key")
         self.server.received.append((self.path, key, payload["contents"]))
+        parts = [{"text": "gemini fixture answer"}]
+        if self.server.mcp_profile:
+            responses = [part["functionResponse"] for message in payload["contents"]
+                         for part in message.get("parts", []) if "functionResponse" in part]
+            if responses:
+                self.server.mcp_result = any(
+                    self.server.mcp_profile in json.dumps(item) and "is_self" in json.dumps(item)
+                    for item in responses
+                )
+            else:
+                names = [declaration["name"] for tool in payload.get("tools", [])
+                         for declaration in tool.get("functionDeclarations", [])]
+                name = next((name for name in names if name.endswith("get_usage")), None)
+                if name:
+                    parts = [{"functionCall": {"name": name, "args": {"scope": "self", "refresh": False}}}]
         packet = {"candidates": [{"content": {
-            "role": "model", "parts": [{"text": "gemini fixture answer"}],
+            "role": "model", "parts": parts,
         }, "finishReason": "STOP"}],
             "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 3, "totalTokenCount": 5}}
         body = f"data: {json.dumps(packet)}\n\n".encode()
@@ -36,6 +52,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("node", type=Path)
     parser.add_argument("cli", type=Path)
+    parser.add_argument("--angelos", type=Path)
     args = parser.parse_args()
     command = [str(path.resolve(strict=True)) for path in (args.node, args.cli)]
     with (tempfile.TemporaryDirectory(prefix="angelos-gemini-") as temp,
@@ -44,12 +61,15 @@ def main():
         checkout = root / "checkout with spaces"
         checkout.mkdir()
         server.received = []
+        server.mcp_profile = None
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             profiles = {}
+            accounts = root / ("Angelos" if os.name == "nt" else "angelos") / "accounts"
+            accounts.mkdir(parents=True)
             for label in ("profile-a", "profile-b"):
-                profile = root / label
+                profile = accounts / label
                 profile.mkdir()
                 settings = profile / ".gemini"
                 settings.mkdir()
@@ -75,6 +95,27 @@ def main():
                 if result.returncode == 0 or server.received:
                     raise RuntimeError("Gemini did not reject the foreign session before calling the model")
             print("Gemini CLI resumed both profiles with their original history and rejected foreign IDs")
+            if args.angelos:
+                for label, (_, env, key) in profiles.items():
+                    profile = accounts / label
+                    (profile / "account.json").write_text(json.dumps({
+                        "name": label, "home": str(profile), "provider": "gemini-cli",
+                    }), encoding="utf-8")
+                    settings = profile / ".gemini" / "settings.json"
+                    config = json.loads(settings.read_text(encoding="utf-8"))
+                    platform_key = "LOCALAPPDATA" if os.name == "nt" else "XDG_DATA_HOME"
+                    config["mcpServers"] = {"angelos": {
+                        "command": str(args.angelos.resolve(strict=True)), "args": ["agent", "serve"],
+                        "env": {"ANGELOS_AGENT": str(profile), platform_key: str(root)},
+                        "includeTools": ["get_usage"], "trust": True, "timeout": 120_000,
+                    }}
+                    settings.write_text(json.dumps(config), encoding="utf-8")
+                    server.mcp_profile = label
+                    server.mcp_result = False
+                    check_turn(server, command, checkout, env, key, ["--session-id", str(uuid4())], "MCP fixture")
+                    if not server.mcp_result:
+                        raise RuntimeError(f"Gemini did not receive MCP usage for {label}")
+                print("Gemini called the Angelos MCP and identified both calling profiles")
         finally:
             server.shutdown()
             worker.join()
