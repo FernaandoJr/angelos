@@ -87,7 +87,7 @@ Group accounts by the executable they use. In each supported section, show runti
 | Qwen Code | Native `/auth` | Saved ID | Pending interactive validation | — |
 | Google Antigravity | Browser login | Enabled, signed-in TUI transition pending validation | Registered, authenticated tool call pending validation | — |
 
-Receiving a delegated turn in the active terminal remains unavailable for these previews. The verified sender paths and the remaining account-isolation checks are recorded below.
+Receiving a delegated turn in the active terminal remains unavailable in the app for these previews. On Ubuntu, `python tests/probe_opencode_attach.py /absolute/path/to/opencode` verified a candidate transport: OpenCode 1.19.6 served a password-protected loopback endpoint, the full TUI attached to the exact session, and the TUI displayed the fixture reply after an HTTP submission to that same session. The mini TUI did not display the reply in the earlier probe. This experiment uses a local model fixture. The Angelos adapter, Windows terminal, busy-turn handling, and response correlation still need integration and verification. [OpenCode server API](https://opencode.ai/docs/build/api/)
 
 Repeat the credential-free startup probe with `python tests/probe_acp.py /absolute/path/to/agy acp`. For OpenCode, pass `--verify-session-store` before the executable to create, list, and load two independent conversations. The probes send no model prompts and cannot verify billing.
 
