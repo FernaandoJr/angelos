@@ -459,7 +459,17 @@ mod tests {
         let first = ClaudeAdapter.start_session(request())?;
         assert!(ClaudeAdapter.start_session(request()).is_err());
         drop(first);
-        assert!(ClaudeAdapter.start_session(request()).is_ok());
+        // A parallel test's fork can hold the released lock until its exec.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match ClaudeAdapter.start_session(request()) {
+                Ok(_) => break,
+                Err(error) if std::time::Instant::now() >= deadline => {
+                    panic!("restart failed: {error:?}")
+                }
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
         Ok(())
     }
 }
