@@ -540,8 +540,6 @@ impl Workspace {
                     div()
                         .ml_3()
                         .pl_2()
-                        .border_l_1()
-                        .border_color(rgb(BORDER))
                         .children(match self.project_checkouts.get(&id) {
                             Some(Ok(checkouts)) => checkouts
                                 .iter()
