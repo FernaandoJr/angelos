@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add Claude Code as a second provider. Accounts are created per provider in Settings > Providers, each Claude account has an isolated `CLAUDE_CONFIG_DIR`, and conversations resume per profile and checkout. Features the Claude CLI cannot do reliably (usage limits, delegation, conversation history) are shown as unsupported with the reason. Existing Codex accounts and conversations are unchanged.
 - Adjust a focused terminal with Ctrl+Plus, Ctrl+Minus, and Ctrl+0. Each split pane keeps its own font zoom until it closes.
 - Set persistent interface zoom in Appearance. The same shortcuts adjust the interface when focus is outside a terminal.
 
