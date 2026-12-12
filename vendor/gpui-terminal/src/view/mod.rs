@@ -9,7 +9,7 @@
 mod entity;
 mod input;
 mod metrics;
-mod palette;
+pub(crate) mod palette;
 mod render;
 mod style;
 #[cfg(test)]

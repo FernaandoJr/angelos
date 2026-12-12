@@ -137,7 +137,7 @@ fn a_title_sequence_becomes_a_title_event() {
 
     sink.output(b"\x1b]0;my session\x07");
 
-    assert!(terminal.drain_events()
+    assert!(terminal.drain_events(&crate::TerminalPalette::default())
                     .iter()
                     .any(|event| matches!(event, TerminalEvent::Title(title) if title == "my session")));
 }
@@ -149,7 +149,7 @@ fn a_clipboard_store_becomes_an_event_for_the_host() {
     // OSC 52, clipboard `c`, base64 of "copied".
     sink.output(b"\x1b]52;c;Y29waWVk\x07");
 
-    assert!(terminal.drain_events()
+    assert!(terminal.drain_events(&crate::TerminalPalette::default())
                     .iter()
                     .any(|event| matches!(event, TerminalEvent::ClipboardStore(text) if text == "copied")));
 }
@@ -161,7 +161,7 @@ fn a_cursor_position_query_is_answered_on_the_transport() {
     let (terminal, sink, log) = connect(TerminalBuilder::new());
 
     sink.output(b"\x1b[6n");
-    let events = terminal.drain_events();
+    let events = terminal.drain_events(&crate::TerminalPalette::default());
 
     assert!(events.is_empty(),
             "the reply is written, not surfaced: {events:?}");
@@ -176,4 +176,17 @@ fn clones_share_one_terminal() {
     sink.output(b"shared");
 
     assert_eq!(other.with_grid(|grid| grid.row_text(0)), "shared");
+}
+
+#[test]
+fn default_background_query_uses_the_visible_palette() {
+    let (terminal, sink, log) = connect(TerminalBuilder::new());
+    let palette = crate::TerminalPalette {
+        background: 0x1e202a,
+        ..crate::TerminalPalette::default()
+    };
+
+    sink.output(b"\x1b]11;?\x1b\\");
+    assert!(terminal.drain_events(&palette).is_empty());
+    assert_eq!(log.lock().written, b"\x1b]11;rgb:1e1e/2020/2a2a\x1b\\");
 }

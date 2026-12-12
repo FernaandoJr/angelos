@@ -145,7 +145,7 @@ impl<T: Transport> Terminal<T> {
     /// Replies the program expects on its input (a cursor position report,
     /// device attributes) are written back here rather than surfaced:
     /// a program that asks and never hears back can stall waiting.
-    pub(crate) fn drain_events(&self) -> Vec<TerminalEvent> {
+    pub(crate) fn drain_events(&self, palette: &crate::TerminalPalette) -> Vec<TerminalEvent> {
         let raised = self.sink.grid().lock().drain_events();
         let mut events = Vec::new();
         for event in raised {
@@ -155,6 +155,20 @@ impl<T: Transport> Terminal<T> {
                 Event::Bell => events.push(TerminalEvent::Bell),
                 Event::ClipboardStore(ClipboardType::Clipboard, text) => {
                     events.push(TerminalEvent::ClipboardStore(text));
+                }
+                Event::ColorRequest(index, format_reply) => {
+                    use alacritty_terminal::vte::ansi::{NamedColor, Rgb};
+                    let color = match index {
+                        index if index == NamedColor::Foreground as usize => palette.foreground,
+                        index if index == NamedColor::Background as usize => palette.background,
+                        index if index == NamedColor::Cursor as usize => palette.cursor.unwrap_or(palette.foreground),
+                        0..=255 => crate::view::palette::indexed(index as u8, palette),
+                        _ => continue,
+                    };
+                    let rgb = Rgb { r: (color >> 16) as u8, g: (color >> 8) as u8, b: color as u8 };
+                    if let Err(error) = self.write(format_reply(rgb).as_bytes()) {
+                        events.push(TerminalEvent::TransportFailed(Arc::new(error)));
+                    }
                 }
                 Event::PtyWrite(reply) => {
                     if let Err(error) = self.write(reply.as_bytes()) {

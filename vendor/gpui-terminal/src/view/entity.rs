@@ -195,7 +195,7 @@ impl<T: Transport> TerminalView<T> {
             cx.emit(TerminalEvent::TransportFailed(error));
             cx.notify();
         }
-        for event in self.terminal.drain_events() {
+        for event in self.terminal.drain_events(&self.style.palette) {
             if self.style.clipboard_writes
                 && let TerminalEvent::ClipboardStore(text) = &event
                 && text.len() <= 1024 * 1024
