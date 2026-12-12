@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 from threading import Thread
 
-from probe_acp import check_saved_session, create_session, probe
+from probe_acp import check_saved_session, create_session, probe, request
 from probe_opencode_stream import LocalBackend, prompt
 
 
@@ -29,7 +29,7 @@ def main():
                 "COPILOT_OFFLINE": "true",
                 "COPILOT_AUTO_UPDATE": "false",
                 "COPILOT_MODEL": f"fixture/fixture-model-{profile.name}",
-            })
+            }, startup_timeout=45)
 
         def first_turn(process, frames):
             session = create_session(process, frames, checkout)
@@ -55,8 +55,17 @@ def main():
                 sessions[profile] = run(profile, first_turn)
             if len(set(sessions.values())) != len(sessions):
                 raise RuntimeError("Copilot returned the same conversation for different profiles")
-            for profile, session in sessions.items():
-                run(profile, lambda p, f: check_saved_session(p, f, checkout, session))
+            def verify_isolation(process, frames, own, foreign):
+                check_saved_session(process, frames, checkout, own)
+                response = request(process, frames, 4, "session/load", {
+                    "cwd": str(checkout), "mcpServers": [], "sessionId": foreign,
+                })
+                if "error" not in response:
+                    raise RuntimeError("Copilot loaded a conversation from another profile")
+
+            for profile, own in sessions.items():
+                foreign = next(session for session in sessions.values() if session != own)
+                run(profile, lambda p, f: verify_isolation(p, f, own, foreign))
             expected = {
                 ("/v1/chat/completions", f"Bearer fixture-key-{profile.name}", f"fixture-model-{profile.name}")
                 for profile in sessions

@@ -29,11 +29,11 @@ def read_frames(stream, frames):
         frames.put(None)
 
 
-def request(process, frames, request_id, method, params, on_notification=lambda _: None):
+def request(process, frames, request_id, method, params, on_notification=lambda _: None, *, timeout=15):
     packet = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
     process.stdin.write(json.dumps(packet).encode() + b"\n")
     process.stdin.flush()
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + timeout
     while True:
         try:
             response = frames.get(timeout=max(0, deadline - time.monotonic()))
@@ -50,7 +50,7 @@ def request(process, frames, request_id, method, params, on_notification=lambda 
         on_notification(response)
 
 
-def probe(argv, root, checkout, operation, config=None, environment=None):
+def probe(argv, root, checkout, operation, config=None, environment=None, *, startup_timeout=15):
     directories = {
         "HOME": root,
         "USERPROFILE": root,
@@ -82,7 +82,7 @@ def probe(argv, root, checkout, operation, config=None, environment=None):
             result = request(process, frames, 1, "initialize", {
                 "protocolVersion": 1, "clientCapabilities": {},
                 "clientInfo": {"name": "angelos-qualification", "version": "1"},
-            })["result"]
+            }, timeout=startup_timeout)["result"]
             print(json.dumps({
                 "protocol": result["protocolVersion"],
                 "agent": result.get("agentInfo"),
