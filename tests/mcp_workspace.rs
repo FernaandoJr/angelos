@@ -28,6 +28,74 @@ fn grok_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::erro
     check_delegation("grok-build")
 }
 
+#[test]
+fn copilot_mcp_reports_live_session_tokens_without_account_limits()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let home = fixture
+        .path()
+        .join(if cfg!(windows) { "Angelos" } else { "angelos" })
+        .join("accounts")
+        .join("copilot");
+    let id = uuid::Uuid::new_v4().to_string();
+    let session = home.join("session-state").join(&id);
+    fs::create_dir_all(&session)?;
+    fs::write(
+        home.join("account.json"),
+        json!({
+            "name": "Copilot fixture", "home": home, "provider": "github-copilot"
+        })
+        .to_string(),
+    )?;
+    fs::write(home.join("angelos-copilot-active-session"), &id)?;
+    fs::write(
+        session.join("events.jsonl"),
+        json!({
+            "type": "session.usage_record",
+            "data": {"usage": {"inputTokens": 21, "outputTokens": 4, "cacheReadTokens": 6}}
+        })
+        .to_string(),
+    )?;
+    let lock = fs::File::create(home.join("angelos-session.lock"))?;
+    lock.try_lock()?;
+    let data_variable = if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else {
+        "XDG_DATA_HOME"
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(data_variable, fixture.path())
+        .env("ANGELOS_AGENT", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"get_usage","arguments":{"scope":"self"}}})
+    )?;
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line)?;
+    drop(input);
+    assert!(child.wait()?.success());
+    let response: Value = serde_json::from_str(&line)?;
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let report: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
+    let row = &report["profiles"][0];
+    assert_eq!(report["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(row["is_self"], true);
+    assert_eq!(row["session_open"], true);
+    assert_eq!(row["thread_id"], id);
+    assert_eq!(row["conversation_tokens"]["total"]["totalTokens"], 25);
+    assert!(row["limits"].is_null());
+    Ok(())
+}
+
 fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
     let data = fixture
