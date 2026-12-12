@@ -47,20 +47,8 @@ impl ProviderAdapter for Qwen {
     fn locate(&self) -> Result<PathBuf, Unavailable> {
         let native = find_in_path(PROGRAM);
         #[cfg(windows)]
-        let native = native.or_else(|| {
-            let directory = find_in_path("qwen.cmd")?.parent()?.to_owned();
-            let entry = [
-                "node_modules/@qwen-code/qwen-code/cli-entry.js",
-                "../@qwen-code/qwen-code/cli-entry.js",
-            ]
-            .map(|relative| directory.join(relative))
-            .into_iter()
-            .find(|entry| entry.is_file())?
-            .canonicalize()
-            .ok()?;
-            find_in_path("node.exe")?;
-            Some(crate::platform::terminal_directory(&entry).to_owned())
-        });
+        let native =
+            native.or_else(|| find_npm_cli("qwen.cmd", "@qwen-code/qwen-code/cli-entry.js"));
         native.ok_or_else(|| Unavailable::CliMissing {
             provider: ID,
             program: PROGRAM.to_owned(),
@@ -72,12 +60,7 @@ impl ProviderAdapter for Qwen {
     }
 
     fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
-        let mut terminal = if cfg!(windows) && program.extension().is_some_and(|ext| ext == "js") {
-            PtyCommand::new(find_in_path("node.exe").unwrap_or_else(|| PathBuf::from("node.exe")))
-                .arg(program)
-        } else {
-            PtyCommand::new(program)
-        };
+        let mut terminal = terminal_for_cli(program);
         for (key, _) in std::env::vars_os() {
             if profile_override(&key.to_string_lossy()) {
                 terminal = terminal.env_remove(key);

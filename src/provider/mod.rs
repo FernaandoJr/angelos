@@ -32,6 +32,7 @@ pub(crate) mod claude;
 mod claude_live;
 pub(crate) mod codex;
 mod copilot;
+mod gemini;
 mod grok;
 mod opencode;
 mod qwen;
@@ -413,6 +414,28 @@ pub trait ProviderAdapter: Send + Sync {
     }
 }
 
+#[cfg(windows)]
+fn find_npm_cli(shim: &str, entry: &str) -> Option<PathBuf> {
+    find_in_path("node.exe")?;
+    let shim = find_in_path(shim)?;
+    let directory = shim.parent()?;
+    [directory.join("node_modules"), directory.join("..")]
+        .into_iter()
+        .map(|modules| modules.join(entry))
+        .find(|path| path.is_file())
+        .and_then(|path| path.canonicalize().ok())
+        .map(|path| crate::platform::terminal_directory(&path).to_owned())
+}
+
+fn terminal_for_cli(path: &Path) -> gpui_terminal::PtyCommand {
+    #[cfg(windows)]
+    if path.extension().is_some_and(|ext| ext == "js") {
+        let node = find_in_path("node.exe").unwrap_or_else(|| PathBuf::from("node.exe"));
+        return gpui_terminal::PtyCommand::new(node).arg(path);
+    }
+    gpui_terminal::PtyCommand::new(path)
+}
+
 pub fn find_in_path(program: &str) -> Option<PathBuf> {
     let program = Path::new(program);
     if program.components().count() > 1 {
@@ -455,6 +478,7 @@ impl Registry {
             Arc::new(grok::Grok),
             Arc::new(copilot::Copilot),
             Arc::new(qwen::Qwen),
+            Arc::new(gemini::Gemini),
         ] {
             registry
                 .register(adapter)
