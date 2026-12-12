@@ -45,6 +45,7 @@ pub(crate) fn clone_repository(
         .ok_or_else(|| io::Error::other("Destino temporário inválido."))?;
     let relative_checkout = Path::new(folder).join("repository");
     let checkout = parent.join(&relative_checkout);
+    let source = git_argument_path(Path::new(source));
     let mut git = command(
         parent,
         &[
@@ -52,7 +53,7 @@ pub(crate) fn clone_repository(
             OsStr::new("protocol.ext.allow=never"),
             OsStr::new("clone"),
             OsStr::new("--"),
-            OsStr::new(source),
+            source.as_os_str(),
             relative_checkout.as_os_str(),
         ],
     );
@@ -221,6 +222,19 @@ pub(crate) enum ChangeAction {
     Commit(String),
     Fetch,
     Push,
+}
+
+impl ChangeAction {
+    pub(crate) fn audit_name(&self) -> &'static str {
+        match self {
+            Self::Stage(_) => "git.stage",
+            Self::StageAll => "git.stage_all",
+            Self::Unstage(_) => "git.unstage",
+            Self::Commit(_) => "git.commit",
+            Self::Fetch => "git.fetch",
+            Self::Push => "git.push",
+        }
+    }
 }
 
 pub(crate) fn apply_change(path: &Path, action: ChangeAction) -> io::Result<()> {
@@ -1246,6 +1260,32 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(keep.join("late.txt"))?, "keep");
         assert_eq!(project.recovery_list(&data)?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn published_clone_survives_a_catalog_failure_and_registers_once() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let source = fixture_project(fixture.path())?;
+        let data = fixture.path().join("catalog");
+        std::fs::create_dir_all(data.join("projects.json"))?;
+        let error = crate::projects::clone_project_in(
+            &data,
+            source.primary_checkout.to_str().unwrap(),
+            fixture.path(),
+            "published",
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("Adicionar projeto"), "{error}");
+        let path = fixture.path().join("published");
+        assert_eq!(
+            run(&path, &["rev-parse", "HEAD"])?,
+            run(&source.primary_checkout, &["rev-parse", "HEAD"])?
+        );
+        std::fs::remove_dir(data.join("projects.json"))?;
+        let recovered = crate::projects::register_in(&data, &path)?;
+        assert_eq!(recovered.id, crate::projects::register_in(&data, &path)?.id);
         Ok(())
     }
 

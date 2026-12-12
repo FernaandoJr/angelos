@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     accounts,
+    diagnostics::ProjectOperation,
     git::{Checkout, Repository},
 };
 
@@ -190,54 +191,64 @@ impl Project {
         data: &Path,
         plan: CheckoutCreation,
     ) -> io::Result<Vec<Checkout>> {
-        if plan.project != self.id {
-            return Err(io::Error::other("A revisão pertence a outro projeto."));
-        }
-        let state = self.checkout_state(data);
-        crate::platform::create_data_dir(&state)?;
-        let _lock = lock_file(&state.join("create.lock"))?;
-        let repo = self.repository()?;
-        let head = repo.resolve_creation(&plan.branch, plan.base.as_deref())?;
-        let mut managed = plan.workspace;
-        if managed.head.as_deref() != Some(&head) {
-            return Err(io::Error::other(
-                "A origem mudou. Revise o workspace novamente.",
-            ));
-        }
-        let root = managed
-            .path
-            .parent()
-            .ok_or_else(|| io::Error::other("Destino inválido."))?;
-        if canonical_destination(root)? != root {
-            return Err(io::Error::other(
-                "A pasta de destino mudou. Revise o workspace novamente.",
-            ));
-        }
-        crate::platform::create_data_dir(root)?;
-        let id = managed.id;
-        if managed.path.try_exists()? || state.join(format!("{id}.json")).try_exists()? {
-            return Err(io::Error::other(
-                "O destino já está em uso. Revise o workspace novamente.",
-            ));
-        }
-        managed.save(&state)?;
-        if let Err(error) = repo.add_checkout(
-            &managed.path,
-            &plan.branch,
-            plan.base.map(|_| head.as_str()),
-            &managed.creation_lock_reason(),
-        ) {
-            if matches!(managed.path.try_exists(), Ok(false)) {
-                let _ = fs::remove_file(state.join(format!("{id}.json")));
-            }
-            return Err(error);
-        }
-        if !self.finish_locked_creation(&repo, &state, &mut managed)? {
-            return Err(io::Error::other(
-                "Git criou o checkout, mas o registro precisa de revisão.",
-            ));
-        }
-        self.filter_checkouts(data, repo.checkouts()?)
+        ProjectOperation::run(
+            "worktree.create",
+            Some(self.id),
+            Some(plan.workspace.id),
+            |op| {
+                if plan.project != self.id {
+                    return Err(io::Error::other("A revisão pertence a outro projeto."));
+                }
+                let state = self.checkout_state(data);
+                crate::platform::create_data_dir(&state)?;
+                let _lock = lock_file(&state.join("create.lock"))?;
+                let repo = self.repository()?;
+                let head = repo.resolve_creation(&plan.branch, plan.base.as_deref())?;
+                let mut managed = plan.workspace;
+                if managed.head.as_deref() != Some(&head) {
+                    return Err(io::Error::other(
+                        "A origem mudou. Revise o workspace novamente.",
+                    ));
+                }
+                let root = managed
+                    .path
+                    .parent()
+                    .ok_or_else(|| io::Error::other("Destino inválido."))?;
+                if canonical_destination(root)? != root {
+                    return Err(io::Error::other(
+                        "A pasta de destino mudou. Revise o workspace novamente.",
+                    ));
+                }
+                crate::platform::create_data_dir(root)?;
+                let id = managed.id;
+                if managed.path.try_exists()? || state.join(format!("{id}.json")).try_exists()? {
+                    return Err(io::Error::other(
+                        "O destino já está em uso. Revise o workspace novamente.",
+                    ));
+                }
+                op.stage("reserve");
+                managed.save(&state)?;
+                op.stage("git_add");
+                if let Err(error) = repo.add_checkout(
+                    &managed.path,
+                    &plan.branch,
+                    plan.base.map(|_| head.as_str()),
+                    &managed.creation_lock_reason(),
+                ) {
+                    if matches!(managed.path.try_exists(), Ok(false)) {
+                        let _ = fs::remove_file(state.join(format!("{id}.json")));
+                    }
+                    return Err(error);
+                }
+                op.stage("verify");
+                if !self.finish_locked_creation(&repo, &state, &mut managed)? {
+                    return Err(io::Error::other(
+                        "Git criou o checkout, mas o registro precisa de revisão.",
+                    ));
+                }
+                self.filter_checkouts(data, repo.checkouts()?)
+            },
+        )
     }
 
     fn finish_locked_creation(
@@ -487,44 +498,50 @@ impl Project {
         data: &Path,
         preview: &ManagedCheckout,
     ) -> io::Result<()> {
-        let activity = self.open_activity_lock(data)?;
-        activity.try_lock().map_err(|error| {
-            io::Error::other(format!("Há uma sessão aberta neste projeto: {error}"))
-        })?;
-        let state = self.checkout_state(data);
-        let _lock = lock_file(&state.join("create.lock"))?;
-        let mut record = ManagedCheckout::load(&state, preview.id)?;
-        if record.phase != CheckoutPhase::Ready
-            || record.path != preview.path
-            || record.branch != preview.branch
-        {
-            return Err(io::Error::other("O workspace mudou após a revisão."));
-        }
-        let (repo, row, link) = self.archive_target(&record)?;
-        if row.head != preview.head {
-            return Err(io::Error::other(
-                "O commit do workspace mudou após a revisão.",
-            ));
-        }
-        link.verify_clean_for_archive()?;
-        record.head = row.head;
-        record.phase = CheckoutPhase::Archiving;
-        record.save(&state)?;
-        if let Err(error) = repo.remove_checkout(&row.path) {
-            if self.archive_target(&record).is_ok() {
-                record.phase = CheckoutPhase::Ready;
-                record.save(&state)?;
+        ProjectOperation::run("worktree.archive", Some(self.id), Some(preview.id), |op| {
+            let activity = self.open_activity_lock(data)?;
+            activity.try_lock().map_err(|error| {
+                io::Error::other(format!("Há uma sessão aberta neste projeto: {error}"))
+            })?;
+            let state = self.checkout_state(data);
+            let _lock = lock_file(&state.join("create.lock"))?;
+            let mut record = ManagedCheckout::load(&state, preview.id)?;
+            if record.phase != CheckoutPhase::Ready
+                || record.path != preview.path
+                || record.branch != preview.branch
+            {
+                return Err(io::Error::other("O workspace mudou após a revisão."));
             }
-            return Err(error);
-        }
-        if record.path.try_exists()? || repo.checkouts()?.iter().any(|entry| entry.path == row.path)
-        {
-            return Err(io::Error::other(
-                "O Git ainda registra o checkout arquivado.",
-            ));
-        }
-        record.phase = CheckoutPhase::Archived;
-        record.save(&state)
+            let (repo, row, link) = self.archive_target(&record)?;
+            if row.head != preview.head {
+                return Err(io::Error::other(
+                    "O commit do workspace mudou após a revisão.",
+                ));
+            }
+            op.stage("check_clean");
+            link.verify_clean_for_archive()?;
+            record.head = row.head;
+            record.phase = CheckoutPhase::Archiving;
+            record.save(&state)?;
+            op.stage("git_remove");
+            if let Err(error) = repo.remove_checkout(&row.path) {
+                if self.archive_target(&record).is_ok() {
+                    record.phase = CheckoutPhase::Ready;
+                    record.save(&state)?;
+                }
+                return Err(error);
+            }
+            if record.path.try_exists()?
+                || repo.checkouts()?.iter().any(|entry| entry.path == row.path)
+            {
+                return Err(io::Error::other(
+                    "O Git ainda registra o checkout arquivado.",
+                ));
+            }
+            op.stage("persist");
+            record.phase = CheckoutPhase::Archived;
+            record.save(&state)
+        })
     }
 
     pub(crate) fn restore_checkout(
@@ -532,81 +549,86 @@ impl Project {
         data: &Path,
         preview: &ManagedCheckout,
     ) -> io::Result<()> {
-        let id = preview.id;
-        let missing = preview.phase == CheckoutPhase::Ready;
-        let activity = self.open_activity_lock(data)?;
-        if missing {
-            activity.try_lock().map_err(|_| {
-                io::Error::other("Encerre as sessões do projeto antes de recuperar.")
-            })?;
-        }
-        let state = self.checkout_state(data);
-        let _lock = lock_file(&state.join("create.lock"))?;
-        let mut record = ManagedCheckout::load(&state, id)?;
-        if record.phase != preview.phase
-            || (!missing && record.phase != CheckoutPhase::Archived)
-            || record.path != preview.path
-            || record.branch != preview.branch
-            || record.path.file_name().and_then(|name| name.to_str())
-                != Some(id.to_string().as_str())
-            || !matches!(fs::symlink_metadata(&record.path), Err(e) if e.kind() == io::ErrorKind::NotFound)
-            || record
-                .path
-                .parent()
-                .is_none_or(|parent| parent.canonicalize().as_deref().ok() != Some(parent))
-        {
-            return Err(io::Error::other(
-                "O destino original do workspace não está disponível.",
-            ));
-        }
-        let repo = self.repository()?;
-        if missing {
-            if repo.checkouts()?.iter().any(|row| {
-                row.path.file_name() == record.path.file_name()
-                    || row.branch.as_ref() == Some(&record.branch)
-            }) {
+        ProjectOperation::run("worktree.restore", Some(self.id), Some(preview.id), |op| {
+            let id = preview.id;
+            let missing = preview.phase == CheckoutPhase::Ready;
+            let activity = self.open_activity_lock(data)?;
+            if missing {
+                activity.try_lock().map_err(|_| {
+                    io::Error::other("Encerre as sessões do projeto antes de recuperar.")
+                })?;
+            }
+            let state = self.checkout_state(data);
+            let _lock = lock_file(&state.join("create.lock"))?;
+            let mut record = ManagedCheckout::load(&state, id)?;
+            if record.phase != preview.phase
+                || (!missing && record.phase != CheckoutPhase::Archived)
+                || record.path != preview.path
+                || record.branch != preview.branch
+                || record.path.file_name().and_then(|name| name.to_str())
+                    != Some(id.to_string().as_str())
+                || !matches!(fs::symlink_metadata(&record.path), Err(e) if e.kind() == io::ErrorKind::NotFound)
+                || record
+                    .path
+                    .parent()
+                    .is_none_or(|parent| parent.canonicalize().as_deref().ok() != Some(parent))
+            {
                 return Err(io::Error::other(
-                    "O Git ainda registra o worktree ou a branch em uso. Reconecte a pasta original ou revise git worktree list antes de tentar novamente.",
+                    "O destino original do workspace não está disponível.",
                 ));
             }
-            record.head.clone_from(&preview.head);
-        }
-        let head = record.head.as_deref().ok_or_else(|| {
-            io::Error::other("Commit indisponível. Verifique a branch e atualize a lista.")
-        })?;
-        let branch = record
-            .branch
-            .strip_prefix("refs/heads/")
-            .ok_or_else(|| io::Error::other("Branch arquivada inválida."))?;
-        let recreate = match repo.resolve_creation(branch, None) {
-            Ok(current) if current == head => false,
-            Err(_)
-                if !missing && repo.archived_commit(id, branch).as_deref().ok() == Some(head) =>
-            {
-                true
+            let repo = self.repository()?;
+            if missing {
+                if repo.checkouts()?.iter().any(|row| {
+                    row.path.file_name() == record.path.file_name()
+                        || row.branch.as_ref() == Some(&record.branch)
+                }) {
+                    return Err(io::Error::other(
+                        "O Git ainda registra o worktree ou a branch em uso. Reconecte a pasta original ou revise git worktree list antes de tentar novamente.",
+                    ));
+                }
+                record.head.clone_from(&preview.head);
             }
-            _ => {
-                return Err(io::Error::other("A branch mudou ou está indisponível."));
+            let head = record.head.as_deref().ok_or_else(|| {
+                io::Error::other("Commit indisponível. Verifique a branch e atualize a lista.")
+            })?;
+            let branch = record
+                .branch
+                .strip_prefix("refs/heads/")
+                .ok_or_else(|| io::Error::other("Branch arquivada inválida."))?;
+            let recreate = match repo.resolve_creation(branch, None) {
+                Ok(current) if current == head => false,
+                Err(_)
+                    if !missing
+                        && repo.archived_commit(id, branch).as_deref().ok() == Some(head) =>
+                {
+                    true
+                }
+                _ => {
+                    return Err(io::Error::other("A branch mudou ou está indisponível."));
+                }
+            };
+            let head = head.to_owned();
+            record.phase = CheckoutPhase::Restoring;
+            record.save(&state)?;
+            op.stage("git_add");
+            if let Err(error) = repo.add_checkout(
+                &record.path,
+                branch,
+                recreate.then_some(&head),
+                &record.creation_lock_reason(),
+            ) {
+                self.reconcile_checkout(&state, &mut record)?;
+                return Err(error);
             }
-        };
-        let head = head.to_owned();
-        record.phase = CheckoutPhase::Restoring;
-        record.save(&state)?;
-        if let Err(error) = repo.add_checkout(
-            &record.path,
-            branch,
-            recreate.then_some(&head),
-            &record.creation_lock_reason(),
-        ) {
-            self.reconcile_checkout(&state, &mut record)?;
-            return Err(error);
-        }
-        if !self.finish_locked_creation(&repo, &state, &mut record)? {
-            return Err(io::Error::other(
-                "O checkout restaurado precisa de revisão.",
-            ));
-        }
-        Ok(())
+            op.stage("verify");
+            if !self.finish_locked_creation(&repo, &state, &mut record)? {
+                return Err(io::Error::other(
+                    "O checkout restaurado precisa de revisão.",
+                ));
+            }
+            Ok(())
+        })
     }
 
     pub(crate) fn remove_archived_branch(
@@ -615,35 +637,47 @@ impl Project {
         id: Uuid,
         reviewed: bool,
     ) -> io::Result<()> {
-        let activity = reviewed
-            .then(|| self.open_activity_lock(data))
-            .transpose()?;
-        if let Some(activity) = &activity {
-            activity
-                .try_lock()
-                .map_err(|error| io::Error::other(format!("O projeto está em uso: {error}")))?;
-        }
-        let state = self.checkout_state(data);
-        let _lock = lock_file(&state.join("create.lock"))?;
-        let record = ManagedCheckout::load(&state, id)?;
-        if record.phase != CheckoutPhase::Archived {
-            return Err(io::Error::other("O workspace precisa estar arquivado."));
-        }
-        let branch = record
-            .branch
-            .strip_prefix("refs/heads/")
-            .ok_or_else(|| io::Error::other("Branch arquivada inválida."))?;
-        let head = record
-            .head
-            .as_deref()
-            .ok_or_else(|| io::Error::other("Commit arquivado indisponível."))?;
-        let base = self.preferences.base.as_deref().unwrap_or("HEAD");
-        let repo = self.repository()?;
-        if reviewed {
-            repo.delete_archived_branch(id, branch, head, base)
-        } else {
-            repo.verify_merged_branch(branch, head, base)
-        }
+        ProjectOperation::run(
+            if reviewed {
+                "branch.remove"
+            } else {
+                "branch.review"
+            },
+            Some(self.id),
+            Some(id),
+            |op| {
+                let activity = reviewed
+                    .then(|| self.open_activity_lock(data))
+                    .transpose()?;
+                if let Some(activity) = &activity {
+                    activity.try_lock().map_err(|error| {
+                        io::Error::other(format!("O projeto está em uso: {error}"))
+                    })?;
+                }
+                let state = self.checkout_state(data);
+                let _lock = lock_file(&state.join("create.lock"))?;
+                let record = ManagedCheckout::load(&state, id)?;
+                if record.phase != CheckoutPhase::Archived {
+                    return Err(io::Error::other("O workspace precisa estar arquivado."));
+                }
+                let branch = record
+                    .branch
+                    .strip_prefix("refs/heads/")
+                    .ok_or_else(|| io::Error::other("Branch arquivada inválida."))?;
+                let head = record
+                    .head
+                    .as_deref()
+                    .ok_or_else(|| io::Error::other("Commit arquivado indisponível."))?;
+                let base = self.preferences.base.as_deref().unwrap_or("HEAD");
+                op.stage("check_merge");
+                let repo = self.repository()?;
+                if reviewed {
+                    repo.delete_archived_branch(id, branch, head, base)
+                } else {
+                    repo.verify_merged_branch(branch, head, base)
+                }
+            },
+        )
     }
 
     fn repository(&self) -> io::Result<Repository> {
@@ -699,15 +733,25 @@ impl Project {
         expected: &crate::git::Changes,
         action: crate::git::ChangeAction,
     ) -> io::Result<()> {
-        let _activity = self.session_guard(data)?;
-        let _lock = lock_file(&self.checkout_state(data).join("create.lock"))?;
-        let checkout = self.resolve_checkout(path)?;
-        if crate::git::changes(&checkout, file)? != *expected {
-            return Err(io::Error::other(
-                "O checkout mudou. Atualize o painel e revise as alterações antes de continuar.",
-            ));
-        }
-        crate::git::apply_change(&checkout, action)
+        ProjectOperation::run(
+            action.audit_name(),
+            Some(self.id),
+            path.file_name()
+                .and_then(|name| name.to_str()?.parse().ok()),
+            |op| {
+                let _activity = self.session_guard(data)?;
+                let _lock = lock_file(&self.checkout_state(data).join("create.lock"))?;
+                let checkout = self.resolve_checkout(path)?;
+                op.stage("check_snapshot");
+                if crate::git::changes(&checkout, file)? != *expected {
+                    return Err(io::Error::other(
+                        "O checkout mudou. Atualize o painel e revise as alterações antes de continuar.",
+                    ));
+                }
+                op.stage("apply");
+                crate::git::apply_change(&checkout, action)
+            },
+        )
     }
 
     pub(crate) fn resolve_checkout(&self, path: &Path) -> io::Result<PathBuf> {
@@ -772,36 +816,39 @@ fn ensure_repository_id(repo: &Repository) -> io::Result<Uuid> {
 }
 
 pub(crate) fn import_checkout_in(data: &Path, id: Uuid, path: &Path) -> io::Result<Vec<Project>> {
-    let _lock = lock_file(&data.join("projects.lock"))?;
-    let mut catalog = load(data)?;
-    let project = catalog
-        .projects
-        .iter_mut()
-        .find(|project| project.id == id)
-        .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
-    let selected = Repository::discover(path)?;
-    if selected.common_dir != project.common_dir {
-        return Err(io::Error::other("O worktree pertence a outro repositório."));
-    }
-    let checkout = project
-        .checkouts()?
-        .into_iter()
-        .skip(1)
-        .find(|row| {
-            !row.prunable
-                && !row.bare
-                && row
-                    .path
-                    .canonicalize()
-                    .is_ok_and(|path| path == selected.root)
-        })
-        .ok_or_else(|| io::Error::other("Selecione um worktree vinculado ao projeto."))?;
-    let path = project.resolve_checkout(&checkout.path)?;
-    if !project.imported_checkouts.contains(&path) {
-        project.imported_checkouts.push(path);
-        save(data, &catalog)?;
-    }
-    Ok(catalog.visible_projects())
+    ProjectOperation::run("project.import_checkout", Some(id), None, |op| {
+        let _lock = lock_file(&data.join("projects.lock"))?;
+        let mut catalog = load(data)?;
+        let project = catalog
+            .projects
+            .iter_mut()
+            .find(|project| project.id == id)
+            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+        let selected = Repository::discover(path)?;
+        if selected.common_dir != project.common_dir {
+            return Err(io::Error::other("O worktree pertence a outro repositório."));
+        }
+        let checkout = project
+            .checkouts()?
+            .into_iter()
+            .skip(1)
+            .find(|row| {
+                !row.prunable
+                    && !row.bare
+                    && row
+                        .path
+                        .canonicalize()
+                        .is_ok_and(|path| path == selected.root)
+            })
+            .ok_or_else(|| io::Error::other("Selecione um worktree vinculado ao projeto."))?;
+        let path = project.resolve_checkout(&checkout.path)?;
+        if !project.imported_checkouts.contains(&path) {
+            project.imported_checkouts.push(path);
+            op.stage("persist");
+            save(data, &catalog)?;
+        }
+        Ok(catalog.visible_projects())
+    })
 }
 
 impl ManagedCheckout {
@@ -868,75 +915,81 @@ pub(crate) fn hide(id: Uuid) -> io::Result<Vec<Project>> {
 }
 
 pub(crate) fn relocate_in(directory: &Path, id: Uuid, path: &Path) -> io::Result<Project> {
-    let _lock = lock_file(&directory.join("projects.lock"))?;
-    let mut catalog = load(directory)?;
-    let index = catalog
-        .projects
-        .iter()
-        .position(|project| project.id == id)
-        .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
-    let project = &catalog.projects[index];
-    if project.repository().is_ok() {
-        return Err(io::Error::other(
-            "O projeto ainda está disponível no caminho atual.",
-        ));
-    }
-    let activity = project.open_activity_lock(directory)?;
-    activity
-        .try_lock()
-        .map_err(|error| io::Error::other(format!("O projeto está em uso: {error}")))?;
-    let repo = Repository::discover(path)?;
-    if project.repository_id.is_none() || repository_id(&repo)? != project.repository_id {
-        return Err(io::Error::other(
-            "A pasta selecionada não contém o repositório original.",
-        ));
-    }
-    if catalog
-        .projects
-        .iter()
-        .any(|other| other.id != id && other.common_dir == repo.common_dir)
-    {
-        return Err(io::Error::other(
-            "O repositório já está cadastrado em outro projeto.",
-        ));
-    }
-    let rows = repo.checkouts()?;
-    let primary = rows
-        .first()
-        .filter(|row| !row.bare && !row.prunable)
-        .ok_or_else(|| io::Error::other("Checkout principal indisponível."))?;
-    let primary = primary.path.canonicalize()?;
-    if rows.len() > 1 {
-        let _mutation = lock_file(&project.checkout_state(directory).join("create.lock"))?;
-        let primary_repo = Repository::discover(&primary)?;
-        if primary_repo.common_dir != repo.common_dir {
+    ProjectOperation::run("project.relocate", Some(id), None, |op| {
+        let _lock = lock_file(&directory.join("projects.lock"))?;
+        let mut catalog = load(directory)?;
+        let index = catalog
+            .projects
+            .iter()
+            .position(|project| project.id == id)
+            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+        let project = &catalog.projects[index];
+        if project.repository().is_ok() {
             return Err(io::Error::other(
-                "O checkout principal mudou durante a recuperação.",
+                "O projeto ainda está disponível no caminho atual.",
             ));
         }
-        primary_repo.repair_worktree_links()?;
-    }
-    let project = &mut catalog.projects[index];
-    project
-        .previous_primary_checkouts
-        .push(std::mem::replace(&mut project.primary_checkout, primary));
-    project.common_dir = repo.common_dir;
-    let relocated = project.clone();
-    save(directory, &catalog)?;
-    Ok(relocated)
+        let activity = project.open_activity_lock(directory)?;
+        activity
+            .try_lock()
+            .map_err(|error| io::Error::other(format!("O projeto está em uso: {error}")))?;
+        let repo = Repository::discover(path)?;
+        if project.repository_id.is_none() || repository_id(&repo)? != project.repository_id {
+            return Err(io::Error::other(
+                "A pasta selecionada não contém o repositório original.",
+            ));
+        }
+        if catalog
+            .projects
+            .iter()
+            .any(|other| other.id != id && other.common_dir == repo.common_dir)
+        {
+            return Err(io::Error::other(
+                "O repositório já está cadastrado em outro projeto.",
+            ));
+        }
+        let rows = repo.checkouts()?;
+        let primary = rows
+            .first()
+            .filter(|row| !row.bare && !row.prunable)
+            .ok_or_else(|| io::Error::other("Checkout principal indisponível."))?;
+        let primary = primary.path.canonicalize()?;
+        if rows.len() > 1 {
+            let _mutation = lock_file(&project.checkout_state(directory).join("create.lock"))?;
+            let primary_repo = Repository::discover(&primary)?;
+            if primary_repo.common_dir != repo.common_dir {
+                return Err(io::Error::other(
+                    "O checkout principal mudou durante a recuperação.",
+                ));
+            }
+            primary_repo.repair_worktree_links()?;
+        }
+        let project = &mut catalog.projects[index];
+        project
+            .previous_primary_checkouts
+            .push(std::mem::replace(&mut project.primary_checkout, primary));
+        project.common_dir = repo.common_dir;
+        let relocated = project.clone();
+        op.stage("persist");
+        save(directory, &catalog)?;
+        Ok(relocated)
+    })
 }
 
 pub(crate) fn hide_in(directory: &Path, id: Uuid) -> io::Result<Vec<Project>> {
-    let _lock = lock_file(&directory.join("projects.lock"))?;
-    let mut catalog = load(directory)?;
-    let project = catalog
-        .projects
-        .iter_mut()
-        .find(|project| project.id == id)
-        .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
-    project.hidden = true;
-    save(directory, &catalog)?;
-    Ok(catalog.visible_projects())
+    ProjectOperation::run("project.hide", Some(id), None, |op| {
+        let _lock = lock_file(&directory.join("projects.lock"))?;
+        let mut catalog = load(directory)?;
+        let project = catalog
+            .projects
+            .iter_mut()
+            .find(|project| project.id == id)
+            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+        project.hidden = true;
+        op.stage("persist");
+        save(directory, &catalog)?;
+        Ok(catalog.visible_projects())
+    })
 }
 
 pub(crate) fn register(path: &Path) -> io::Result<Project> {
@@ -965,19 +1018,26 @@ pub(crate) fn clone_project_in(
     name: &str,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> io::Result<Project> {
-    if source.trim().is_empty()
-        || name.trim().is_empty()
-        || name.contains(['/', '\\', ':'])
-        || matches!(name, "." | "..")
-    {
-        return Err(io::Error::other(
-            "Informe o endereço do repositório e um nome de pasta válido.",
-        ));
-    }
-    let destination = parent.canonicalize()?.join(name);
-    crate::git::validate_checkout_root(&destination)?;
-    crate::git::clone_repository(source, &destination, cancelled)?;
-    register_in(data, &destination)
+    ProjectOperation::run("project.clone", None, None, |op| {
+        if source.trim().is_empty()
+            || name.trim().is_empty()
+            || name.contains(['/', '\\', ':'])
+            || matches!(name, "." | "..")
+        {
+            return Err(io::Error::other(
+                "Informe o endereço do repositório e um nome de pasta válido.",
+            ));
+        }
+        let destination = parent.canonicalize()?.join(name);
+        crate::git::validate_checkout_root(&destination)?;
+        op.stage("clone");
+        crate::git::clone_repository(source, &destination, cancelled)?;
+        op.stage("register");
+        let project = register_in(data, &destination).map_err(|error| io::Error::new(error.kind(),
+            "Clone concluído, mas o cadastro falhou. Use Adicionar projeto e selecione a pasta clonada para tentar novamente."))?;
+        op.project = Some(project.id);
+        Ok(project)
+    })
 }
 
 pub(crate) fn update_preferences(
@@ -1011,79 +1071,87 @@ pub(crate) fn update_preferences_in(
     name: String,
     preferences: ProjectPreferences,
 ) -> io::Result<Vec<Project>> {
-    if name.trim().is_empty() {
-        return Err(io::Error::other("Informe o nome do projeto."));
-    }
-    if let Some(path) = &preferences.worktree_root
-        && !path.is_absolute()
-    {
-        return Err(io::Error::other(
-            "Informe um caminho absoluto para a pasta de worktrees.",
-        ));
-    }
-    let _lock = lock_file(&directory.join("projects.lock"))?;
-    let mut catalog = load(directory)?;
-    let project = catalog
-        .projects
-        .iter_mut()
-        .find(|project| project.id == id)
-        .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
-    project.name = name;
-    project.preferences = preferences;
-    save(directory, &catalog)?;
-    Ok(catalog.visible_projects())
+    ProjectOperation::run("project.update_preferences", Some(id), None, |op| {
+        if name.trim().is_empty() {
+            return Err(io::Error::other("Informe o nome do projeto."));
+        }
+        if let Some(path) = &preferences.worktree_root
+            && !path.is_absolute()
+        {
+            return Err(io::Error::other(
+                "Informe um caminho absoluto para a pasta de worktrees.",
+            ));
+        }
+        let _lock = lock_file(&directory.join("projects.lock"))?;
+        let mut catalog = load(directory)?;
+        let project = catalog
+            .projects
+            .iter_mut()
+            .find(|project| project.id == id)
+            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+        project.name = name;
+        project.preferences = preferences;
+        op.stage("persist");
+        save(directory, &catalog)?;
+        Ok(catalog.visible_projects())
+    })
 }
 
 pub(crate) fn register_in(directory: &Path, path: &Path) -> io::Result<Project> {
-    let repo = Repository::discover(path)?;
-    let checkouts = repo.checkouts()?;
-    let primary = &checkouts[0];
-    if primary.bare {
-        return Err(io::Error::other(
-            "Selecione um repositório com checkout principal.",
-        ));
-    }
-    let primary_checkout = primary.path.canonicalize()?;
-    crate::platform::create_data_dir(directory)?;
-    let _lock = lock_file(&directory.join("projects.lock"))?;
-    let mut catalog = load(directory)?;
-    if let Some(project) = catalog
-        .projects
-        .iter_mut()
-        .find(|project| project.common_dir == repo.common_dir)
-    {
-        if project.repository_id.is_some() && repository_id(&repo)? != project.repository_id {
-            return Err(io::Error::other("O repositório neste caminho mudou."));
+    ProjectOperation::run("project.register", None, None, |op| {
+        let repo = Repository::discover(path)?;
+        let checkouts = repo.checkouts()?;
+        let primary = &checkouts[0];
+        if primary.bare {
+            return Err(io::Error::other(
+                "Selecione um repositório com checkout principal.",
+            ));
         }
-        let mut changed = project.hidden;
-        project.hidden = false;
-        if project.repository_id.is_none() {
-            project.repository_id = ensure_repository_id(&repo).ok();
-            changed |= project.repository_id.is_some();
+        let primary_checkout = primary.path.canonicalize()?;
+        crate::platform::create_data_dir(directory)?;
+        let _lock = lock_file(&directory.join("projects.lock"))?;
+        let mut catalog = load(directory)?;
+        if let Some(project) = catalog
+            .projects
+            .iter_mut()
+            .find(|project| project.common_dir == repo.common_dir)
+        {
+            if project.repository_id.is_some() && repository_id(&repo)? != project.repository_id {
+                return Err(io::Error::other("O repositório neste caminho mudou."));
+            }
+            op.project = Some(project.id);
+            let mut changed = project.hidden;
+            project.hidden = false;
+            if project.repository_id.is_none() {
+                project.repository_id = ensure_repository_id(&repo).ok();
+                changed |= project.repository_id.is_some();
+            }
+            let project = project.clone();
+            if changed {
+                save(directory, &catalog)?;
+            }
+            return Ok(project);
         }
-        let project = project.clone();
-        if changed {
-            save(directory, &catalog)?;
-        }
-        return Ok(project);
-    }
-    let repository_id = ensure_repository_id(&repo).ok();
-    let project = Project {
-        id: Uuid::new_v4(),
-        name: primary_checkout
-            .file_name()
-            .unwrap_or(primary_checkout.as_os_str())
-            .to_string_lossy()
-            .into_owned(),
-        primary_checkout,
-        common_dir: repo.common_dir,
-        repository_id,
-        previous_primary_checkouts: Vec::new(),
-        hidden: false,
-        imported_checkouts: Vec::new(),
-        preferences: ProjectPreferences::default(),
-    };
-    catalog.projects.push(project.clone());
-    save(directory, &catalog)?;
-    Ok(project)
+        let repository_id = ensure_repository_id(&repo).ok();
+        let project = Project {
+            id: Uuid::new_v4(),
+            name: primary_checkout
+                .file_name()
+                .unwrap_or(primary_checkout.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            primary_checkout,
+            common_dir: repo.common_dir,
+            repository_id,
+            previous_primary_checkouts: Vec::new(),
+            hidden: false,
+            imported_checkouts: Vec::new(),
+            preferences: ProjectPreferences::default(),
+        };
+        op.project = Some(project.id);
+        op.stage("persist");
+        catalog.projects.push(project.clone());
+        save(directory, &catalog)?;
+        Ok(project)
+    })
 }

@@ -69,3 +69,62 @@ pub(crate) fn profile(home: &std::path::Path) -> &str {
         .and_then(|name| name.to_str())
         .unwrap_or_default()
 }
+
+// Only static operation names, stable identifiers and error kinds enter the audit stream.
+// Git error text can contain credentials, local paths and remote URLs.
+pub(crate) struct ProjectOperation {
+    id: uuid::Uuid,
+    action: &'static str,
+    pub(crate) project: Option<uuid::Uuid>,
+    workspace: Option<uuid::Uuid>,
+    stage: &'static str,
+    started: std::time::Instant,
+}
+
+impl ProjectOperation {
+    pub(crate) fn run<T>(
+        action: &'static str,
+        project: Option<uuid::Uuid>,
+        workspace: Option<uuid::Uuid>,
+        work: impl FnOnce(&mut Self) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let mut op = Self {
+            id: uuid::Uuid::new_v4(),
+            action,
+            project,
+            workspace,
+            stage: "validate",
+            started: std::time::Instant::now(),
+        };
+        op.record("started", None);
+        let result = work(&mut op);
+        match &result {
+            Ok(_) => op.record("succeeded", None),
+            Err(error) => op.record(
+                if error.kind() == std::io::ErrorKind::Interrupted {
+                    "cancelled"
+                } else {
+                    "failed"
+                },
+                Some(error.kind()),
+            ),
+        }
+        result
+    }
+
+    pub(crate) fn stage(&mut self, stage: &'static str) {
+        self.stage = stage;
+        self.record("running", None);
+    }
+
+    fn record(&self, outcome: &'static str, kind: Option<std::io::ErrorKind>) {
+        let fields = json!({
+            "operation_id": self.id, "action": self.action, "project": self.project,
+            "workspace": self.workspace, "stage": self.stage, "outcome": outcome,
+            "elapsed_ms": self.started.elapsed().as_millis(), "error_kind": kind.map(|k| format!("{k:?}")),
+        });
+        if !cfg!(test) {
+            event("projects.operation", fields);
+        }
+    }
+}
