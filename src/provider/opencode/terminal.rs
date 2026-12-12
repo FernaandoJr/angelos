@@ -1,0 +1,248 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use gpui_pre_reqwest::{StatusCode, Url, blocking::Client, redirect::Policy};
+use gpui_terminal::PtyCommand;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{DelegationControl, DelegationEndpoint, DelegationTarget, server};
+
+const ACTIVE: &str = "angelos-opencode-terminal.json";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(110);
+
+pub(super) struct Terminal {
+    active: PathBuf,
+    _runtime: tempfile::TempDir,
+    _server: server::Server,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct Address {
+    port_file: PathBuf,
+    token: String,
+}
+
+impl Terminal {
+    pub(super) fn attach(
+        home: &Path,
+        server: server::Server,
+        terminal: PtyCommand,
+        directory: &Path,
+    ) -> io::Result<(PtyCommand, Self)> {
+        let runtime = tempfile::Builder::new()
+            .prefix("angelos-tui-")
+            .tempdir_in(home)?;
+        let plugin = runtime.path().join("terminal.mjs");
+        fs::write(&plugin, include_bytes!("terminal.mjs"))?;
+        let plugin = Url::from_file_path(plugin)
+            .map_err(|_| io::Error::other("Caminho do plugin OpenCode inválido."))?;
+        let config = runtime.path().join("tui.json");
+        fs::write(
+            &config,
+            serde_json::to_vec(&json!({"plugin": [plugin.as_str()]}))?,
+        )?;
+        let address = Address {
+            port_file: runtime.path().join("port"),
+            token: uuid::Uuid::new_v4().simple().to_string(),
+        };
+        let terminal = terminal
+            .env("HOME", runtime.path())
+            .env("USERPROFILE", runtime.path())
+            .env("XDG_CONFIG_HOME", runtime.path().join("config"))
+            .env("OPENCODE_TUI_CONFIG", config)
+            .env("ANGELOS_OPENCODE_RELAY_FILE", &address.port_file)
+            .env("ANGELOS_OPENCODE_RELAY_TOKEN", &address.token)
+            .env("ANGELOS_OPENCODE_SERVER_URL", &server.url)
+            .env("ANGELOS_OPENCODE_DIRECTORY", directory)
+            .env("OPENCODE_SERVER_PASSWORD", &server.password);
+        let active = home.join(ACTIVE);
+        crate::accounts::write_atomic(&active, &serde_json::to_vec(&address)?)?;
+        Ok((
+            terminal,
+            Self {
+                active,
+                _runtime: runtime,
+                _server: server,
+            },
+        ))
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.active);
+    }
+}
+
+impl DelegationEndpoint for super::OpenCode {
+    fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {
+        let active = home.join(ACTIVE);
+        let address = read_address(&active)?;
+        let port = fs::read_to_string(&address.port_file)?
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&port| port != 0)
+            .ok_or_else(|| io::Error::other("Porta do terminal OpenCode inválida."))?;
+        let mut target = Target {
+            active,
+            address,
+            port,
+            client: Client::builder()
+                .no_proxy()
+                .redirect(Policy::none())
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(io::Error::other)?,
+            conversation: String::new(),
+        };
+        target.conversation = target.current_conversation()?;
+        Ok(Box::new(target))
+    }
+}
+
+struct Target {
+    active: PathBuf,
+    address: Address,
+    port: u16,
+    client: Client,
+    conversation: String,
+}
+
+impl Target {
+    fn request(
+        &self,
+        path: &str,
+        body: Option<Value>,
+    ) -> io::Result<gpui_pre_reqwest::blocking::Response> {
+        if read_address(&self.active)? != self.address {
+            return Err(io::Error::other("O terminal OpenCode foi reaberto."));
+        }
+        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let request = match body {
+            Some(body) => self
+                .client
+                .post(url)
+                .header("Content-Type", "application/json")
+                .body(body.to_string()),
+            None => self.client.get(url),
+        };
+        request
+            .bearer_auth(&self.address.token)
+            .send()
+            .map_err(io::Error::other)
+    }
+
+    fn current_conversation(&self) -> io::Result<String> {
+        let result: Value = decode(self.request("/conversation", None)?)?;
+        result
+            .get("conversation")
+            .and_then(Value::as_str)
+            .filter(|id| server::valid_session(id))
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                io::Error::other(
+                    "O terminal OpenCode não tem uma conversa selecionada neste workspace.",
+                )
+            })
+    }
+}
+
+impl DelegationTarget for Target {
+    fn conversation(&self) -> &str {
+        &self.conversation
+    }
+
+    fn context(&self) -> io::Result<Value> {
+        self.check_conversation(None)?;
+        Ok(json!({"thread_id": self.conversation}))
+    }
+
+    fn check_conversation(&self, expected: Option<&str>) -> io::Result<()> {
+        if expected.is_some_and(|id| id != self.conversation)
+            || self.current_conversation()? != self.conversation
+        {
+            return Err(io::Error::other(
+                "A conversa do agente mudou. Consulte list_agents novamente.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn send(
+        self: Box<Self>,
+        sender: &str,
+        body: &str,
+        control: Option<&DelegationControl>,
+    ) -> io::Result<Vec<String>> {
+        self.check_conversation(None)?;
+        let message = message_id()?;
+        if let Some(control) = control {
+            control.begin_send()?;
+        }
+        let response = self.request(
+            "/submit",
+            Some(json!({
+                "session": self.conversation,
+                "message": message,
+                "text": format!("Mensagem de {sender} pelo Angelos:\n\n{body}"),
+            })),
+        )?;
+        if response.status() == StatusCode::CONFLICT {
+            return Err(io::Error::other(
+                "A conversa do OpenCode mudou ou está ocupada.",
+            ));
+        }
+        if response.status() != StatusCode::ACCEPTED {
+            return Err(io::Error::other(
+                "O OpenCode não confirmou o envio da delegação.",
+            ));
+        }
+        if let Some(control) = control {
+            control.mark_running(&message);
+        }
+        let reply = format!("/reply?session={}&message={message}", self.conversation);
+        let deadline = Instant::now() + REPLY_TIMEOUT;
+        while Instant::now() < deadline {
+            let response = self.request(&reply, None)?;
+            if response.status() != StatusCode::NO_CONTENT {
+                return decode(response);
+            }
+            thread::sleep(Duration::from_millis(350));
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "O OpenCode não concluiu a delegação no prazo.",
+        ))
+    }
+}
+
+fn read_address(path: &Path) -> io::Result<Address> {
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn decode<T: serde::de::DeserializeOwned>(
+    response: gpui_pre_reqwest::blocking::Response,
+) -> io::Result<T> {
+    use io::Read;
+    let response = response.error_for_status().map_err(io::Error::other)?;
+    Ok(serde_json::from_reader(response.take(1024 * 1024))?)
+}
+
+fn message_id() -> io::Result<String> {
+    // OpenCode orders messages by ID. Match its six-byte ascending time prefix.
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let prefix = (time.as_millis() << 12) & 0xffff_ffff_ffff;
+    Ok(format!(
+        "msg_{prefix:012x}{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..14]
+    ))
+}

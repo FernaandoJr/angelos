@@ -9,6 +9,7 @@ use serde_json::json;
 use super::{acp, *};
 
 mod server;
+mod terminal;
 
 const PROGRAM: &str = if cfg!(windows) {
     "opencode.exe"
@@ -50,9 +51,7 @@ impl ProviderAdapter for OpenCode {
             Capability::Usage | Capability::AutomaticUsageWindow => {
                 Support::Unsupported("o Angelos ainda não verifica os limites do OpenCode")
             }
-            Capability::Delegation => {
-                Support::Unsupported("a sessão de terminal não aceita delegações neste conector")
-            }
+            Capability::Delegation => Support::Supported,
             Capability::Activity | Capability::ListConversations => {
                 Support::Unsupported("o histórico está disponível na CLI")
             }
@@ -67,6 +66,10 @@ impl ProviderAdapter for OpenCode {
         profile_terminal(program, home)
     }
 
+    fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
+        Some(self)
+    }
+
     fn start_session(
         &self,
         request: SessionRequest<'_>,
@@ -78,17 +81,18 @@ impl ProviderAdapter for OpenCode {
         command.env("OPENCODE_CONFIG_CONTENT", mcp);
         acp::session::open_bound(request, |cwd, saved| {
             let server = server::Server::start(command, cwd)?;
-            let id = server.session(cwd, saved)?;
-            let terminal = profile_terminal(program, home)
+            let (id, directory) = server.session(cwd, saved)?;
+            let terminal = isolated_terminal(program, home)
                 .arg("attach")
                 .arg(&server.url)
                 .arg("--dir")
                 .arg(cwd)
                 .arg("--session")
                 .arg(&id)
-                .cwd(cwd)
-                .env("OPENCODE_SERVER_PASSWORD", &server.password);
-            Ok((id, terminal, server))
+                .cwd(cwd);
+            let (terminal, session) =
+                terminal::Terminal::attach(home, server, terminal, &directory)?;
+            Ok((id, terminal, session))
         })
     }
 }
@@ -141,7 +145,11 @@ fn profile_command(program: &Path, home: &Path) -> Command {
 }
 
 fn profile_terminal(program: &Path, home: &Path) -> PtyCommand {
-    let mut command = PtyCommand::new(program).arg("--pure");
+    isolated_terminal(program, home).arg("--pure")
+}
+
+fn isolated_terminal(program: &Path, home: &Path) -> PtyCommand {
+    let mut command = PtyCommand::new(program);
     for (key, _) in std::env::vars_os().filter(|(key, _)| !shared_variable(key)) {
         command = command.env_remove(key);
     }
@@ -269,6 +277,111 @@ mod tests {
                 .any(|line| line.contains("angelos") && line.contains("connected")),
             "{transcript}"
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires native OpenCode and the loopback fixture run by probe_opencode_attach.py"]
+    fn native_delegation_reaches_the_open_pty() -> io::Result<()> {
+        use gpui_terminal::{GridSize, PtyTransport, TerminalBuilder};
+        use std::{
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let program = PathBuf::from(
+            std::env::var_os("ANGELOS_TEST_OPENCODE")
+                .ok_or_else(|| io::Error::other("ANGELOS_TEST_OPENCODE is required"))?,
+        );
+        let backend = std::env::var("ANGELOS_TEST_OPENCODE_BACKEND").map_err(io::Error::other)?;
+        let fixture = tempfile::tempdir()?;
+        let checkout = fixture.path().join("workspace");
+        fs::create_dir(&checkout)?;
+        let profile = crate::accounts::create_account(
+            &Registry::builtin(),
+            fixture.path(),
+            &ID,
+            "OpenCode PTY",
+        )?;
+        let config = profile.home.join("config/opencode");
+        fs::create_dir_all(&config)?;
+        fs::write(
+            config.join("opencode.json"),
+            serde_json::to_vec(&json!({
+                "model": "fixture/model",
+                "enabled_providers": ["fixture"],
+                "provider": {"fixture": {
+                    "npm": "@ai-sdk/openai-compatible",
+                    "options": {"baseURL": backend, "apiKey": "fixture-key"},
+                    "models": {"model": {"name": "Fixture"}}
+                }},
+            }))?,
+        )?;
+        let session = OpenCode.start_session(
+            SessionRequest {
+                account: &profile,
+                conversation: None,
+                checkout: Some(CheckoutRequest {
+                    path: &checkout,
+                    id: uuid::Uuid::new_v4(),
+                    previous: &[],
+                }),
+                executable: Path::new("angelos"),
+            },
+            &program,
+        )?;
+        let command = session.terminal();
+        let (output_tx, output_rx) = mpsc::channel();
+        let terminal = TerminalBuilder::new()
+            .size(GridSize {
+                columns: 120,
+                rows: 40,
+            })
+            .on_output(move |bytes| {
+                let _ = output_tx.send(bytes.to_vec());
+            })
+            .connect(|sink| PtyTransport::spawn(&command, sink))
+            .map_err(io::Error::other)?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut output = Vec::new();
+        let registry = Registry::builtin();
+        let target = loop {
+            if let Ok(chunk) = output_rx.recv_timeout(Duration::from_millis(100)) {
+                if chunk.windows(4).any(|bytes| bytes == b"\x1b[6n") {
+                    terminal.write(b"\x1b[1;1R").map_err(io::Error::other)?;
+                }
+                output.extend(chunk);
+            }
+            match crate::mcp::capture_target_in(&registry, &profile) {
+                Ok(target) => break target,
+                Err(error) if Instant::now() >= deadline => return Err(error),
+                Err(_) => {}
+            }
+        };
+        target.check_conversation(Some(target.conversation()))?;
+        assert!(target.check_conversation(Some("ses_wrong")).is_err());
+        let reply = thread::spawn(move || target.send("Fixture sender", "Reply briefly.", None));
+        while !String::from_utf8_lossy(&output).contains("resposta de teste")
+            && !reply.is_finished()
+        {
+            if let Ok(chunk) = output_rx.recv_timeout(Duration::from_millis(100)) {
+                output.extend(chunk);
+            }
+        }
+        let reply = reply.join().expect("delegation thread")?;
+        assert_eq!(reply.concat(), "resposta de teste");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !String::from_utf8_lossy(&output).contains("resposta de teste") {
+            output.extend(
+                output_rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(io::Error::other)?,
+            );
+        }
+        drop(terminal);
+        drop(session);
+        assert!(crate::mcp::capture_target_in(&registry, &profile).is_err());
         Ok(())
     }
 

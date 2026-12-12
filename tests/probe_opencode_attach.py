@@ -37,7 +37,11 @@ def main():
     parser.add_argument("--switch-session", action="store_true", help="Change the attached TUI route before submitting.")
     parser.add_argument("--inspect-route", action="store_true", help="Read the selected conversation through a local TUI plugin.")
     parser.add_argument("--guarded-route", action="store_true", help="Exercise the Angelos plugin's guarded submission.")
+    parser.add_argument("--native-adapter", action="store_true", help="Run the Angelos Rust adapter against this model fixture.")
     args = parser.parse_args()
+    if args.native_adapter:
+        check_native_adapter(args.executable.resolve(strict=True))
+        return
     if args.guarded_route and (args.inspect_route or args.concurrent or args.switch_session):
         parser.error("--guarded-route runs its own conversation and busy-state checks")
     executable = str(args.executable.resolve(strict=True))
@@ -83,7 +87,8 @@ def main():
                 }), timeout=20) as response:
                     return response.read()
 
-            session = json.loads(request("/session", {}))["id"]
+            created = json.loads(request("/session", {}))
+            session = created["id"]
             other_session = json.loads(request("/session", {"title": "other-angelos-conversation"}))["id"]
             try:
                 with urlopen(url + f"/session/{session}/message", timeout=5):
@@ -97,7 +102,7 @@ def main():
             if args.inspect_route:
                 tui_env.update(route_inspector(root, checkout))
             elif args.guarded_route:
-                tui_env.update(relay_environment(root, url))
+                tui_env.update(relay_environment(root, url, created["directory"]))
             else:
                 argv.append("--pure")
             argv += ["attach", url, "--dir", str(checkout), "--session", session]
@@ -178,7 +183,38 @@ def main():
             worker.join()
 
 
-def relay_environment(root, url):
+def check_native_adapter(executable):
+    class NativeBackend(LocalBackend):
+        def response_deltas(self, payload):
+            for message in payload["messages"]:
+                if message.get("role") == "user" and message.get("content") == (
+                    "Mensagem de Fixture sender pelo Angelos:\n\nReply briefly."
+                ):
+                    self.server.delegations.append(message)
+            return super().response_deltas(payload)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), NativeBackend) as backend:
+        backend.received = []
+        backend.delegations = []
+        worker = Thread(target=backend.serve_forever, daemon=True)
+        worker.start()
+        try:
+            env = dict(os.environ, ANGELOS_TEST_OPENCODE=str(executable),
+                       ANGELOS_TEST_OPENCODE_BACKEND=f"http://127.0.0.1:{backend.server_port}/v1")
+            subprocess.run(["cargo", "test", "--locked", "native_delegation_reaches_the_open_pty",
+                            "--", "--ignored"], env=env, cwd=Path(__file__).resolve().parent.parent,
+                           check=True)
+            if not backend.delegations:
+                raise RuntimeError("The model fixture did not receive the delegated prompt")
+            if not all(auth == "Bearer fixture-key" and model == "model"
+                       for _, auth, model in backend.received):
+                raise RuntimeError("The native adapter called the fixture with unexpected authentication or model")
+        finally:
+            backend.shutdown()
+            worker.join()
+
+
+def relay_environment(root, url, directory):
     plugin = Path(__file__).resolve().parent.parent / "src/provider/opencode/terminal.mjs"
     config = root / "relay-tui.json"
     config.write_text(json.dumps({"plugin": [plugin.as_uri()]}), encoding="utf-8")
@@ -188,6 +224,7 @@ def relay_environment(root, url):
         "ANGELOS_OPENCODE_RELAY_FILE": str(root / "relay.port"),
         "ANGELOS_OPENCODE_RELAY_TOKEN": secrets.token_urlsafe(32),
         "ANGELOS_OPENCODE_SERVER_URL": url,
+        "ANGELOS_OPENCODE_DIRECTORY": directory,
     }
 
 
@@ -247,6 +284,16 @@ def check_guarded_route(request, env, session, other, backend, output):
     if not any(item["info"].get("parentID") == message and item["info"]["role"] == "assistant"
                for item in messages):
         raise RuntimeError("The visible reply was not linked to the submitted message")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        status, response = relay(f"/reply?session={session}&message={message}")
+        if status == 200 and "resposta de teste" in "".join(json.loads(response)):
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("The relay did not return the completed correlated reply")
+    if relay(f"/reply?session={session}&message=msg_unknown")[0] != 204:
+        raise RuntimeError("The relay returned an unrelated reply")
     if json.loads(request(f"/session/{other}/message")) != []:
         raise RuntimeError("The other conversation was changed")
     print("The relay rejected unauthorized, wrong-conversation and busy submissions")

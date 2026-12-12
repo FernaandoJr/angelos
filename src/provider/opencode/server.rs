@@ -95,7 +95,7 @@ impl Server {
         Ok(server)
     }
 
-    pub(super) fn session(&self, cwd: &Path, saved: Option<&str>) -> io::Result<String> {
+    pub(super) fn session(&self, cwd: &Path, saved: Option<&str>) -> io::Result<(String, PathBuf)> {
         #[derive(Deserialize)]
         struct Session {
             id: String,
@@ -120,7 +120,7 @@ impl Server {
                 "O OpenCode retornou outra conversa.",
             ));
         }
-        Ok(session.id)
+        Ok((session.id, session.directory))
     }
 
     fn request<T: serde::de::DeserializeOwned>(&self, path: &str, create: bool) -> io::Result<T> {
@@ -156,7 +156,7 @@ fn server_address(line: &str) -> io::Result<SocketAddrV4> {
         })
 }
 
-fn valid_session(id: &str) -> bool {
+pub(super) fn valid_session(id: &str) -> bool {
     id.strip_prefix("ses_").is_some_and(|suffix| {
         !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
     })
