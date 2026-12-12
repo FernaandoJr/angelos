@@ -30,6 +30,8 @@ pub struct TerminalView<T> {
     pub(super) origin:           Point<Pixels>,
     /// Scrolling that hasn't yet added up to a whole line (see `on_scroll`).
     pub(super) scroll_remainder: f32,
+    pub(super) selecting: bool,
+    pub(super) opening_link: bool,
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
@@ -56,6 +58,8 @@ impl<T: Transport> TerminalView<T> {
                metrics: None,
                origin: Point::default(),
                scroll_remainder: 0.,
+               selecting: false,
+               opening_link: false,
                exit_reported: false,
                _pump: pump,
                host_shortcut: None,

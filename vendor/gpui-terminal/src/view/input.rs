@@ -15,6 +15,26 @@ impl<T: Transport> TerminalView<T> {
     /// Copies the selection to the system clipboard, trailing whitespace
     /// trimmed from each line - the padding a grid row carries is not text
     /// the user selected.
+    pub fn find_text(&mut self, query: &str, backwards: bool, cx: &mut Context<Self>) -> Option<(usize, usize)> {
+        let found = self.terminal.with_grid_mut(|grid| grid.find_text(query, backwards));
+        cx.notify();
+        found
+    }
+
+    pub fn jump_to_live(&mut self, cx: &mut Context<Self>) {
+        self.terminal.with_grid_mut(|grid| { grid.scroll_to_bottom(); });
+        cx.notify();
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.terminal.with_grid(|grid| grid.selection_text())
+    }
+
+    pub fn copy_recent(&mut self, cx: &mut Context<Self>) {
+        let text = self.terminal.with_grid(|grid| grid.recent_text());
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+    }
+
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let Some(text) = self.terminal.with_grid(|grid| grid.selection_text())
         else {
@@ -110,33 +130,47 @@ impl<T: Transport> TerminalView<T> {
     pub(super) fn on_left_down(&mut self, event: &MouseDownEvent, window: &mut Window,
                                cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        self.mouse_button(event.position, MouseButton::Left, true, cx);
+        self.opening_link = false;
+        if !event.modifiers.shift && (event.modifiers.control || event.modifiers.platform)
+            && let Some((column, row)) = self.cell_at(event.position)
+            && let Some(url) = self.terminal.with_grid(|grid| grid.hyperlink_at(column, row))
+            && (url.starts_with("https://") || url.starts_with("http://"))
+            && !url.contains(char::is_whitespace)
+        {
+            self.selecting = false;
+            self.opening_link = true;
+            cx.open_url(&url);
+            return;
+        }
+        self.selecting = event.modifiers.shift || !self.mouse_reporting();
+        if self.selecting {
+            if let Some((column, row)) = self.cell_at(event.position) {
+                self.terminal.with_grid_mut(|grid| grid.select_at(column, row, event.click_count));
+                cx.notify();
+            }
+        } else {
+            self.mouse_button(event.position, MouseButton::Left, true, cx);
+        }
     }
 
     pub(super) fn on_left_up(&mut self, event: &MouseUpEvent, _window: &mut Window,
                              cx: &mut Context<Self>) {
-        self.mouse_button(event.position, MouseButton::Left, false, cx);
+        if std::mem::take(&mut self.opening_link) {
+            return;
+        }
+        if !std::mem::take(&mut self.selecting) {
+            self.mouse_button(event.position, MouseButton::Left, false, cx);
+        }
     }
 
     /// Extends the selection while the left button is held, when no
     /// mouse-aware program has claimed the mouse.
     pub(super) fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window,
                                 cx: &mut Context<Self>) {
-        if !event.dragging() {
-            return;
-        }
-        let Some((column, row)) = self.cell_at(event.position)
-        else {
-            return;
-        };
-        let selected = self.terminal.with_grid_mut(|grid| {
-                                        let selecting = !grid.sgr_mouse_mode();
-                                        if selecting {
-                                            grid.update_selection(column, row);
-                                        }
-                                        selecting
-                                    });
-        if selected {
+        if self.selecting && event.dragging()
+            && let Some((column, row)) = self.cell_at(event.position)
+        {
+            self.terminal.with_grid_mut(|grid| grid.update_selection(column, row));
             cx.notify();
         }
     }

@@ -1164,6 +1164,18 @@ impl Workspace {
                         ),
                     ),
                 )
+                .child({
+                    let style = crate::theme::terminal_style(self.layout.terminal_font_size, cx);
+                    let palette = style.palette;
+                    div().mt_3().p_3().rounded_md().border_1().border_color(rgb(BORDER))
+                        .font_family(style.font_family).text_size(style.font_size)
+                        .bg(rgb(palette.background)).text_color(rgb(palette.foreground))
+                        .child(div().child("$ cargo test"))
+                        .child(div().text_color(rgb(palette.ansi[2])).child("test result: ok"))
+                        .child(div().mt_2().flex().gap_1().children(palette.ansi.into_iter().map(|color| {
+                            div().size(px(14.)).rounded_sm().bg(rgb(color))
+                        })))
+                })
                 .into_any_element(),
             SettingsPage::Shortcuts => section("Teclado")
                 .children(

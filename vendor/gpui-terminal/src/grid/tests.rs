@@ -210,3 +210,25 @@ fn the_alternate_screen_has_no_scrollback_to_scroll() {
     assert!(!grid.scroll_display(5));
     assert_eq!(grid.row_text(0), "full screen");
 }
+
+#[test]
+fn terminal_find_cycles_literal_matches_and_copies_selection() {
+    let mut grid = grid(30, 4);
+    grid.feed(b"test [x]\r\nother xx\r\nagain [x]");
+    assert_eq!(grid.find_text("[x]", false), Some((1, 2)));
+    assert_eq!(grid.selection_text().as_deref(), Some("[x]"));
+    assert_eq!(grid.find_text("[x]", false), Some((2, 2)));
+    assert_eq!(grid.find_text("[x]", false), Some((1, 2)));
+    assert_eq!(grid.find_text("[x]", true), Some((2, 2)));
+    assert_eq!(grid.find_text("[missing]", false), None);
+}
+
+#[test]
+fn double_and_triple_click_select_word_and_line() {
+    let mut grid = grid(30, 4);
+    grid.feed(b"hello world");
+    grid.select_at(8, 0, 2);
+    assert_eq!(grid.selection_text().as_deref(), Some("world"));
+    grid.select_at(8, 0, 3);
+    assert_eq!(grid.selection_text().as_deref(), Some("hello world\n"));
+}

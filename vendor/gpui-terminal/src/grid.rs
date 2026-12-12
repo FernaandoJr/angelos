@@ -7,7 +7,7 @@ use std::sync::mpsc;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::index::{Column, Direction, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config as TermConfig, Term, TermMode};
@@ -152,8 +152,17 @@ impl Grid {
     /// other. Cells are where they show, so a selection made scrolled back
     /// covers the scrollback rows it was made over.
     pub fn start_selection(&mut self, column: usize, row: usize) {
+        self.select_at(column, row, 1);
+    }
+
+    pub(crate) fn select_at(&mut self, column: usize, row: usize, clicks: usize) {
         let point = self.point_at(column, row);
-        self.term.selection = Some(Selection::new(SelectionType::Simple, point, Side::Left));
+        let kind = match clicks {
+            0 | 1 => SelectionType::Simple,
+            2 => SelectionType::Semantic,
+            _ => SelectionType::Lines,
+        };
+        self.term.selection = Some(Selection::new(kind, point, Side::Left));
         self.dirty = true;
     }
 
@@ -170,6 +179,51 @@ impl Grid {
         if self.term.selection.take().is_some() {
             self.dirty = true;
         }
+    }
+
+    pub(crate) fn hyperlink_at(&self, column: usize, row: usize) -> Option<String> {
+        self.term.grid()[self.point_at(column, row)].hyperlink().map(|link| link.uri().to_owned())
+    }
+
+    pub(crate) fn recent_text(&self) -> String {
+        let end = self.term.bottommost_line();
+        let start = Line((end.0 - 119).max(self.term.topmost_line().0));
+        self.term.bounds_to_string(Point::new(start, Column(0)), Point::new(end, self.term.last_column()))
+    }
+
+    pub(crate) fn find_text(&mut self, query: &str, backwards: bool) -> Option<(usize, usize)> {
+        use alacritty_terminal::term::search::{RegexIter, RegexSearch};
+        if query.is_empty() || query.len() > 512 {
+            return None;
+        }
+        let mut literal = String::new();
+        for ch in query.chars() {
+            if r"\.^$|?*+()[]{}".contains(ch) {
+                literal.push('\\');
+            }
+            literal.push(ch);
+        }
+        let mut pattern = RegexSearch::new(&literal).ok()?;
+        let first = Point::new(self.term.topmost_line(), Column(0));
+        let last = Point::new(self.term.bottommost_line(), self.term.last_column());
+        let matches: Vec<_> = RegexIter::new(first, last, Direction::Right, &self.term, &mut pattern).collect();
+        if matches.is_empty() {
+            return None;
+        }
+        let previous = self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term));
+        let index = if backwards {
+            previous.and_then(|range| matches.iter().rposition(|found| *found.end() < range.start))
+                .unwrap_or(matches.len() - 1)
+        } else {
+            previous.and_then(|range| matches.iter().position(|found| *found.start() > range.end)).unwrap_or(0)
+        };
+        let found = &matches[index];
+        let mut selection = Selection::new(SelectionType::Simple, *found.start(), Side::Left);
+        selection.update(*found.end(), Side::Right);
+        self.term.selection = Some(selection);
+        self.term.scroll_to_point(*found.start());
+        self.dirty = true;
+        Some((index + 1, matches.len()))
     }
 
     /// The selected text, or `None` for no selection or an empty one.

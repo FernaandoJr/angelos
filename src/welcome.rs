@@ -12,7 +12,7 @@ pub(crate) fn workspace_shortcut(key: &Keystroke) -> bool {
         && !m.platform
         && matches!(
             (m.shift, key.key.as_str()),
-            (false, "n") | (true, "up" | "down" | "w")
+            (false, "n" | "f") | (true, "up" | "down" | "w")
         )
 }
 

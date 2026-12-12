@@ -133,6 +133,7 @@ fn load_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<Timeline> 
 }
 
 fn message(label: &'static str, text: String, from_user: bool) -> Div {
+    let copy = text.clone();
     div()
         .flex()
         .flex_col()
@@ -141,7 +142,23 @@ fn message(label: &'static str, text: String, from_user: bool) -> Div {
         .py_3()
         .rounded_md()
         .when(from_user, |card| card.bg(rgb(MESSAGE)))
-        .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_center()
+                .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
+                .child(
+                    crate::ui::icon_control(
+                        "copy-message",
+                        gpui_icons::LucideIcon::Copy,
+                        "Copiar mensagem",
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                    }),
+                ),
+        )
         .child(div().text_size(px(14.)).text_color(rgb(TEXT)).child(text))
 }
 
@@ -197,10 +214,13 @@ pub fn render(timeline: &Timeline) -> impl IntoElement {
                 TurnStatus::Completed | TurnStatus::Unknown => None,
             };
             div()
+                .id(SharedString::from(turn.id.clone()))
                 .flex()
                 .flex_col()
                 .gap_2()
-                .children(turn.items.iter().filter_map(render_item))
+                .children(turn.items.iter().enumerate().filter_map(|(index, item)| {
+                    render_item(item).map(|item| item.id(("chat-item", index)))
+                }))
                 .children(status.map(activity))
                 .children(
                     turn.error

@@ -65,7 +65,10 @@ pub(crate) fn terminal_style(size: Option<u16>, cx: &App) -> TerminalStyle {
         foreground: TEXT,
         background: CANVAS,
         cursor: Some(0xb4cbff),
-        selection: Some(0x2d3340),
-        ..TerminalPalette::default()
+        selection: Some(0x344c72),
+        ansi: [
+            0x252830, 0xe67e80, 0xa7c080, 0xdbbc7f, 0x83a9e7, 0xd699b6, 0x83c6bf, 0xd8dee9,
+            0x777f91, 0xff9b9d, 0xbde194, 0xffdb9e, 0xa9c8ff, 0xf2b6d4, 0xa5e4dc, 0xffffff,
+        ],
     })
 }

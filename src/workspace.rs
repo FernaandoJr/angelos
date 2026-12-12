@@ -16,7 +16,7 @@ use crate::{
     usage::{self, ProfileUsage},
 };
 
-type Terminal = TerminalView<PtyTransport>;
+pub(crate) type Terminal = TerminalView<PtyTransport>;
 
 struct CheckoutTerminal {
     project: Uuid,
@@ -33,6 +33,7 @@ actions!(
         ToggleSidebar,
         ShowAccounts,
         CreateWorkspace,
+        FindTerminal,
         PreviousWorkspace,
         NextWorkspace
     ]
@@ -135,6 +136,11 @@ pub(crate) struct Workspace {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
+    pub(crate) terminal_find: Entity<InputState>,
+    pub(crate) terminal_find_open: bool,
+    pub(crate) terminal_match: Option<(usize, usize)>,
+    pub(crate) terminal_split_ratio: f32,
+    pub(crate) split_terminals: Vec<(Tab, Entity<Terminal>, Option<std::fs::File>)>,
     pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, String>)>,
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
@@ -147,6 +153,7 @@ pub(crate) struct Workspace {
 impl Workspace {
     pub(crate) fn bind_keys(cx: &mut App) {
         cx.bind_keys([
+            KeyBinding::new("ctrl-f", FindTerminal, Some("Angelos")),
             KeyBinding::new("ctrl-n", CreateWorkspace, Some("Angelos")),
             KeyBinding::new("ctrl-shift-up", PreviousWorkspace, Some("Angelos")),
             KeyBinding::new("ctrl-shift-down", NextWorkspace, Some("Angelos")),
@@ -304,6 +311,12 @@ impl Workspace {
                 tabs,
                 active,
                 agents: Default::default(),
+                terminal_find: cx
+                    .new(|cx| InputState::new(window, cx).placeholder("Buscar no terminal")),
+                terminal_find_open: false,
+                terminal_match: None,
+                terminal_split_ratio: 0.5,
+                split_terminals: Vec::new(),
                 terminals: Vec::new(),
                 account_name,
                 search,
@@ -681,6 +694,8 @@ impl Workspace {
             return;
         }
         self.settings_page = None;
+        self.terminal_find_open = false;
+        self.terminal_match = None;
         self.active = Some(tab.clone());
         self.sync_active_checkout(window, cx);
         let terminal = match &tab {
@@ -923,6 +938,7 @@ impl Workspace {
             return;
         };
         self.tabs.remove(index);
+        self.split_terminals.retain(|(owner, _, _)| owner != &tab);
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
             self.terminal_checkout_guards.remove(&id);
@@ -964,6 +980,57 @@ impl Workspace {
         self.activate(Tab::Terminal(id), window, cx);
     }
 
+    pub(crate) fn toggle_split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.clone() else {
+            return;
+        };
+        if let Some(index) = self
+            .split_terminals
+            .iter()
+            .position(|(owner, _, _)| owner == &tab)
+        {
+            self.split_terminals.remove(index);
+            self.activate(tab, window, cx);
+            return;
+        }
+        if self.archive_busy {
+            return;
+        }
+        let mut command = self.shell_command().1;
+        let mut guard = None;
+        if let Some(path) = self.layout.selected_checkout.as_ref()
+            && let Some(project) = self
+                .projects
+                .iter()
+                .find(|p| Some(p.id) == self.selected_project)
+        {
+            let checkout = crate::platform::data_dir().and_then(|data| {
+                let guard = project.session_guard(&data)?;
+                Ok((project.resolve_checkout(path)?, guard))
+            });
+            match checkout {
+                Ok((path, activity)) => {
+                    command = command.cwd(path);
+                    guard = Some(activity);
+                }
+                Err(error) => {
+                    self.error = Some(error.to_string());
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        match terminal(command, self.layout.terminal_font_size, cx) {
+            Ok(view) => {
+                view.focus_handle(cx).focus(window, cx);
+                self.split_terminals.push((tab, view, guard));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_terminal_size(&mut self, size: Option<u16>, cx: &mut Context<Self>) {
         self.layout.terminal_font_size = size;
         let style = crate::theme::terminal_style(size, cx);
@@ -974,6 +1041,7 @@ impl Workspace {
                 AgentState::Ready { terminal, .. } => Some(terminal),
                 _ => None,
             })
+            .chain(self.split_terminals.iter().map(|(_, terminal, _)| terminal))
             .chain(
                 self.terminals
                     .iter()
@@ -996,17 +1064,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         diagnostics::event("workspace.terminal_tab", json!({}));
-        #[cfg(windows)]
-        let (label, command) = if self.layout.terminal_cmd {
-            ("Prompt de Comando", PtyCommand::new("cmd.exe").arg("/Q"))
-        } else {
-            (
-                "PowerShell",
-                PtyCommand::new("powershell.exe").arg("-NoLogo"),
-            )
-        };
-        #[cfg(not(windows))]
-        let (label, command) = ("Terminal", PtyCommand::new(crate::platform::shell()));
+        let (label, command) = self.shell_command();
         let (label, command) = match checkout {
             Some(path) => {
                 let name = path
@@ -1018,6 +1076,21 @@ impl Workspace {
             None => (label.into(), command),
         };
         self.open_terminal(label, command, window, cx);
+    }
+
+    fn shell_command(&self) -> (&'static str, PtyCommand) {
+        #[cfg(windows)]
+        let (label, command) = if self.layout.terminal_cmd {
+            ("Prompt de Comando", PtyCommand::new("cmd.exe").arg("/Q"))
+        } else {
+            (
+                "PowerShell",
+                PtyCommand::new("powershell.exe").arg("-NoLogo"),
+            )
+        };
+        #[cfg(not(windows))]
+        let (label, command) = ("Terminal", PtyCommand::new(crate::platform::shell()));
+        (label, command)
     }
 
     pub(crate) fn check_updates(
@@ -1969,19 +2042,7 @@ impl Workspace {
                 .background_spawn(async move {
                     let path = project.resolve_checkout(&path)?;
                     if let Some(editor) = editor {
-                        let mut child = std::process::Command::new(&editor.command)
-                            .arg(&path)
-                            .current_dir(&path)
-                            .spawn()
-                            .map_err(|error| {
-                                io::Error::new(
-                                    error.kind(),
-                                    format!("Não foi possível abrir {}: {error}", editor.name),
-                                )
-                            })?;
-                        std::thread::spawn(move || {
-                            let _ = child.wait();
-                        });
+                        launch_editor(&editor, &path, &path)?;
                         Ok(None)
                     } else {
                         Ok::<_, io::Error>(Some(path))
@@ -2000,6 +2061,44 @@ impl Workspace {
                     Ok(_) => {}
                     Err(error) => this.error = Some(error.to_string()),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_terminal_file(
+        &mut self,
+        selection: String,
+        editor: crate::accounts::EditorApp,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.layout.selected_checkout.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    let directory = match root {
+                        Some(root) => root,
+                        None => env::current_dir()?,
+                    };
+                    let text = selection.trim().trim_matches(['"', '\'']);
+                    if text.is_empty() || text.contains(['\r', '\n']) {
+                        return Err(io::Error::other(
+                            "Selecione um caminho de arquivo no terminal.",
+                        ));
+                    }
+                    let path = directory.join(text);
+                    if !path.is_file() {
+                        return Err(io::Error::other(
+                            "O arquivo selecionado não foi encontrado.",
+                        ));
+                    }
+                    launch_editor(&editor, &path, &directory)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.error = result.err().map(|error| error.to_string());
                 cx.notify();
             });
         })
@@ -2666,6 +2765,27 @@ fn start_agent(
     ];
     LiveSession::start_with_thread(&account.home, &config, thread, checkout)
 }
+fn launch_editor(
+    editor: &crate::accounts::EditorApp,
+    target: &std::path::Path,
+    directory: &std::path::Path,
+) -> io::Result<()> {
+    let mut child = std::process::Command::new(&editor.command)
+        .arg(target)
+        .current_dir(directory)
+        .spawn()
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("Não foi possível abrir {}: {error}", editor.name),
+            )
+        })?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 fn codex_terminal(home: &std::path::Path) -> PtyCommand {
     PtyCommand::new(crate::platform::CODEX)
         .arg("-c")

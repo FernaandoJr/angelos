@@ -10,8 +10,8 @@ use gpui_kit::*;
 
 use crate::accounts::{Account, AccountId};
 use crate::workspace::{
-    AgentState, CloseTab, CreateWorkspace, Inspector, NextWorkspace, PreviousWorkspace,
-    SearchAgents, ShowAccounts, Tab, ToggleSidebar, Workspace,
+    AgentState, CloseTab, CreateWorkspace, FindTerminal, Inspector, NextWorkspace,
+    PreviousWorkspace, SearchAgents, ShowAccounts, Tab, ToggleSidebar, Workspace,
 };
 
 use crate::theme::{
@@ -22,6 +22,15 @@ use crate::theme::{
 struct SidebarDrag;
 
 impl Render for SidebarDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[derive(Clone)]
+struct TerminalDivider;
+
+impl Render for TerminalDivider {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
     }
@@ -52,6 +61,16 @@ impl Render for Workspace {
         let workspace = div()
             .key_context("Angelos")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &FindTerminal, window, cx| {
+                if this.active.is_some() {
+                    this.terminal_find_open = true;
+                    this.terminal_find
+                        .read(cx)
+                        .focus_handle(cx)
+                        .focus(window, cx);
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &CreateWorkspace, window, cx| {
                 this.create_from_selection(window, cx)
             }))
@@ -1084,7 +1103,7 @@ impl Workspace {
         let Some(tab) = &self.active else {
             return self.welcome(cx).into_any_element();
         };
-        match tab {
+        let content = match tab {
             Tab::Terminal(id) => self.terminals.iter().find(|row| row.0 == *id).map_or_else(
                 || div().into_any_element(),
                 |row| match &row.2 {
@@ -1093,7 +1112,274 @@ impl Workspace {
                 },
             ),
             Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
-        }
+        };
+        let main = match tab {
+            Tab::Terminal(id) => self
+                .terminals
+                .iter()
+                .find(|row| row.0 == *id)
+                .and_then(|row| row.2.as_ref().ok()),
+            Tab::Agent(id) => match self.agents.get(id) {
+                Some(AgentState::Ready { terminal, .. }) => Some(terminal),
+                _ => None,
+            },
+        };
+        let split = self
+            .split_terminals
+            .iter()
+            .find(|(owner, _, _)| owner == tab);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .border_b_1()
+                    .border_color(rgb(BORDER))
+                    .px_2()
+                    .when_some(main, |bar, view| {
+                        bar.child(self.terminal_tools(view, "main-terminal", true, cx))
+                    })
+                    .child(
+                        icon_control(
+                            "toggle-split-terminal",
+                            if split.is_some() {
+                                LucideIcon::PanelRightClose
+                            } else {
+                                LucideIcon::PanelRightOpen
+                            },
+                            if split.is_some() {
+                                "Fechar terminal auxiliar"
+                            } else {
+                                "Dividir terminal à direita"
+                            },
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.toggle_split_terminal(window, cx)
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .size_full()
+                    .min_h_0()
+                    .flex_1()
+                    .flex()
+                    .on_drag_move::<TerminalDivider>(cx.listener(
+                        |this, event: &DragMoveEvent<TerminalDivider>, _, cx| {
+                            let width = event.bounds.size.width;
+                            if width > px(0.) {
+                                this.terminal_split_ratio =
+                                    ((event.event.position.x - event.bounds.origin.x) / width)
+                                        .clamp(0.23, 0.77);
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when(split.is_some(), |pane| {
+                                pane.w(relative(self.terminal_split_ratio)).flex_shrink_0()
+                            })
+                            .when(split.is_none(), |pane| pane.flex_1())
+                            .child(content),
+                    )
+                    .when_some(split, |row, (_, view, _)| {
+                        row.child(
+                            div()
+                                .id("terminal-divider")
+                                .w(px(4.))
+                                .flex_shrink_0()
+                                .bg(rgb(BORDER))
+                                .hover(|style| style.bg(rgb(SELECTED)))
+                                .cursor_col_resize()
+                                .on_drag(TerminalDivider, |drag, _, _, cx| {
+                                    cx.new(|_| drag.clone())
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .child(self.terminal_tools(view, "aux-terminal", false, cx))
+                                .child(div().flex_1().min_h_0().child(view.clone())),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn terminal_tools(
+        &self,
+        view: &Entity<crate::workspace::Terminal>,
+        id: &'static str,
+        search: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let terminal = view.clone();
+        let copy = view.clone();
+        let paste = view.clone();
+        let recent = view.clone();
+        let live = view.clone();
+        let file_source = view.clone();
+        let editors = self.layout.open_in_apps.clone();
+        let owner = cx.weak_entity();
+        let url_source = view.clone();
+        let find_next = view.clone();
+        let find_prev = view.clone();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap_1()
+            .when(search, |bar| {
+                bar.child(
+                    icon_control("find-terminal", LucideIcon::Search, "Buscar no terminal")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.terminal_find_open = !this.terminal_find_open;
+                            this.terminal_match = None;
+                            if this.terminal_find_open {
+                                this.terminal_find
+                                    .read(cx)
+                                    .focus_handle(cx)
+                                    .focus(window, cx);
+                            } else {
+                                terminal.focus_handle(cx).focus(window, cx);
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(search && self.terminal_find_open, |bar| {
+                bar.child(div().w(px(160.)).child(Input::new(&self.terminal_find)))
+                    .child(
+                        icon_control(
+                            "previous-terminal-match",
+                            LucideIcon::ChevronUp,
+                            "Resultado anterior",
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let query = this.terminal_find.read(cx).value();
+                            this.terminal_match =
+                                find_prev.update(cx, |view, cx| view.find_text(&query, true, cx));
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        icon_control(
+                            "next-terminal-match",
+                            LucideIcon::ChevronDown,
+                            "Próximo resultado",
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let query = this.terminal_find.read(cx).value();
+                            this.terminal_match =
+                                find_next.update(cx, |view, cx| view.find_text(&query, false, cx));
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        div().text_xs().text_color(rgb(MUTED)).child(
+                            self.terminal_match
+                                .map(|(index, total)| format!("{index}/{total}"))
+                                .unwrap_or_default(),
+                        ),
+                    )
+            })
+            .child(
+                icon_control(
+                    "copy-terminal-selection",
+                    LucideIcon::Copy,
+                    "Copiar seleção",
+                )
+                .on_click(move |_, _, cx| copy.update(cx, |view, cx| view.copy_selection(cx))),
+            )
+            .child(
+                icon_control("paste-terminal", LucideIcon::Clipboard, "Colar").on_click(
+                    move |_, window, cx| {
+                        paste.update(cx, |view, cx| {
+                            view.focus_handle(cx).focus(window, cx);
+                            view.paste_clipboard(cx);
+                        })
+                    },
+                ),
+            )
+            .child(
+                icon_control(
+                    "terminal-recent-output",
+                    LucideIcon::FileText,
+                    "Copiar saída recente",
+                )
+                .on_click(move |_, _, cx| recent.update(cx, |view, cx| view.copy_recent(cx))),
+            )
+            .child(
+                icon_control(
+                    "terminal-open-url",
+                    LucideIcon::ExternalLink,
+                    "Abrir URL selecionada",
+                )
+                .on_click(move |_, _, cx| {
+                    if let Some(text) = url_source.read(cx).selected_text() {
+                        let url = text.trim();
+                        if (url.starts_with("https://") || url.starts_with("http://"))
+                            && !url.contains(char::is_whitespace)
+                        {
+                            cx.open_url(url);
+                        }
+                    }
+                }),
+            )
+            .when(!editors.is_empty(), |bar| {
+                bar.child(
+                    icon_control(
+                        "terminal-open-file",
+                        LucideIcon::FolderOpen,
+                        "Abrir arquivo selecionado no editor",
+                    )
+                    .dropdown_menu_with_anchor(
+                        Anchor::TopRight,
+                        move |menu, _, _| {
+                            editors.iter().fold(menu, |menu, editor| {
+                                let editor = editor.clone();
+                                let terminal = file_source.clone();
+                                let owner = owner.clone();
+                                menu.item(PopupMenuItem::new(editor.name.clone()).on_click(
+                                    move |_, window, cx| {
+                                        if let Some(selection) = terminal.read(cx).selected_text() {
+                                            let _ = owner.update(cx, |this, cx| {
+                                                this.open_terminal_file(
+                                                    selection,
+                                                    editor.clone(),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                        }
+                                    },
+                                ))
+                            })
+                        },
+                    ),
+                )
+            })
+            .child(
+                icon_control(
+                    "terminal-jump-live",
+                    LucideIcon::ArrowDownToLine,
+                    "Ir ao fim do terminal",
+                )
+                .on_click(move |_, _, cx| live.update(cx, |view, cx| view.jump_to_live(cx))),
+            )
     }
 
     fn agent_view(&self, id: &AccountId, cx: &Context<Self>) -> impl IntoElement {
