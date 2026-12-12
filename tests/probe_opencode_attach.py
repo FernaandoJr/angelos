@@ -120,6 +120,17 @@ def main():
                         print("The first HTTP request returned a reply parented to the second prompt")
                     elif info["parentID"] != message_id:
                         raise RuntimeError("OpenCode did not correlate the reply with the submitted message")
+                    if args.concurrent:
+                        messages = json.loads(request(f"/session/{session}/message"))
+                        for prompt_id in (message_id, second_id):
+                            replies = [item for item in messages
+                                       if item["info"].get("parentID") == prompt_id
+                                       and item["info"].get("sessionID") == session
+                                       and item["info"].get("role") == "assistant"]
+                            text = "".join(part.get("text", "") for item in replies for part in item["parts"])
+                            if "resposta de teste" not in text:
+                                raise RuntimeError(f"Missing fixture reply in history for {prompt_id}")
+                        print("Both replies were recoverable from session history by their parent IDs")
                     wait_for(master, b"resposta de teste")
                     if json.loads(request(f"/session/{other_session}/message")) != []:
                         raise RuntimeError("The other conversation received messages")

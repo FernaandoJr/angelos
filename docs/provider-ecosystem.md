@@ -80,6 +80,8 @@ Group accounts by the executable they use. In each supported section, show runti
 
 The Ubuntu OpenCode attach probe also pauses its fixture model response and checks that `GET /session/status` reports the exact active conversation as busy. The server rejected an unauthenticated read with HTTP 401 and the second conversation remained empty after the authenticated turn. With `--concurrent`, an asynchronous submission during a blocked synchronous turn was accepted, and the first HTTP request returned an assistant message whose parent was the second prompt. Any adapter must verify reply ownership even after checking that the session is idle, since a terminal turn can race that check.
 
+The overlapping-turn probe recovered both assistant replies from the session's message history by matching the session ID and each submitted parent ID. The synchronous response body alone cannot identify the original caller's reply during overlap.
+
 | Connector | Account setup | Conversation resume | Outgoing MCP | Usage shown |
 | --- | --- | --- | --- | --- |
 | OpenCode | Native `/connect` | Saved ID | Enabled | — |
