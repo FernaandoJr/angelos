@@ -1339,7 +1339,7 @@ impl Workspace {
                 .child(
                     setting_row(
                         "Aprovação pendente",
-                        "Exibir um aviso quando o Codex pedir uma decisão no terminal.",
+                        "Exibir um aviso quando um agente pedir uma decisão no terminal.",
                     )
                     .child(
                         choice("notify-approval", self.layout.notify_approval_pending)

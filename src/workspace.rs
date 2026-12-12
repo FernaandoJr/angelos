@@ -2253,7 +2253,7 @@ impl Workspace {
                     )
                 }))
         {
-            self.error = Some("Encerre o Codex e feche os terminais antes de arquivar.".into());
+            self.error = Some("Encerre as sessões dos agentes e feche os terminais antes de arquivar.".into());
             cx.notify();
             return;
         }
@@ -2505,7 +2505,7 @@ impl Workspace {
                 self.open_agent(account, window, cx);
             } else {
                 self.error = Some(
-                    "Encerre a sessão ativa no Codex com /exit antes de abrir outro checkout."
+                    "Encerre a sessão ativa do agente antes de abrir outro checkout."
                         .into(),
                 );
                 cx.notify();

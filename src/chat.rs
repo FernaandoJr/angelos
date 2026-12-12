@@ -197,7 +197,7 @@ fn activity(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn render_item(item: &Item) -> Option<Div> {
+fn render_item(item: &Item, agent_label: &'static str) -> Option<Div> {
     match item {
         Item::UserMessage { content } => {
             let text = content
@@ -211,7 +211,7 @@ fn render_item(item: &Item) -> Option<Div> {
                 .join("\n");
             Some(message("Pedido", text, true))
         }
-        Item::AgentMessage { text } => Some(message("Codex", text.clone(), false)),
+        Item::AgentMessage { text } => Some(message(agent_label, text.clone(), false)),
         Item::CommandExecution { command } => Some(activity(format!("Terminal · {command}"))),
         Item::FileChange => Some(activity("Arquivos alterados")),
         Item::McpToolCall { server, tool } => Some(activity(format!("{server} · {tool}"))),
@@ -219,7 +219,7 @@ fn render_item(item: &Item) -> Option<Div> {
     }
 }
 
-pub fn render(timeline: &Timeline) -> impl IntoElement {
+pub fn render(timeline: &Timeline, agent_label: &'static str) -> impl IntoElement {
     div()
         .w_full()
         .max_w(crate::theme::ui_rem(820.))
@@ -244,7 +244,7 @@ pub fn render(timeline: &Timeline) -> impl IntoElement {
                 .flex_col()
                 .gap_2()
                 .children(turn.items.iter().enumerate().filter_map(|(index, item)| {
-                    render_item(item).map(|item| item.id(("chat-item", index)))
+                    render_item(item, agent_label).map(|item| item.id(("chat-item", index)))
                 }))
                 .children(status.map(activity))
                 .children(

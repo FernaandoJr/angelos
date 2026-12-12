@@ -527,7 +527,7 @@ pub(crate) fn conversation_tokens(value: Option<&TokenUsage>) -> impl IntoElemen
             panel.child(
                 div()
                     .text_color(rgb(MUTED))
-                    .child("Aguardando dados do Codex"),
+                    .child("Aguardando dados de uso do perfil"),
             )
         })
 }

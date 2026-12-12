@@ -26,6 +26,7 @@ use crate::{
     usage::AccountIdentity,
 };
 
+pub(crate) mod catalog;
 pub(crate) mod claude;
 mod claude_live;
 pub(crate) mod codex;

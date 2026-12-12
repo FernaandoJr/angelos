@@ -295,7 +295,7 @@ pub(crate) fn codex(program: &Path, home: &Path) -> Command {
 
 pub fn agent_cli(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     let sender = env::var("ANGELOS_AGENT")
-        .map_err(|_| io::Error::other("Execute pela sessão Codex aberta no Angelos."))?;
+        .map_err(|_| io::Error::other("Execute pela sessão aberta no Angelos."))?;
     let workers: Vec<_> = accounts()?
         .into_iter()
         .filter(|account| account.name != sender && account.home.as_os_str() != sender.as_str())

@@ -1791,7 +1791,7 @@ impl Workspace {
                     )
                     .into_any_element()
             }
-            _ => message("Abrindo sessão do Codex…").into_any_element(),
+            _ => message("Abrindo sessão do agente…").into_any_element(),
         };
         div().size_full().flex().flex_col().child(
             div()
@@ -1887,7 +1887,10 @@ impl Workspace {
                             })
                             .child(match pane {
                                 Inspector::History => {
-                                    crate::chat::render(timeline).into_any_element()
+                                    let label = self.agent(id)
+                                        .and_then(|account| crate::provider::registry().resolve(&account.provider).ok())
+                                        .map_or("Agente", |adapter| adapter.name());
+                                    crate::chat::render(timeline, label).into_any_element()
                                 }
                                 Inspector::Activity => crate::chat::render_activity(
                                     timeline,
@@ -1919,7 +1922,30 @@ impl Workspace {
                 )
                 .when(!orphans.is_empty(), |view| {
                     view.child(self.unavailable_provider_accounts(&orphans))
-                }),
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div().font_weight(FontWeight::SEMIBOLD).child("Integrações planejadas"),
+                        )
+                        .child(div().flex().flex_wrap().gap_2().children(
+                            crate::provider::catalog::planned(registry).map(|candidate| {
+                                control(
+                                    (
+                                        ElementId::from("planned-provider"),
+                                        SharedString::from(candidate.id.to_string()),
+                                    ),
+                                    candidate.name,
+                                )
+                                .icon(Icon::default().path(LucideIcon::ExternalLink.asset_path()))
+                                .tooltip("Abrir documentação")
+                                .on_click(move |_, _, cx| cx.open_url(candidate.documentation))
+                            }),
+                        )),
+                ),
         )
     }
 
