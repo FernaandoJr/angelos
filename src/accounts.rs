@@ -12,6 +12,11 @@ pub const SKILL_OVERRIDES: &str =
 
 pub type AccountId = String;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Provider {
+    Codex,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Account {
     #[serde(skip)]
@@ -20,6 +25,12 @@ pub struct Account {
     pub home: PathBuf,
     #[serde(default)]
     pub pinned: bool,
+}
+
+impl Account {
+    pub(crate) fn provider(&self) -> Provider {
+        Provider::Codex
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

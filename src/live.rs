@@ -90,6 +90,13 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
+    pub(crate) fn conversation_title_source(&self) -> ConversationTitleSource {
+        ConversationTitleSource {
+            binding: self.endpoint.active_thread_path(),
+            index: self.registration.with_file_name("session_index.jsonl"),
+        }
+    }
+
     pub(crate) fn completed_turn_at(&self, checkout: &Path) -> Option<u64> {
         self.cwd
             .as_deref()
@@ -387,6 +394,42 @@ pub struct Conversation {
     pub title: String,
 }
 
+pub(crate) struct ConversationTitleSource {
+    binding: PathBuf,
+    index: PathBuf,
+}
+
+#[derive(Default)]
+pub(crate) struct ConversationTitle {
+    stamp: Option<(String, SystemTime, u64)>,
+    pub(crate) title: Option<String>,
+}
+
+impl ConversationTitleSource {
+    pub(crate) fn refresh(&self, state: &mut ConversationTitle) -> io::Result<()> {
+        let Some(thread) = read_thread_id(&self.binding)? else {
+            *state = ConversationTitle::default();
+            return Ok(());
+        };
+        let metadata = match fs::metadata(&self.index) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                *state = ConversationTitle::default();
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let stamp = (thread, metadata.modified()?, metadata.len());
+        if state.stamp.as_ref() != Some(&stamp) {
+            state.title = read_conversation_titles(&self.index)?
+                .remove(&stamp.0)
+                .filter(|title| !title.trim().is_empty());
+            state.stamp = Some(stamp);
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn prepare_history_switch(
     home: &Path,
     target: &str,
@@ -419,10 +462,9 @@ pub(crate) fn prepare_history_switch(
     Ok(true)
 }
 
-pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Vec<Conversation>> {
-    let checkout = checkout.map(Path::canonicalize).transpose()?;
+fn read_conversation_titles(index: &Path) -> io::Result<HashMap<String, String>> {
     let mut titles = HashMap::new();
-    match fs::File::open(home.join("session_index.jsonl")) {
+    match fs::File::open(index) {
         Ok(file) => {
             for line in io::BufReader::new(file).lines() {
                 let line = line?;
@@ -437,7 +479,12 @@ pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Ve
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    Ok(titles)
+}
 
+pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Vec<Conversation>> {
+    let checkout = checkout.map(Path::canonicalize).transpose()?;
+    let titles = read_conversation_titles(&home.join("session_index.jsonl"))?;
     let mut directories = vec![home.join("sessions")];
     let mut conversations = Vec::new();
     while let Some(directory) = directories.pop() {

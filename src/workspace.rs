@@ -87,6 +87,7 @@ pub(crate) enum AgentState {
     Ready {
         terminal: Entity<Terminal>,
         live: LiveSession,
+        conversation_title: Option<String>,
         _subscription: Subscription,
     },
     Failed(String),
@@ -432,6 +433,7 @@ impl Workspace {
             })
             .detach();
             Self::watch_usage(window, cx).detach();
+            Self::watch_conversation_titles(window, cx).detach();
             Self::watch_git_turns(window, cx).detach();
             this.schedule_workspace_scans(cx);
             Self::watch_notifications(window, cx).detach();
@@ -538,6 +540,54 @@ impl Workspace {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(3))
                     .await;
+            }
+        })
+    }
+
+    fn watch_conversation_titles(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let mut cached = std::collections::HashMap::new();
+            loop {
+                let Ok(sources) = this.update_in(cx, |this, _, _| {
+                    this.tabs
+                        .iter()
+                        .filter_map(|tab| {
+                            let Tab::Agent(id) = tab else { return None };
+                            let AgentState::Ready { terminal, live, .. } = this.agents.get(id)? else {
+                                return None;
+                            };
+                            Some((id.clone(), terminal.entity_id(), live.conversation_title_source()))
+                        })
+                        .collect::<Vec<_>>()
+                }) else {
+                    break;
+                };
+                let (next, titles) = cx.background_spawn(async move {
+                    let mut next = std::collections::HashMap::new();
+                    let mut titles = Vec::with_capacity(sources.len());
+                    for (id, entity, source) in sources {
+                        let mut state: live::ConversationTitle = cached.remove(&entity).unwrap_or_default();
+                        if source.refresh(&mut state).is_ok() {
+                            titles.push((id, entity, state.title.clone()));
+                        }
+                        next.insert(entity, state);
+                    }
+                    (next, titles)
+                }).await;
+                cached = next;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    for (id, entity, title) in titles {
+                        if let Some(AgentState::Ready { terminal, conversation_title, .. }) =
+                            this.agents.get_mut(&id)
+                            && terminal.entity_id() == entity
+                            && *conversation_title != title
+                        {
+                            *conversation_title = title;
+                            cx.notify();
+                        }
+                    }
+                });
+                cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
             }
         })
     }
@@ -989,6 +1039,7 @@ impl Workspace {
                                 AgentState::Ready {
                                     terminal,
                                     live,
+                                    conversation_title: None,
                                     _subscription: subscription,
                                 }
                             }
