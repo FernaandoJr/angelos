@@ -81,26 +81,33 @@ impl ProviderAdapter for OpenCode {
         request: SessionRequest<'_>,
         program: &Path,
     ) -> io::Result<Box<dyn AgentSession>> {
-        let home = &request.account.home;
-        let mut command = profile_command(program, home);
-        let mcp = mcp_configuration(request.executable, home, &crate::platform::data_dir()?)?;
-        command.env("OPENCODE_CONFIG_CONTENT", mcp);
-        acp::session::open_bound(request, |cwd, saved| {
-            let server = server::Server::start(command, cwd)?;
-            let (id, directory) = server.session(cwd, saved)?;
-            let terminal = isolated_terminal(program, home)
-                .arg("attach")
-                .arg(&server.url)
-                .arg("--dir")
-                .arg(cwd)
-                .arg("--session")
-                .arg(&id)
-                .cwd(cwd);
-            let (terminal, session) =
-                terminal::Terminal::attach(home, server, terminal, &directory)?;
-            Ok((id, terminal, session))
-        })
+        start_managed_session(request, program, &crate::platform::data_dir()?)
     }
+}
+
+fn start_managed_session(
+    request: SessionRequest<'_>,
+    program: &Path,
+    data: &Path,
+) -> io::Result<Box<dyn AgentSession>> {
+    let home = &request.account.home;
+    let mut command = profile_command(program, home);
+    let mcp = mcp_configuration(request.executable, home, data)?;
+    command.env("OPENCODE_CONFIG_CONTENT", mcp);
+    acp::session::open_bound(request, |cwd, saved| {
+        let server = server::Server::start(command, cwd)?;
+        let (id, directory) = server.session(cwd, saved)?;
+        let terminal = isolated_terminal(program, home)
+            .arg("attach")
+            .arg(&server.url)
+            .arg("--dir")
+            .arg(cwd)
+            .arg("--session")
+            .arg(&id)
+            .cwd(cwd);
+        let (terminal, session) = terminal::Terminal::attach(home, server, terminal, &directory)?;
+        Ok((id, terminal, session))
+    })
 }
 fn opencode_environment() -> [(&'static str, &'static str); 3] {
     [
@@ -330,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires network access and the native OpenCode CLI; sends one turn to its free model"]
+    #[ignore = "requires native OpenCode, a built Angelos binary and the free model endpoint"]
     fn native_free_model_delegation_reaches_the_open_pty() -> io::Result<()> {
         native_delegation(
             json!({"model": "opencode/big-pickle", "enabled_providers": ["opencode"]}),
@@ -358,11 +365,20 @@ mod tests {
                 .ok_or_else(|| io::Error::other("ANGELOS_TEST_OPENCODE is required"))?,
         );
         let fixture = tempfile::tempdir()?;
+        let data = fixture
+            .path()
+            .join(if cfg!(windows) { "Angelos" } else { "angelos" });
+        let executable = std::env::var_os("ANGELOS_TEST_BINARY").map(PathBuf::from);
+        if fixture_total.is_none() && executable.is_none() {
+            return Err(io::Error::other(
+                "ANGELOS_TEST_BINARY is required for real-model delegation",
+            ));
+        }
         let checkout = fixture.path().join("workspace");
         fs::create_dir(&checkout)?;
         let profile = crate::accounts::create_account(
             &Registry::builtin(),
-            fixture.path(),
+            &data.join("accounts"),
             &ID,
             "OpenCode PTY",
         )?;
@@ -372,7 +388,7 @@ mod tests {
             config_dir.join("opencode.json"),
             serde_json::to_vec(&config)?,
         )?;
-        let session = OpenCode.start_session(
+        let session = start_managed_session(
             SessionRequest {
                 account: &profile,
                 conversation: None,
@@ -381,9 +397,10 @@ mod tests {
                     id: uuid::Uuid::new_v4(),
                     previous: &[],
                 }),
-                executable: Path::new("angelos"),
+                executable: executable.as_deref().unwrap_or(Path::new("angelos")),
             },
             &program,
+            &data,
         )?;
         let command = session.terminal();
         let (output_tx, output_rx) = mpsc::channel();
@@ -415,7 +432,20 @@ mod tests {
         };
         target.check_conversation(Some(target.conversation()))?;
         assert!(target.check_conversation(Some("ses_wrong")).is_err());
-        let reply = thread::spawn(move || target.send("Fixture sender", prompt, None));
+        let reply = thread::spawn(move || {
+            if fixture_total.is_some() {
+                target.send("Fixture sender", prompt, None)
+            } else {
+                send_from_native_model(
+                    &data,
+                    &checkout,
+                    &program,
+                    &executable.expect("Angelos binary"),
+                    target.conversation(),
+                    prompt,
+                )
+            }
+        });
         while !String::from_utf8_lossy(&output).contains(expected) && !reply.is_finished() {
             if let Ok(chunk) = output_rx.recv_timeout(Duration::from_millis(100)) {
                 output.extend(chunk);
@@ -448,6 +478,62 @@ mod tests {
         drop(session);
         assert!(crate::mcp::capture_target_in(&registry, &profile).is_err());
         Ok(())
+    }
+
+    fn send_from_native_model(
+        data: &Path,
+        checkout: &Path,
+        program: &Path,
+        executable: &Path,
+        conversation: &str,
+        prompt: &str,
+    ) -> io::Result<Vec<String>> {
+        let sender = crate::accounts::create_account(
+            &Registry::builtin(),
+            &data.join("accounts"),
+            &ID,
+            "OpenCode sender",
+        )?;
+        let task = format!(
+            "Call angelos send_to_agent once. Use agent = OpenCode PTY, thread_id = {conversation},              message = {prompt} After the tool returns, repeat its answer. Do not call any other tools."
+        );
+        let mut command = profile_command(program, &sender.home);
+        let (status, stdout) = super::super::cli_output::capture(
+            command
+                .current_dir(checkout)
+                .args([
+                    "--pure",
+                    "run",
+                    "--model",
+                    "opencode/big-pickle",
+                    "--format",
+                    "json",
+                    &task,
+                ])
+                .env(
+                    "OPENCODE_CONFIG_CONTENT",
+                    mcp_configuration(executable, &sender.home, data)?,
+                ),
+            std::time::Duration::from_secs(100),
+        )?;
+        let stdout = String::from_utf8_lossy(&stdout);
+        assert!(status.success(), "OpenCode sender failed: {stdout}");
+        let report = stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find_map(|event| {
+                let part = &event["part"];
+                (event["type"] == "tool_use"
+                    && part["tool"] == "angelos_send_to_agent"
+                    && part["state"]["status"] == "completed")
+                    .then(|| part["state"]["output"].as_str().map(str::to_owned))
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("OpenCode did not complete send_to_agent: {stdout}"));
+        let report: serde_json::Value = serde_json::from_str(&report)?;
+        assert_eq!(report["thread_id"], conversation);
+        assert_eq!(report["agent"], "OpenCode PTY");
+        Ok(serde_json::from_value(report["messages"].clone())?)
     }
 
     #[test]
