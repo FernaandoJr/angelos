@@ -58,7 +58,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
             (
                 SettingsPage::General,
                 LucideIcon::SlidersHorizontal,
-                "inicialização restaurar abas fixadas comportamento",
+                "inicialização restaurar abas fixadas comportamento projetos worktrees pasta base branch prefixo arquivamento revisão workspaces",
             ),
             (
                 SettingsPage::Appearance,
@@ -365,21 +365,22 @@ impl Workspace {
                                     section("Preferências do projeto")
                                         .children(
                                             [
-                                                "Nome",
-                                                "Referência base",
-                                                "Pasta de worktrees",
-                                                "Prefixo de branch",
+                                                ("Nome", String::new()),
+                                                ("Referência base", format!("Padrão · {}", self.layout.project_defaults.base.as_deref().unwrap_or("HEAD"))),
+                                                ("Pasta de worktrees", format!("Padrão · {}", self.layout.project_defaults.worktree_root.as_deref().and_then(|path| path.to_str()).unwrap_or("Pasta do Angelos"))),
+                                                ("Prefixo de branch", format!("Padrão · {}", self.layout.project_defaults.branch_prefix.as_deref().unwrap_or("Sem prefixo"))),
                                             ]
                                             .into_iter()
                                             .zip(self.project_preferences_inputs.iter())
                                             .map(
-                                                |(label, input)| {
-                                                    setting_row(label, "").child(
+                                                |((label, help), input)| {
+                                                    setting_row(label, help).child(
                                                         div().w(px(240.)).child(Input::new(input)),
                                                     )
                                                 },
                                             ),
                                         )
+                                    .child(div().px_3().text_xs().text_color(rgb(MUTED)).child("Limpe um campo opcional para usar o padrão do aplicativo."))
                                     .child(self.project_agent_setting(cx))
                                     .child(setting_row("Revisar workspaces a cada hora", "Só sugere candidatos. O arquivamento exige confirmação.")
                                         .child(div().flex().gap_1().children([
@@ -392,13 +393,17 @@ impl Workspace {
                                                     cx.notify();
                                                 }))
                                         }))))
-                                    .child(setting_row("Worktrees externos", "Controla a exibição neste projeto.")
-                                        .child(choice("hide-external-worktrees", self.hide_external_worktrees)
-                                            .label(if self.hide_external_worktrees { "Ocultos" } else { "Visíveis" })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.hide_external_worktrees = !this.hide_external_worktrees;
-                                                cx.notify();
-                                            }))))
+                                    .child(setting_row("Worktrees externos", "Os importados ficam visíveis.")
+                                        .child(div().flex().gap_1().children([
+                                            (None, if self.layout.project_defaults.hide_external.unwrap_or(false) { "Herdar (ocultos)" } else { "Herdar (visíveis)" }),
+                                            (Some(true), "Ocultos"), (Some(false), "Visíveis")
+                                        ].into_iter().map(|(value, label)| {
+                                            choice(label, self.hide_external_worktrees == value).label(label)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.hide_external_worktrees = value;
+                                                    cx.notify();
+                                                }))
+                                        }))))
                                     .child(
                                         crate::ui::action_button("save-project-preferences")
                                                 .label("Salvar preferências")
@@ -435,7 +440,7 @@ impl Workspace {
                                             let tip = record.head.as_deref().and_then(|head| head.get(..8)).unwrap_or("branch indisponível");
                                             format!("Pasta ausente · {branch} · {tip} · {}. Apenas arquivos commitados podem ser recuperados.", record.path.display())
                                         } else if confirming {
-                                            let base = project.preferences.base.as_deref().unwrap_or("HEAD");
+                                            let base = project.preferences.base.as_deref().or(self.layout.project_defaults.base.as_deref()).unwrap_or("HEAD");
                                             format!("Remover {branch}, mesclada em {base}? O commit e a conversa serão preservados.")
                                         } else {
                                             branch.to_owned()
@@ -951,7 +956,7 @@ impl Workspace {
                     ),
                 )
                 .into_any_element(),
-            SettingsPage::General => section("Inicialização")
+            SettingsPage::General => section("Inicialização e projetos")
                 .child(
                     setting_row(
                         "Restaurar abas abertas",
@@ -967,6 +972,26 @@ impl Workspace {
                         ),
                     ),
                 )
+                .children(["Referência base", "Pasta de worktrees", "Prefixo de branch"]
+                    .into_iter().zip(&self.default_inputs).map(|(label, input)| {
+                        setting_row(label, "Padrão para novos workspaces.")
+                            .child(div().w(px(245.)).child(Input::new(input)))
+                    }))
+                .child(div().flex().justify_end().child(crate::ui::action_button("save-project-defaults")
+                    .label("Salvar padrões").small().on_click(cx.listener(|this, _, window, cx| {
+                        this.save_project_defaults(window, cx);
+                    }))))
+                .child(setting_row("Ocultar worktrees externos", "Projetos podem substituir este padrão.")
+                    .child(choice("global-hide-external", self.layout.project_defaults.hide_external.unwrap_or(false))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.layout.project_defaults.hide_external = Some(!this.layout.project_defaults.hide_external.unwrap_or(false));
+                            this.persist(cx);
+                            for project in this.projects.clone() {
+                                if this.expanded_projects.contains(&project.id) {
+                                    this.refresh_project(project, window, cx);
+                                }
+                            }
+                        }))))
                 .child(setting_row("Revisar workspaces a cada hora", "Mostra sugestões de arquivamento na barra lateral. O projeto pode substituir este padrão.")
                     .child(choice("scan-workspaces", self.layout.scan_workspaces)
                         .on_click(cx.listener(|this, _, _, cx| {

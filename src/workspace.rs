@@ -96,11 +96,13 @@ pub(crate) struct Workspace {
     pub(crate) editing_project: Option<Uuid>,
     pub(crate) project_preferences_inputs: [Entity<InputState>; 4],
     pub(crate) saving_project: bool,
-    pub(crate) hide_external_worktrees: bool,
+    pub(crate) default_inputs: [Entity<InputState>; 3],
+    pub(crate) hide_external_worktrees: Option<bool>,
     pub(crate) project_scan: Option<bool>,
     pub(crate) project_agent: Option<AccountId>,
     pub(crate) archive_counts: std::collections::HashMap<Uuid, usize>,
     scan_task: Option<Task<()>>,
+    project_refreshes: std::collections::HashMap<Uuid, Uuid>,
     pub(crate) project_checkouts:
         std::collections::HashMap<Uuid, Result<Vec<crate::git::Checkout>, String>>,
     pub(crate) history_search: Entity<InputState>,
@@ -167,6 +169,25 @@ impl Workspace {
             "Sem prefixo",
         ]
         .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        let defaults = &layout.project_defaults;
+        let default_inputs = [
+            ("HEAD", defaults.base.clone()),
+            (
+                "Pasta do Angelos",
+                defaults
+                    .worktree_root
+                    .as_ref()
+                    .map(|path| path.display().to_string()),
+            ),
+            ("Sem prefixo", defaults.branch_prefix.clone()),
+        ]
+        .map(|(hint, value)| {
+            cx.new(|cx| {
+                let mut input = InputState::new(window, cx).placeholder(hint);
+                input.set_value(value.unwrap_or_default(), window, cx);
+                input
+            })
+        });
         let worktree_branch = cx.new(|cx| InputState::new(window, cx).placeholder("Nova branch"));
         let worktree_name =
             cx.new(|cx| InputState::new(window, cx).placeholder("Nome do workspace (opcional)"));
@@ -223,7 +244,8 @@ impl Workspace {
                 editing_project: None,
                 project_preferences_inputs,
                 saving_project: false,
-                hide_external_worktrees: false,
+                default_inputs,
+                hide_external_worktrees: None,
                 project_scan: None,
                 project_agent: None,
                 archive_counts: Default::default(),
@@ -242,6 +264,7 @@ impl Workspace {
                 worktree_review: None,
                 use_existing_branch: false,
                 worktree_creating: false,
+                project_refreshes: Default::default(),
                 project_checkouts: Default::default(),
                 projects,
                 focus: cx.focus_handle(),
@@ -472,6 +495,7 @@ impl Workspace {
             .iter()
             .filter(|project| project.scan_enabled(self.layout.scan_workspaces))
             .cloned()
+            .map(|project| project.with_defaults(&self.layout.project_defaults))
             .collect::<Vec<_>>();
         if projects.is_empty() {
             return;
@@ -630,6 +654,13 @@ impl Workspace {
 
     pub(crate) fn activate(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.clone_open = false;
+        self.editing_project = None;
+        self.worktree_form = None;
+        self.worktree_review = None;
+        self.show_archived = false;
+        self.archive_confirmation = None;
+        self.archive_batch = None;
+        self.branch_removal = None;
         diagnostics::event("workspace.activate", json!({"tab": format!("{tab:?}")}));
         if !self.tabs.contains(&tab) {
             return;
@@ -1078,6 +1109,31 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn save_project_defaults(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let [base, root, prefix] = self.default_inputs.each_ref().map(|input| {
+            let text = input.read(cx).value().trim().to_owned();
+            (!text.is_empty()).then_some(text)
+        });
+        let root = root.map(PathBuf::from);
+        if root.as_ref().is_some_and(|path| !path.is_absolute()) {
+            self.error = Some("Informe um caminho absoluto para a pasta de worktrees.".into());
+            cx.notify();
+            return;
+        }
+        self.error = None;
+        self.layout.project_defaults.base = base;
+        self.layout.project_defaults.worktree_root = root;
+        self.layout.project_defaults.branch_prefix = prefix;
+        self.worktree_review = None;
+        self.persist(cx);
+        self.schedule_workspace_scans(cx);
+        for project in self.projects.clone() {
+            if self.expanded_projects.contains(&project.id) {
+                self.refresh_project(project, window, cx);
+            }
+        }
+    }
+
     pub(crate) fn edit_project_preferences(
         &mut self,
         project: &crate::projects::Project,
@@ -1164,6 +1220,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let project = project.with_defaults(&self.layout.project_defaults);
         if self.worktree_creating {
             return;
         }
@@ -1230,6 +1287,7 @@ impl Workspace {
                             .iter()
                             .find(|row| row.branch.as_deref() == Some(created_branch.as_str()))
                             .map(|row| row.path.clone());
+                        this.project_refreshes.remove(&id);
                         this.project_checkouts.insert(id, Ok(checkouts));
                         this.schedule_workspace_scans(cx);
                         this.worktree_form = None;
@@ -1303,7 +1361,10 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let project = project.with_defaults(&self.layout.project_defaults);
         let id = project.id;
+        let request = Uuid::new_v4();
+        self.project_refreshes.insert(id, request);
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -1317,8 +1378,22 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                this.project_checkouts
-                    .insert(id, result.0.map_err(|error| error.to_string()));
+                if this.project_refreshes.get(&id) != Some(&request) {
+                    return;
+                }
+                this.project_refreshes.remove(&id);
+                match result.0 {
+                    Ok(rows) => {
+                        this.project_checkouts.insert(id, Ok(rows));
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        if this.selected_project == Some(id) {
+                            this.error = Some(message.clone());
+                        }
+                        this.project_checkouts.insert(id, Err(message));
+                    }
+                }
                 if this.selected_project == Some(id) {
                     match result.1 {
                         Ok(rows) => this.archived_checkouts = rows,
@@ -1368,6 +1443,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let project = project.with_defaults(&self.layout.project_defaults);
         if self.archive_busy {
             return;
         }
@@ -1566,6 +1642,7 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let project = project.with_defaults(&self.layout.project_defaults);
         if self.archive_busy {
             return;
         }
@@ -2090,6 +2167,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.clone_open = false;
+        self.editing_project = None;
+        self.worktree_form = None;
+        self.worktree_review = None;
         self.show_archived = false;
         self.archive_batch = None;
         self.branch_removal = None;
@@ -2114,6 +2194,8 @@ impl Workspace {
         if self.worktree_creating {
             return;
         }
+        self.select_project(project.clone(), window, cx);
+        let resolved = project.clone().with_defaults(&self.layout.project_defaults);
         self.worktree_form = Some(project.id);
         self.worktree_review = None;
         self.worktree_name.update(cx, |input, cx| {
@@ -2123,14 +2205,14 @@ impl Workspace {
         self.use_existing_branch = false;
         self.worktree_base.update(cx, |input, cx| {
             input.set_value(
-                project.preferences.base.as_deref().unwrap_or("HEAD"),
+                resolved.preferences.base.as_deref().unwrap_or("HEAD"),
                 window,
                 cx,
             );
         });
         self.worktree_branch.update(cx, |input, cx| {
             input.set_value(
-                project
+                resolved
                     .preferences
                     .branch_prefix
                     .as_deref()
@@ -2139,7 +2221,6 @@ impl Workspace {
                 cx,
             );
         });
-        self.select_project(project, window, cx);
     }
 
     pub(crate) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

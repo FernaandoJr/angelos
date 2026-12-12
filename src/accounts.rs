@@ -35,6 +35,7 @@ pub(crate) enum UsageDisplay {
 pub struct WorkspaceState {
     pub(crate) selected_project: Option<uuid::Uuid>,
     pub(crate) selected_checkout: Option<PathBuf>,
+    pub(crate) project_defaults: crate::projects::ProjectPreferences,
     pub(crate) scan_workspaces: bool,
     pub(crate) git_panel_open: Option<bool>,
     pub(crate) checkout_sessions: Vec<CheckoutSession>,
@@ -378,6 +379,7 @@ mod tests {
             selected_project: Some(checkout.project),
             selected_checkout: Some(checkout.path.clone()),
             git_panel_open: Some(true),
+            project_defaults: Default::default(),
             scan_workspaces: true,
             active_checkouts: [(checkout.account.clone(), checkout.id)].into(),
             checkout_sessions: vec![checkout.clone()],

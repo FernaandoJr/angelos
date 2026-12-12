@@ -32,7 +32,7 @@ pub(crate) struct Project {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct ProjectPreferences {
     #[serde(default)]
-    pub(crate) hide_external: bool,
+    pub(crate) hide_external: Option<bool>,
     pub(crate) scan_workspaces: Option<bool>,
     pub(crate) default_agent: Option<accounts::AccountId>,
     pub(crate) base: Option<String>,
@@ -82,6 +82,21 @@ pub(crate) enum CheckoutPhase {
 }
 
 impl Project {
+    pub(crate) fn with_defaults(mut self, defaults: &ProjectPreferences) -> Self {
+        let prefs = &mut self.preferences;
+        prefs.hide_external = prefs.hide_external.or(defaults.hide_external);
+        if prefs.base.is_none() {
+            prefs.base.clone_from(&defaults.base);
+        }
+        if prefs.worktree_root.is_none() {
+            prefs.worktree_root.clone_from(&defaults.worktree_root);
+        }
+        if prefs.branch_prefix.is_none() {
+            prefs.branch_prefix.clone_from(&defaults.branch_prefix);
+        }
+        self
+    }
+
     pub(crate) fn previous_checkout_paths(&self, current: &Path) -> &[PathBuf] {
         if current == self.primary_checkout {
             &self.previous_primary_checkouts
@@ -666,7 +681,7 @@ impl Project {
             let imported = canonical
                 .as_ref()
                 .is_some_and(|path| self.imported_checkouts.contains(path));
-            if !self.preferences.hide_external || managed.is_some() || imported {
+            if !self.preferences.hide_external.unwrap_or(false) || managed.is_some() || imported {
                 row.managed = managed.is_some();
                 row.imported = imported;
                 row.name = managed.and_then(|managed| managed.name);

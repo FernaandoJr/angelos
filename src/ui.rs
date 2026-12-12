@@ -107,9 +107,14 @@ impl Render for Workspace {
                             .child(self.body(cx)),
                     ),
             )
-            .when(self.git_preview.is_some(), |root| {
-                root.child(self.git_sidebar(compact, cx))
-            });
+            .when(
+                self.git_preview.is_some()
+                    && self.editing_project.is_none()
+                    && self.worktree_form.is_none()
+                    && self.archive_batch.is_none()
+                    && !self.show_archived,
+                |root| root.child(self.git_sidebar(compact, cx)),
+            );
         div()
             .flex()
             .flex_col()
@@ -577,7 +582,7 @@ impl Workspace {
             .unwrap_or("HEAD")
             .to_owned();
         let label = if index == 0 {
-            "Principal".to_owned()
+            project.name.clone()
         } else if let Some(name) = &checkout.name {
             name.clone()
         } else {
@@ -622,11 +627,7 @@ impl Workspace {
         } else {
             None
         };
-        let title = if index == 0 {
-            project.name.clone()
-        } else {
-            label
-        };
+        let title = label;
         let header = div()
             .flex()
             .items_center()
@@ -1142,7 +1143,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("workspace-actions")
-                        .max_h(px(340.))
+                        .max_h(relative(0.94))
                         .overflow_y_scroll()
                         .p_3()
                         .border_b_1()

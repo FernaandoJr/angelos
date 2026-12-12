@@ -949,6 +949,26 @@ mod tests {
         let fixture = tempfile::tempdir()?;
         let data = fixture.path().join("data");
         let project = fixture_project(fixture.path())?;
+        let defaults = crate::projects::ProjectPreferences {
+            base: Some("main".into()),
+            worktree_root: Some(data.join("custom")),
+            branch_prefix: Some("work/".into()),
+            hide_external: Some(true),
+            ..Default::default()
+        };
+        let mut custom = project.clone();
+        custom.preferences.hide_external = Some(false);
+        custom.preferences.base = Some("dev".into());
+        let resolved = custom.with_defaults(&defaults);
+        assert_eq!(resolved.preferences.base.as_deref(), Some("dev"));
+        assert_eq!(resolved.preferences.hide_external, Some(false));
+        assert_eq!(resolved.preferences.worktree_root, defaults.worktree_root);
+        assert_eq!(resolved.preferences.branch_prefix, defaults.branch_prefix);
+        assert_eq!(
+            project.clone().with_defaults(&defaults).preferences.base,
+            defaults.base
+        );
+        assert!(project.preferences.base.is_none());
         assert!(!project.scan_enabled(false));
         assert!(project.scan_enabled(true));
         let second = fixture.path().join("other");
@@ -1463,7 +1483,7 @@ mod tests {
         );
         let custom_root = fixture.path().join("workspaces personalizados");
         let preferences = crate::projects::ProjectPreferences {
-            hide_external: true,
+            hide_external: Some(true),
             base: Some("work/new".into()),
             worktree_root: Some(custom_root.clone()),
             branch_prefix: Some("task/".into()),
