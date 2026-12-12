@@ -24,6 +24,11 @@ class LocalBackend(BaseHTTPRequestHandler):
                 "created": 0, "model": payload["model"],
                 "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
             })
+        if usage := getattr(self.server, "fixture_usage", None):
+            packets.append({
+                "id": "chatcmpl-angelos-fixture", "object": "chat.completion.chunk",
+                "created": 0, "model": payload["model"], "choices": [], "usage": usage,
+            })
         data = "".join(f"data: {json.dumps(packet)}\n\n" for packet in packets) + "data: [DONE]\n\n"
         body = data.encode()
         self.send_response(200)

@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 
 const MESSAGE_LIMIT = 64 * 1024;
 
@@ -37,19 +37,19 @@ export default {
             return typeof id === "string" && /^msg_[a-zA-Z0-9]+$/.test(id);
         }
 
-        async function inWorkspace(session) {
-            if (!validSession(session)) return false;
+        async function workspaceSession(session) {
+            if (!validSession(session)) return null;
             const record = await vendorRequest(`/session/${session}`);
-            if (!record.ok) return false;
-            const { id, directory } = await record.json();
-            return id === session && directory === expectedDirectory;
+            if (!record.ok) return null;
+            const value = await record.json();
+            return value.id === session && value.directory === expectedDirectory ? value : null;
         }
 
         async function completedReply(session, message) {
             if (!validSession(session) || !validMessage(message)) {
                 return new Response(null, { status: 400 });
             }
-            if (!await inWorkspace(session)) return new Response(null, { status: 409 });
+            if (!await workspaceSession(session)) return new Response(null, { status: 409 });
             const history = await vendorRequest(`/session/${session}/message?limit=100`);
             if (!history.ok) return new Response(null, { status: 502 });
             const replies = (await history.json()).filter(({ info }) =>
@@ -80,9 +80,24 @@ export default {
                         if (path === "/conversation") {
                             const session = conversation();
                             return Response.json({
-                                conversation: await inWorkspace(session) && conversation() === session
+                                conversation: await workspaceSession(session) && conversation() === session
                                     ? session : null,
                             });
+                        }
+                        if (path === "/usage") {
+                            const session = conversation();
+                            const record = await workspaceSession(session);
+                            if (!record || conversation() !== session) {
+                                return new Response(null, { status: 409 });
+                            }
+                            const response = await vendorRequest(`/session/${session}/message?limit=10`);
+                            if (!response.ok) return new Response(null, { status: 502 });
+                            const messages = await response.json();
+                            const last = messages.filter(({ info }) => info.role === "assistant" &&
+                                info.sessionID === session && info.time?.completed && info.tokens)
+                                .sort((a, b) => b.info.time.completed - a.info.time.completed)[0]?.info.tokens;
+                            if (conversation() !== session) return new Response(null, { status: 409 });
+                            return Response.json({ conversation: session, total: record.tokens, last });
                         }
                         if (path === "/reply") {
                             return await completedReply(url.searchParams.get("session"),
@@ -103,7 +118,7 @@ export default {
                         typeof text !== "string" || !text.trim()) {
                         return new Response(null, { status: 400 });
                     }
-                    if (conversation() !== session || !await inWorkspace(session)) {
+                    if (conversation() !== session || !await workspaceSession(session)) {
                         return new Response(null, { status: 409 });
                     }
                     const status = await vendorRequest("/session/status");
@@ -125,7 +140,25 @@ export default {
                 }
             },
         });
-        api.lifecycle.onDispose(() => relay.stop(true));
+        const selectionFile = addressFile + ".conversation";
+        let previous;
+        const refreshSelection = () => {
+            const session = conversation() ?? "";
+            if (session === previous) return;
+            try {
+                writeFileSync(selectionFile + ".tmp", session, { mode: 0o600 });
+                renameSync(selectionFile + ".tmp", selectionFile);
+                previous = session;
+            } catch {
+                // A closing tab can remove its data directory first.
+            }
+        };
+        const timer = setInterval(refreshSelection, 250);
+        api.lifecycle.onDispose(() => {
+            clearInterval(timer);
+            relay.stop(true);
+        });
+        refreshSelection();
         writeFileSync(addressFile, String(relay.port), { mode: 0o600 });
     },
 };

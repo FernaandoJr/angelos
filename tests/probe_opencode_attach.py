@@ -22,6 +22,12 @@ from probe_acp import profile_environment
 from probe_opencode_stream import LocalBackend
 
 
+FIXTURE_USAGE = {
+    "prompt_tokens": 17, "completion_tokens": 6, "total_tokens": 23,
+    "prompt_tokens_details": {"cached_tokens": 3},
+}
+
+
 class PausedBackend(LocalBackend):
     def response_deltas(self, payload):
         self.server.prompt_received.set()
@@ -51,6 +57,8 @@ def main():
         checkout = root / "checkout"
         checkout.mkdir()
         backend.received = []
+        if args.guarded_route:
+            backend.fixture_usage = FIXTURE_USAGE
         backend.prompt_received = Event()
         backend.release_reply = Event()
         worker = Thread(target=backend.serve_forever, daemon=True)
@@ -196,6 +204,7 @@ def check_native_adapter(executable):
     with ThreadingHTTPServer(("127.0.0.1", 0), NativeBackend) as backend:
         backend.received = []
         backend.delegations = []
+        backend.fixture_usage = FIXTURE_USAGE
         worker = Thread(target=backend.serve_forever, daemon=True)
         worker.start()
         try:
@@ -296,6 +305,15 @@ def check_guarded_route(request, env, session, other, backend, output):
         raise RuntimeError("The relay returned an unrelated reply")
     if json.loads(request(f"/session/{other}/message")) != []:
         raise RuntimeError("The other conversation was changed")
+    observed = json.loads(relay("/usage")[1])
+    if observed["conversation"] != session or observed["last"]["cache"]["read"] != 3:
+        raise RuntimeError("The relay lost the active conversation's usage")
+    request("/tui/select-session", {"sessionID": other})
+    wait_for_selection(other)
+    observed = json.loads(relay("/usage")[1])
+    if observed["conversation"] != other or observed["total"]["input"] != 0 or "last" in observed:
+        raise RuntimeError("The relay mixed usage across conversations")
+    print("The relay reported usage only for the selected conversation")
     print("The relay rejected unauthorized, wrong-conversation and busy submissions")
     print("The accepted submission appeared in the selected conversation with its original message ID")
 
@@ -376,7 +394,15 @@ def terminal_output(argv, cwd, env):
         try:
             yield output
         finally:
-            terminal.close(force=True)
+            try:
+                terminal.close(force=True)
+            except PermissionError:
+                # ConPTY may exit between pywinpty's liveness check and kill.
+                deadline = time.monotonic() + 2
+                while terminal.isalive() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if terminal.isalive():
+                    raise
     else:
         import pty
         import termios

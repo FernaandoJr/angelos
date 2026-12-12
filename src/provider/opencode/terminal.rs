@@ -10,7 +10,8 @@ use gpui_terminal::PtyCommand;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{DelegationControl, DelegationEndpoint, DelegationTarget, server};
+use super::{DelegationControl, DelegationEndpoint, DelegationTarget, UsageSource, server};
+use crate::usage::{self, AccountIdentity, TokenCounts, TokenUsage};
 
 const ACTIVE: &str = "angelos-opencode-terminal.json";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -82,26 +83,7 @@ impl Drop for Terminal {
 
 impl DelegationEndpoint for super::OpenCode {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {
-        let active = home.join(ACTIVE);
-        let address = read_address(&active)?;
-        let port = fs::read_to_string(&address.port_file)?
-            .trim()
-            .parse::<u16>()
-            .ok()
-            .filter(|&port| port != 0)
-            .ok_or_else(|| io::Error::other("Porta do terminal OpenCode inválida."))?;
-        let mut target = Target {
-            active,
-            address,
-            port,
-            client: Client::builder()
-                .no_proxy()
-                .redirect(Policy::none())
-                .timeout(REQUEST_TIMEOUT)
-                .build()
-                .map_err(io::Error::other)?,
-            conversation: String::new(),
-        };
+        let mut target = Target::connect(home)?;
         target.conversation = target.current_conversation()?;
         Ok(Box::new(target))
     }
@@ -116,6 +98,30 @@ struct Target {
 }
 
 impl Target {
+    fn connect(home: &Path) -> io::Result<Self> {
+        check_open(home)?;
+        let active = home.join(ACTIVE);
+        let address = read_address(&active)?;
+        let port = fs::read_to_string(&address.port_file)?
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&port| port != 0)
+            .ok_or_else(|| io::Error::other("Porta do terminal OpenCode inválida."))?;
+        Ok(Self {
+            active,
+            address,
+            port,
+            client: Client::builder()
+                .no_proxy()
+                .redirect(Policy::none())
+                .timeout(REQUEST_TIMEOUT)
+                .build()
+                .map_err(io::Error::other)?,
+            conversation: String::new(),
+        })
+    }
+
     fn request(
         &self,
         path: &str,
@@ -220,6 +226,103 @@ impl DelegationTarget for Target {
             io::ErrorKind::TimedOut,
             "O OpenCode não concluiu a delegação no prazo.",
         ))
+    }
+}
+
+impl UsageSource for super::OpenCode {
+    fn refresh_open_session(&self, home: &Path, _manual: bool) -> io::Result<()> {
+        let target = Target::connect(home)?;
+        let observation: UsageObservation = decode(target.request("/usage", None)?)?;
+        if !server::valid_session(&observation.conversation) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Conversa OpenCode inválida.",
+            ));
+        }
+        if let Some(total) = observation.total {
+            let tokens = TokenUsage {
+                total: total.into(),
+                last: observation.last.map(Into::into).unwrap_or_default(),
+                model_context_window: None,
+            };
+            if usage::read(home, Some(&observation.conversation))
+                .tokens
+                .as_ref()
+                != Some(&tokens)
+            {
+                usage::save_tokens(home, &observation.conversation, tokens)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn refresh_closed_profile(&self, _home: &Path, _manual: bool) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn identity(&self, _home: &Path) -> io::Result<Option<AccountIdentity>> {
+        Ok(None)
+    }
+
+    fn session_open(&self, home: &Path) -> bool {
+        check_open(home).is_ok()
+    }
+
+    fn usage_conversation(&self, home: &Path) -> Option<String> {
+        check_open(home).ok()?;
+        let address = read_address(&home.join(ACTIVE)).ok()?;
+        let id = fs::read_to_string(address.port_file.with_extension("conversation")).ok()?;
+        server::valid_session(&id).then_some(id)
+    }
+}
+
+#[derive(Deserialize)]
+struct UsageObservation {
+    conversation: String,
+    total: Option<NativeTokens>,
+    last: Option<NativeTokens>,
+}
+
+#[derive(Deserialize)]
+struct NativeTokens {
+    input: u64,
+    output: u64,
+    reasoning: u64,
+    cache: NativeCache,
+}
+
+#[derive(Deserialize)]
+struct NativeCache {
+    read: u64,
+    write: u64,
+}
+
+impl From<NativeTokens> for TokenCounts {
+    fn from(tokens: NativeTokens) -> Self {
+        // OpenCode reports uncached input and visible output separately.
+        let input = tokens
+            .input
+            .saturating_add(tokens.cache.read)
+            .saturating_add(tokens.cache.write);
+        let output = tokens.output.saturating_add(tokens.reasoning);
+        Self {
+            input_tokens: input,
+            cached_input_tokens: tokens.cache.read,
+            output_tokens: output,
+            reasoning_output_tokens: tokens.reasoning,
+            total_tokens: input.saturating_add(output),
+        }
+    }
+}
+
+fn check_open(home: &Path) -> io::Result<()> {
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .open(home.join("angelos-session.lock"))?;
+    match lock.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(()) => Err(io::Error::other("O terminal OpenCode está fechado.")),
     }
 }
 

@@ -257,10 +257,16 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     assert_eq!(own["agent"], "sender");
     assert_eq!(own["is_self"], true);
     assert!(own["limits"].is_null());
-    let usage_supported = matches!(sender_provider, "codex" | "grok-build" | "github-copilot");
+    let usage_supported = matches!(
+        sender_provider,
+        "codex" | "grok-build" | "github-copilot" | "opencode"
+    );
     assert_eq!(own["usage_supported"], usage_supported, "{own}");
     if usage_supported {
-        assert_eq!(own["refresh_failed"], sender_provider != "github-copilot");
+        assert_eq!(
+            own["refresh_failed"],
+            matches!(sender_provider, "codex" | "grok-build")
+        );
     } else {
         assert!(own["unavailable_reason"].is_string());
     }

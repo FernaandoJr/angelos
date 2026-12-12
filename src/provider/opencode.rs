@@ -46,9 +46,11 @@ impl ProviderAdapter for OpenCode {
 
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::ResumeConversation | Capability::McpTools => Support::Supported,
+            Capability::ResumeConversation | Capability::McpTools | Capability::Usage => {
+                Support::Supported
+            }
             Capability::SignIn => Support::Unsupported("configure sua conta com /connect na CLI"),
-            Capability::Usage | Capability::AutomaticUsageWindow => {
+            Capability::AutomaticUsageWindow => {
                 Support::Unsupported("o Angelos ainda não verifica os limites do OpenCode")
             }
             Capability::Delegation => Support::Supported,
@@ -64,6 +66,10 @@ impl ProviderAdapter for OpenCode {
 
     fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
         profile_terminal(program, home)
+    }
+
+    fn usage(&self) -> Option<&dyn UsageSource> {
+        Some(self)
     }
 
     fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
@@ -371,6 +377,15 @@ mod tests {
         }
         let reply = reply.join().expect("delegation thread")?;
         assert_eq!(reply.concat(), "resposta de teste");
+        let id = OpenCode
+            .usage_conversation(&profile.home)
+            .expect("open usage conversation");
+        OpenCode.refresh_open_session(&profile.home, true)?;
+        let tokens = crate::usage::read(&profile.home, Some(&id))
+            .tokens
+            .expect("native usage");
+        assert_eq!(tokens.total.total_tokens, 23);
+        assert_eq!(tokens.last.cached_input_tokens, 3);
         let deadline = Instant::now() + Duration::from_secs(5);
         while !String::from_utf8_lossy(&output).contains("resposta de teste") {
             output.extend(
