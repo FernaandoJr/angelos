@@ -29,6 +29,7 @@ pub fn serve() -> io::Result<()> {
             Some("ping") => json!({}),
             Some("tools/list") => json!({"tools": [
                 {"name":"list_agents","description":"List other Angelos agents, availability and current conversation, repository and branch. Pass the returned thread_id when delegating to that conversation.","inputSchema":{"type":"object","properties":{}}},
+                {"name":"get_usage","description":"Read Codex usage for all Angelos profiles (including yourself), or only your own. Reports limit windows, resets, snapshot freshness and current-conversation tokens. Refreshes missing or stale limits by default.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
                 {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["agent","message"]}},
                 {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
@@ -323,8 +324,62 @@ fn resolve_destination(
     Ok((sender, destination))
 }
 
+fn get_usage(params: &Value) -> io::Result<String> {
+    use crate::{live::Destination, usage};
+
+    let args = &params["arguments"];
+    let own_only = match args.get("scope").and_then(Value::as_str) {
+        Some("self") => true,
+        Some("all") => false,
+        None if args.get("scope").is_none() => false,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "scope must be all or self",
+            ));
+        }
+    };
+    let refresh = match args.get("refresh") {
+        Some(value) => value.as_bool().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "refresh must be a boolean")
+        })?,
+        None => true,
+    };
+    let (sender, others) = participants()?;
+    let sender_id = sender.id.clone();
+    let agents = std::iter::once(sender).chain(others.into_iter().filter(|_| !own_only));
+    let rows: Vec<_> = agents
+        .map(|agent| {
+            let destination = Destination::capture(&agent.home).ok();
+            let thread = destination.as_ref().map(|target| target.thread.as_str());
+            let mut snapshot = usage::read(&agent.home, thread);
+            let mut refresh_failed = false;
+            if refresh
+                && snapshot
+                    .limits
+                    .as_ref()
+                    .is_none_or(|limits| limits.stale(usage::now()))
+            {
+                refresh_failed = usage::refresh(&agent.home, true).is_err();
+                snapshot = usage::read(&agent.home, thread);
+            }
+            json!({
+                "agent": agent.name,
+                "is_self": agent.id == sender_id,
+                "session_open": destination.is_some(),
+                "thread_id": thread,
+                "limits": snapshot.limits.as_ref().map(|limits| limits.report(usage::now())),
+                "refresh_failed": refresh_failed,
+                "conversation_tokens": snapshot.tokens,
+            })
+        })
+        .collect();
+    Ok(json!({"profiles": rows}).to_string())
+}
+
 fn invoke(params: &Value) -> io::Result<String> {
     match params["name"].as_str() {
+        Some("get_usage") => get_usage(params),
         Some("list_agents") => {
             let (_, agents) = participants()?;
             let rows = agents

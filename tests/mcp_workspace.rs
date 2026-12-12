@@ -44,8 +44,13 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
         })
         .to_string(),
     )?;
+    fs::write(receiver.join("angelos-token-usage.json"), json!({
+        "current": {"total":{"inputTokens":12,"cachedInputTokens":4,"outputTokens":8,"reasoningOutputTokens":2,"totalTokens":20},
+                    "last":{"inputTokens":6,"cachedInputTokens":2,"outputTokens":4,"reasoningOutputTokens":1,"totalTokens":10},
+                    "modelContextWindow":128000}
+    }).to_string())?;
     let server = std::thread::spawn(move || {
-        for _ in 0..2 {
+        for _ in 0..3 {
             let (socket, _) = listener.accept().unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(5)))
@@ -58,6 +63,11 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
                 let reply = match method {
                     "initialize" => json!({}),
                     "initialized" => continue,
+                    "account/rateLimits/read" => json!({"rateLimitsByLimitId":{
+                        "codex":{"primary":{"usedPercent":28,"windowDurationMins":300,"resetsAt":4102444800u64},
+                                 "secondary":{"usedPercent":56,"windowDurationMins":10080,"resetsAt":4102444800u64}},
+                        "other":{"primary":{"usedPercent":9,"windowDurationMins":300}}
+                    }}),
                     "thread/read" => json!({"thread":{"cwd":root,"status":{"type":"idle"}}}),
                     "turn/start" => {
                         assert_eq!(request["params"]["threadId"], "current");
@@ -80,7 +90,7 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
                         .into(),
                 ))
                 .unwrap();
-                if method == "thread/turns/list" {
+                if matches!(method, "thread/turns/list" | "account/rateLimits/read") {
                     break;
                 }
             }
@@ -107,6 +117,29 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
         }
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
     };
+    let usage = call("get_usage", json!({}));
+    let own = &usage["profiles"][0];
+    assert_eq!(own["agent"], "sender");
+    assert_eq!(own["is_self"], true);
+    assert!(own["limits"].is_null());
+    assert_eq!(own["refresh_failed"], true);
+    let other = &usage["profiles"][1];
+    assert_eq!(other["agent"], "receiver");
+    assert_eq!(other["thread_id"], "current");
+    assert_eq!(other["limits"]["stale"], false);
+    assert_eq!(
+        other["limits"]["groups"][0]["windows"][0]["remaining_percent"],
+        72
+    );
+    assert_eq!(
+        other["limits"]["groups"][0]["windows"][1]["duration_minutes"],
+        10080
+    );
+    assert_eq!(other["limits"]["groups"][1]["limit_id"], "other");
+    assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
+    let own = call("get_usage", json!({"scope":"self","refresh":false}));
+    assert_eq!(own["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(own["profiles"][0]["is_self"], true);
     let agents = call("list_agents", json!({}));
     assert_eq!(agents[0]["branch"], "topic");
     assert_eq!(agents[0]["agent"], "receiver");
