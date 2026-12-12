@@ -156,6 +156,22 @@ def main():
                         raise RuntimeError(f"Qwen did not return the Angelos tool result for {profile.name}")
                     print(f"{profile.name}: stream-json used saved auth and returned its Angelos MCP result")
                 print("Qwen listed the saved Angelos MCP server as connected in both profiles.")
+
+                workspace_key = "fixture-workspace-override"
+                (checkout / ".env").write_text(f"OPENAI_API_KEY={workspace_key}\n", encoding="utf-8")
+                server.mcp_profile = None
+                for profile, (_, launch, env, route) in profiles.items():
+                    # Keep the endpoint pinned to loopback even if Qwen chooses the workspace key.
+                    persisted_env = {name: value for name, value in env.items() if name != "OPENAI_API_KEY"}
+                    session = str(uuid4())
+                    server.received.clear()
+                    result = launch_cli(launch + ["--session-id", session], checkout, persisted_env)
+                    if result.returncode or "resposta de teste" not in result.stdout:
+                        raise RuntimeError(f"Qwen workspace auth probe failed: {result.stderr}\n{result.stdout}")
+                    keys = {key for _, key, _ in server.received}
+                    if not keys or keys - {route[1], f"Bearer {workspace_key}"}:
+                        raise RuntimeError("Qwen used an unexpected credential in the workspace auth probe")
+                    print(f"{profile.name}: safe mode used workspace credential: {f'Bearer {workspace_key}' in keys}")
         finally:
             server.shutdown()
             worker.join()
