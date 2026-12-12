@@ -14,7 +14,11 @@ use gpui_terminal::PtyCommand;
 use super::*;
 use crate::accounts;
 
-const PROGRAM: &str = if cfg!(windows) { "claude.exe" } else { "claude" };
+const PROGRAM: &str = if cfg!(windows) {
+    "claude.exe"
+} else {
+    "claude"
+};
 const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
 const LOCK: &str = "angelos-session.lock";
 const BINDING: &str = "angelos-claude-last";
@@ -29,12 +33,13 @@ const AMBIENT_AUTH: [&str; 6] = [
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-const NO_USAGE: &str = "a CLI do Claude Code não expõe limites de uso em um formato legível por máquina";
+const NO_USAGE: &str =
+    "a CLI do Claude Code não expõe limites de uso em um formato legível por máquina";
 const NO_DELEGATION: &str =
     "a CLI do Claude Code não tem uma interface para entregar turnos a uma sessão aberta";
-const NO_HISTORY: &str =
-    "a CLI do Claude Code não lista conversas em um formato estável; o Angelos retoma a conversa que ele mesmo registrou";
-const NO_ACTIVITY: &str = "a CLI do Claude Code não expõe a atividade da sessão de forma estruturada";
+const NO_HISTORY: &str = "a CLI do Claude Code não lista conversas em um formato estável; o Angelos retoma a conversa que ele mesmo registrou";
+const NO_ACTIVITY: &str =
+    "a CLI do Claude Code não expõe a atividade da sessão de forma estruturada";
 
 pub(crate) struct ClaudeAdapter;
 
@@ -177,7 +182,10 @@ fn select_conversation(
         uuid::Uuid::parse_str(text.trim())
             .map(|id| id.to_string())
             .map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidData, "ID de conversa do Claude inválido.")
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ID de conversa do Claude inválido.",
+                )
             })
     };
     if let Some(requested) = requested {
@@ -293,7 +301,10 @@ mod tests {
             Capability::Activity,
             Capability::AutomaticUsageWindow,
         ] {
-            assert!(matches!(adapter.support(capability), Support::Unsupported(_)));
+            assert!(matches!(
+                adapter.support(capability),
+                Support::Unsupported(_)
+            ));
             assert!(matches!(
                 Registry::builtin().require(&ProviderId::CLAUDE, capability),
                 Err(Unavailable::Unsupported { .. })
@@ -303,8 +314,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_conversation_uses_session_id_and_resumes_after_its_transcript_exists()
-    -> io::Result<()> {
+    fn a_new_conversation_uses_session_id_and_resumes_after_its_transcript_exists() -> io::Result<()>
+    {
         let home = tempfile::tempdir()?;
         let binding = binding_path(home.path(), None);
         let (id, resume) = select_conversation(home.path(), &binding, None)?;
@@ -313,16 +324,28 @@ mod tests {
         accounts::write_atomic(&binding, id.as_bytes())?;
 
         // Closed before the first message: Claude never wrote a transcript.
-        assert_eq!(select_conversation(home.path(), &binding, None)?, (id.clone(), false));
+        assert_eq!(
+            select_conversation(home.path(), &binding, None)?,
+            (id.clone(), false)
+        );
 
         let project = home.path().join("projects").join("-work-repo");
         fs::create_dir_all(&project)?;
         fs::write(project.join(format!("{id}.jsonl")), "{}")?;
-        assert_eq!(select_conversation(home.path(), &binding, None)?, (id.clone(), true));
+        assert_eq!(
+            select_conversation(home.path(), &binding, None)?,
+            (id.clone(), true)
+        );
 
-        let command = format!("{:?}", terminal_command(home.path(), None, Some((&id, true))));
+        let command = format!(
+            "{:?}",
+            terminal_command(home.path(), None, Some((&id, true)))
+        );
         assert!(command.contains(&format!("\"--resume\", \"{id}\"")));
-        let command = format!("{:?}", terminal_command(home.path(), None, Some((&id, false))));
+        let command = format!(
+            "{:?}",
+            terminal_command(home.path(), None, Some((&id, false)))
+        );
         assert!(command.contains(&format!("\"--session-id\", \"{id}\"")));
         Ok(())
     }

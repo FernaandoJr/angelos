@@ -17,7 +17,11 @@ fn registry_reports_structured_unavailable_states() {
         registry.resolve(&missing).err(),
         Some(Unavailable::UnknownProvider(missing.clone()))
     );
-    let error: io::Error = registry.require(&missing, Capability::Usage).err().unwrap().into();
+    let error: io::Error = registry
+        .require(&missing, Capability::Usage)
+        .err()
+        .unwrap()
+        .into();
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(matches!(
         unavailable_in(&error),
@@ -140,10 +144,7 @@ mod fake_provider {
             gpui_terminal::PtyCommand::new("fake-cli").env("FAKE_HOME", home.as_os_str())
         }
 
-        fn start_session(
-            &self,
-            request: SessionRequest<'_>,
-        ) -> io::Result<Box<dyn AgentSession>> {
+        fn start_session(&self, request: SessionRequest<'_>) -> io::Result<Box<dyn AgentSession>> {
             Ok(Box::new(FakeSession(request.account.home.clone())))
         }
 
@@ -242,7 +243,10 @@ mod fake_provider {
         // Shared account creation: stored with the provider and prepared by the adapter.
         let account = accounts::create_account(&registry, root.path(), &ID, "Fake one")?;
         assert_eq!(account.provider, ID);
-        assert_eq!(fs::read_to_string(account.home.join("fake-profile"))?, "ready");
+        assert_eq!(
+            fs::read_to_string(account.home.join("fake-profile"))?,
+            "ready"
+        );
         let stored = accounts::read_accounts(root.path())?;
         assert_eq!(stored[0].provider, ID);
 
@@ -269,7 +273,11 @@ mod fake_provider {
         usage.refresh_open_session(&stored[0].home, true)?;
 
         // The Providers screen enumerates the adapter without knowing it.
-        assert!(registry.adapters().any(|adapter| adapter.name() == "Fake CLI"));
+        assert!(
+            registry
+                .adapters()
+                .any(|adapter| adapter.name() == "Fake CLI")
+        );
         assert_capabilities_are_honest(registry.resolve(&ID)?.as_ref());
         Ok(())
     }

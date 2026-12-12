@@ -270,10 +270,14 @@ mod tests {
 
     #[test]
     fn codex_session_options_register_the_angelos_mcp_server() {
-        let options = session_options(Path::new("/profiles/work"), Path::new("/opt/angelos")).unwrap();
+        let options =
+            session_options(Path::new("/profiles/work"), Path::new("/opt/angelos")).unwrap();
         assert!(options[0].starts_with("developer_instructions=\""));
         assert_eq!(options[1], "mcp_servers.angelos.command=\"/opt/angelos\"");
-        assert_eq!(options[2], "mcp_servers.angelos.args=[\"agent\", \"serve\"]");
+        assert_eq!(
+            options[2],
+            "mcp_servers.angelos.args=[\"agent\", \"serve\"]"
+        );
         assert_eq!(
             options[3],
             "mcp_servers.angelos.env.ANGELOS_AGENT=\"/profiles/work\""
@@ -296,7 +300,10 @@ mod tests {
             ("OPENAI_API_KEY", ""),
             ("CODEX_ACCESS_TOKEN", ""),
         ] {
-            assert!(command.contains(&format!("({name:?}, {value:?})")), "{name}");
+            assert!(
+                command.contains(&format!("({name:?}, {value:?})")),
+                "{name}"
+            );
         }
         assert!(format!("{:?}", interactive_codex(Path::new("/p"))).contains("--no-daemon"));
     }
