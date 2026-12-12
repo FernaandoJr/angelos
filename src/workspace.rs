@@ -2894,29 +2894,23 @@ impl Workspace {
     }
 
     pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            let found = cx
-                .background_spawn(async {
-                    provider::registry()
-                        .adapters()
-                        .map(|adapter| {
-                            (
-                                adapter.id(),
-                                adapter
-                                    .detect()
-                                    .map(|cli| (cli.path, cli.version))
-                                    .map_err(|error| error.to_string()),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.provider_cli = found.into_iter().collect();
-                cx.notify();
-            });
-        })
-        .detach();
+        for adapter in provider::registry().adapters() {
+            cx.spawn_in(window, async move |this, cx| {
+                let found = cx
+                    .background_spawn(async {
+                        adapter
+                            .detect()
+                            .map(|cli| (cli.path, cli.version))
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.provider_cli.insert(adapter.id(), found);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn clear_account_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
