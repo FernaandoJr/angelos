@@ -68,12 +68,17 @@ def main():
                                        cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave)
                 try:
                     wait_for(master, b"commands")
+                    message_id = "msg_" + secrets.token_hex(12)
                     reply = request(f"/session/{session}/message", {
+                        "messageID": message_id,
                         "model": {"providerID": "fixture", "modelID": "model"},
                         "parts": [{"type": "text", "text": "external-terminal-fixture"}],
                     })
                     if b"resposta de teste" not in reply:
                         raise RuntimeError(f"OpenCode returned no fixture reply: {reply[:600]!r}")
+                    info = json.loads(reply)["info"]
+                    if info["sessionID"] != session or info["parentID"] != message_id:
+                        raise RuntimeError("OpenCode did not correlate the reply with the submitted message")
                     wait_for(master, b"resposta de teste")
                     if not backend.received:
                         raise RuntimeError("The model fixture did not receive a prompt")
