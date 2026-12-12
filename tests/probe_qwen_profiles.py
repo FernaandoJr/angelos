@@ -115,9 +115,20 @@ def main():
                         for line in listed.stdout.splitlines()
                     ):
                         raise RuntimeError(f"Qwen did not discover the saved MCP server: {listed.stdout}\n{listed.stderr}")
-                print("Qwen listed the saved Angelos MCP server as connected in both profiles. "
-                      "Normal plan-mode turns used saved auth without delivering the tool call. "
-                      "Bare mode skipped the saved key.")
+                    server.mcp_result = False
+                    server.received.clear()
+                    session = str(uuid4())
+                    message = json.dumps({"type": "user", "message": {"role": "user",
+                                          "content": [{"type": "text", "text": "fixture MCP probe"}]}})
+                    result = subprocess.run(command + ["--telemetry=false", "--approval-mode", "default",
+                                                       "--session-id", session, "--input-format", "stream-json",
+                                                       "--output-format", "stream-json"],
+                                            cwd=checkout, env=persisted_env, input=message + "\n",
+                                            capture_output=True, text=True, encoding="utf-8", timeout=45)
+                    check_result(result, server.received, session, route)
+                    print(f"{profile.name}: stream-json used saved auth; "
+                          f"Angelos returned its MCP result: {server.mcp_result}")
+                print("Qwen listed the saved Angelos MCP server as connected in both profiles.")
         finally:
             server.shutdown()
             worker.join()
@@ -131,6 +142,10 @@ def launch_cli(command, checkout, env):
 def check_turn(server, command, checkout, env, session, route):
     server.received.clear()
     result = launch_cli(command, checkout, env)
+    check_result(result, server.received, session, route)
+
+
+def check_result(result, received, session, route):
     if result.returncode:
         raise RuntimeError(f"Qwen Code failed: {result.stderr or result.stdout}")
     events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
@@ -138,8 +153,8 @@ def check_turn(server, command, checkout, env, session, route):
         raise RuntimeError(f"Qwen Code did not use expected session {session}: {events}")
     if "resposta de teste" not in result.stdout:
         raise RuntimeError(f"Qwen Code did not return the fixture response: {events}")
-    if set(server.received) != {route}:
-        raise RuntimeError(f"Unexpected Qwen routing: {server.received}")
+    if set(received) != {route}:
+        raise RuntimeError(f"Unexpected Qwen routing: {received}")
 
 
 if __name__ == "__main__":
