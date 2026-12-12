@@ -83,7 +83,32 @@ def main():
                                                   "--session-id", session], checkout, env, session, route)
                     if not server.mcp_result:
                         raise RuntimeError(f"Qwen did not receive MCP usage for {profile.name}")
-                print("Qwen called the Angelos MCP and identified the calling profile")
+                    qwen_home = Path(env["QWEN_HOME"])
+                    (qwen_home / "settings.json").write_text(json.dumps({
+                        "security": {"auth": {"selectedType": "openai"}},
+                    }), encoding="utf-8")
+                    (qwen_home / ".env").write_text(
+                        f"OPENAI_API_KEY={env['OPENAI_API_KEY']}\n"
+                        f"OPENAI_BASE_URL=http://127.0.0.1:{server.server_port}/v1\n"
+                        f"OPENAI_MODEL={route[2]}\n", encoding="utf-8",
+                    )
+                    persisted_env = {key: value for key, value in env.items() if key != "OPENAI_API_KEY"}
+                    server.mcp_result = False
+                    session = str(uuid4())
+                    saved_launch = command + ["--telemetry=false", "--approval-mode", "plan",
+                                              "--mcp-config", config, "--output-format", "stream-json",
+                                              "--prompt", "fixture prompt"]
+                    check_turn(server, saved_launch + ["--session-id", session],
+                               checkout, persisted_env, session, route)
+                    if server.mcp_result:
+                        raise RuntimeError("Qwen delivered MCP with saved settings. Requalify the native route.")
+                    server.received.clear()
+                    bare = launch_cli(saved_launch + ["--bare", "--auth-type", "openai",
+                                                      "--session-id", str(uuid4())], checkout, persisted_env)
+                    if bare.returncode == 0 or "Missing API key" not in bare.stdout or server.received:
+                        raise RuntimeError("Expected bare mode to skip the saved key before a model call")
+                print("Qwen MCP worked with explicit auth. Saved auth worked in normal mode, "
+                      "but the configured MCP call did not reach Angelos. Bare mode skipped the saved key.")
         finally:
             server.shutdown()
             worker.join()
