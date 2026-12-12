@@ -2,7 +2,6 @@ use std::{
     collections::HashMap,
     env,
     io::{self, BufRead, Write},
-    process::Command,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -29,13 +28,13 @@ pub fn serve() -> io::Result<()> {
             }),
             Some("ping") => json!({}),
             Some("tools/list") => json!({"tools": [
-                {"name":"list_agents","description":"List other Angelos agents by profile name.","inputSchema":{"type":"object","properties":{}}},
-                {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"message":{"type":"string"}},"required":["agent","message"]}},
+                {"name":"list_agents","description":"List other Angelos agents, availability and current conversation, repository and branch. Pass the returned thread_id when delegating to that conversation.","inputSchema":{"type":"object","properties":{}}},
+                {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["agent","message"]}},
                 {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"send_to_agent","description":"Send a task to another Angelos agent using its configured Codex account and wait for its response.","inputSchema":{
                     "type":"object",
-                    "properties":{"agent":{"type":"string"},"message":{"type":"string"}},
+                    "properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
                     "required":["agent","message"]
                 }}
             ]}),
@@ -207,18 +206,7 @@ fn queue_delegation(
 
     let agent = argument(params, "agent")?.to_owned();
     let body = argument(params, "message")?.to_owned();
-    let source = env::var_os("ANGELOS_AGENT")
-        .ok_or_else(|| io::Error::other("Execute pela sessão Codex aberta no Angelos."))?;
-    let accounts = crate::accounts::accounts()?;
-    let source = accounts
-        .iter()
-        .find(|account| account.home.as_os_str() == source)
-        .ok_or_else(|| io::Error::other("Perfil de origem não encontrado."))?;
-    let target = accounts
-        .iter()
-        .find(|account| account.id != source.id && account.name == agent)
-        .ok_or_else(|| io::Error::other("Destino inexistente ou igual à conta atual."))?;
-    let destination = crate::live::Destination::capture(&target.home)?;
+    let (source, destination) = resolve_destination(params)?;
     let thread = destination.thread.clone();
     let trace = uuid::Uuid::new_v4().to_string();
     let control = Arc::new(DelegationControl(Mutex::new(State::Pending)));
@@ -290,7 +278,7 @@ fn audited_invoke(id: &Value, params: &Value) -> io::Result<String> {
                 "message_bytes": params["arguments"]["message"].as_str().map(str::len),
             }),
         );
-        let result = invoke(params, &trace);
+        let result = invoke(params);
         diagnostics::event(
             "mcp.result",
             json!({
@@ -303,30 +291,66 @@ fn audited_invoke(id: &Value, params: &Value) -> io::Result<String> {
     })
 }
 
-fn invoke(params: &Value, trace: &str) -> io::Result<String> {
-    let mut command = Command::new(env::current_exe()?);
-    command.arg("agent").env(diagnostics::TRACE_ENV, trace);
+fn participants() -> io::Result<(crate::accounts::Account, Vec<crate::accounts::Account>)> {
+    let home = env::var_os("ANGELOS_AGENT")
+        .ok_or_else(|| io::Error::other("Execute pela sessão Codex aberta no Angelos."))?;
+    let mut agents = crate::accounts::accounts()?;
+    let index = agents
+        .iter()
+        .position(|agent| agent.home.as_os_str() == home)
+        .ok_or_else(|| io::Error::other("Perfil de origem não encontrado."))?;
+    Ok((agents.remove(index), agents))
+}
+
+fn resolve_destination(
+    params: &Value,
+) -> io::Result<(crate::accounts::Account, crate::live::Destination)> {
+    let name = argument(params, "agent")?;
+    let (sender, agents) = participants()?;
+    let mut matches = agents.iter().filter(|agent| agent.name == name);
+    let target = matches
+        .next()
+        .ok_or_else(|| io::Error::other("Destino inexistente ou igual à conta atual."))?;
+    if matches.next().is_some() {
+        return Err(io::Error::other("Mais de um agente tem esse nome."));
+    }
+    let destination = crate::live::Destination::capture(&target.home)?;
+    let expected = params["arguments"]
+        .get("thread_id")
+        .map(|_| argument(params, "thread_id"))
+        .transpose()?;
+    destination.check_thread(expected)?;
+    Ok((sender, destination))
+}
+
+fn invoke(params: &Value) -> io::Result<String> {
     match params["name"].as_str() {
         Some("list_agents") => {
-            command.arg("list");
+            let (_, agents) = participants()?;
+            let rows = agents
+                .into_iter()
+                .map(|agent| {
+                    let context = crate::live::Destination::capture(&agent.home)
+                        .and_then(|dest| dest.context());
+                    let mut row = json!({"agent":agent.name, "available":context.is_ok()});
+                    if let Ok(Value::Object(context)) = context {
+                        row.as_object_mut().unwrap().extend(context);
+                    }
+                    row
+                })
+                .collect::<Vec<_>>();
+            Ok(serde_json::to_string(&rows)?)
         }
         Some("send_to_agent") => {
-            let args = &params["arguments"];
-            let agent = args["agent"]
-                .as_str()
-                .ok_or_else(|| io::Error::other("Missing agent"))?;
-            let message = args["message"]
-                .as_str()
-                .ok_or_else(|| io::Error::other("Missing message"))?;
-            command.args(["send", agent, message]);
+            let body = argument(params, "message")?;
+            let (sender, destination) = resolve_destination(params)?;
+            let thread = destination.thread.clone();
+            let messages = crate::live::send_to(destination, &sender.name, body, None)?;
+            if messages.is_empty() {
+                return Err(io::Error::other("O agente terminou sem resposta."));
+            }
+            Ok(json!({"agent":argument(params, "agent")?, "thread_id":thread, "messages":messages}).to_string())
         }
-        _ => return Err(io::Error::other("Unknown tool")),
+        _ => Err(io::Error::other("Unknown tool")),
     }
-    let output = command.output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }

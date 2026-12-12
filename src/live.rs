@@ -40,6 +40,8 @@ struct Endpoint {
     tracked: bool,
     #[serde(default)]
     checkout: Option<CheckoutIdentity>,
+    #[serde(default)]
+    workspace_session: Option<Uuid>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -150,6 +152,7 @@ impl LiveSession {
             address,
             token_file,
             tracked: true,
+            workspace_session: checkout.map(|(_, id, _)| id),
             checkout: checkout
                 .map(|(path, _, _)| CheckoutIdentity::capture(path))
                 .transpose()?,
@@ -1134,6 +1137,41 @@ pub(crate) struct Destination {
 }
 
 impl Destination {
+    pub(crate) fn context(&self) -> io::Result<Value> {
+        let mut info =
+            json!({"thread_id": self.thread, "workspace_session": self.endpoint.workspace_session});
+        if let Some(checkout) = &self.endpoint.checkout {
+            checkout.validate()?;
+            let repo = crate::git::Repository::discover(&checkout.root)?;
+            let rows = repo.checkouts()?;
+            let row = rows
+                .iter()
+                .find(|row| row.path.canonicalize().as_ref().ok() == Some(&checkout.root))
+                .ok_or_else(|| io::Error::other("Checkout indisponível."))?;
+            info["repository"] = json!(
+                rows.first()
+                    .and_then(|row| row.path.file_name())
+                    .and_then(|name| name.to_str())
+            );
+            info["branch"] = json!(
+                row.branch
+                    .as_deref()
+                    .map(|branch| branch.trim_start_matches("refs/heads/"))
+            );
+            info["head"] = json!(row.head);
+        }
+        Ok(info)
+    }
+
+    pub(crate) fn check_thread(&self, expected: Option<&str>) -> io::Result<()> {
+        if expected.is_some_and(|id| id != self.thread) {
+            return Err(io::Error::other(
+                "A conversa do agente mudou. Consulte list_agents novamente.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn capture(home: &Path) -> io::Result<Self> {
         let endpoint = live_endpoint(home)?;
         let _binding = endpoint.binding_lock()?;
@@ -1164,7 +1202,7 @@ pub(crate) fn send_to(
     } = destination;
     diagnostics::event(
         "delegation.route",
-        json!({"profile": profile, "thread": thread, "sender": sender, "message_bytes": body.len()}),
+        json!({"profile": profile, "thread": thread, "workspace_session": endpoint.workspace_session, "sender": sender, "message_bytes": body.len()}),
     );
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut rpc = Rpc::connect_until(&endpoint, deadline)?;

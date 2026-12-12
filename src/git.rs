@@ -945,6 +945,99 @@ mod tests {
     }
 
     #[test]
+    fn discovery_reports_live_branch_without_exposing_local_paths() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path();
+        let project = fixture_project(root)?;
+        let rows = project.create_checkout_in(
+            &root.join("data"),
+            "feature/context",
+            Some("HEAD"),
+            None,
+        )?;
+        let link = Repository::discover(&rows[1].path)?;
+        let session = uuid::Uuid::new_v4();
+        let endpoint = serde_json::json!({
+            "address": "ws://127.0.0.1:1", "token_file": root.join("private"),
+            "workspace_session":session, "checkout":{"root":link.root,"git_dir":link.git_dir}
+        });
+        std::fs::write(root.join("angelos-live.json"), endpoint.to_string())?;
+        std::fs::write(root.join("active-thread"), "open")?;
+        let dest = crate::live::Destination::capture(root)?;
+        let context = dest.context()?;
+        assert_eq!(context["branch"], "feature/context");
+        assert_eq!(context["repository"], "repository");
+        assert_eq!(context["workspace_session"], session.to_string());
+        assert_eq!(context["thread_id"], "open");
+        assert!(!context.to_string().contains("private"));
+        dest.check_thread(Some("open"))?;
+        assert!(dest.check_thread(Some("old")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn archive_rejects_late_lock_ignored_content_detached_head_and_conflicts() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let project = fixture_project(fixture.path())?;
+        let repo = &project.primary_checkout;
+        let rows = project.create_checkout_in(&data, "topic", Some("HEAD"), None)?;
+        let path = &rows[1].path;
+        let approval = project.archive_preview(&data, path)?;
+        run(repo, &["worktree", "lock", path.to_str().unwrap()])?;
+        assert!(project.archive_checkout(&data, &approval).is_err());
+        Repository::discover(repo)?.unlock_checkout(path)?;
+        std::fs::write(project.common_dir.join("info/exclude"), "cache.tmp\n")?;
+        std::fs::write(path.join("cache.tmp"), "preserve")?;
+        assert!(project.archive_checkout(&data, &approval).is_err());
+        assert_eq!(std::fs::read_to_string(path.join("cache.tmp"))?, "preserve");
+        std::fs::remove_file(path.join("cache.tmp"))?;
+        run(path, &["checkout", "-q", "--detach"])?;
+        assert!(changes(path, None)?.branch.detached);
+        assert!(project.archive_checkout(&data, &approval).is_err());
+        run(path, &["checkout", "-q", "topic"])?;
+        for (checkout, text) in [(repo, "base"), (path, "other")] {
+            std::fs::write(checkout.join("conflict.txt"), text)?;
+            run(checkout, &["add", "--", "conflict.txt"])?;
+            run(
+                checkout,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "commit",
+                    "-qm",
+                    "change",
+                ],
+            )?;
+        }
+        let head = run(repo, &["rev-parse", "HEAD"])?;
+        let head = std::str::from_utf8(&head).unwrap().trim();
+        assert!(
+            run(
+                path,
+                &[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "merge",
+                    head
+                ]
+            )
+            .is_err()
+        );
+        let snapshot = changes(path, None)?;
+        assert_eq!(snapshot.operation, Some("Merge"));
+        assert!(snapshot.files.iter().any(|file| file.conflicted));
+        assert!(project.archive_preview(&data, path).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn archive_suggestions_are_advisory_and_project_scoped() -> io::Result<()> {
         let fixture = tempfile::tempdir()?;
         let data = fixture.path().join("data");
