@@ -68,6 +68,15 @@ fn copilot_mcp_reports_live_session_tokens_without_account_limits()
     )?;
     let lock = fs::File::create(home.join("angelos-session.lock"))?;
     lock.try_lock()?;
+    let observer = home.with_file_name("observer");
+    fs::create_dir(&observer)?;
+    fs::write(
+        observer.join("account.json"),
+        json!({
+            "name": "Observer", "home": observer, "provider": "codex"
+        })
+        .to_string(),
+    )?;
     let data_variable = if cfg!(windows) {
         "LOCALAPPDATA"
     } else {
@@ -103,6 +112,28 @@ fn copilot_mcp_reports_live_session_tokens_without_account_limits()
     assert_eq!(row["thread_id"], id);
     assert_eq!(row["conversation_tokens"]["total"]["totalTokens"], 25);
     assert!(row["limits"].is_null());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(data_variable, fixture.path())
+        .env("ANGELOS_AGENT", &observer)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_agents"}
+        })
+    )?;
+    let output = child.wait_with_output()?;
+    let reply: Value = serde_json::from_slice(&output.stdout)?;
+    let report: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(report[0]["thread_id"], id);
+    assert_eq!(report[0]["available"], false);
+    assert_eq!(report[0]["can_use_angelos_mcp"], true);
+    assert!(report[0]["unavailable_reason"].is_string());
     Ok(())
 }
 

@@ -431,18 +431,26 @@ fn invoke(params: &Value) -> io::Result<String> {
             let rows = agents
                 .into_iter()
                 .map(|agent| {
+                    let registry = crate::provider::registry();
                     let context = capture_target(&agent).and_then(|target| target.context());
                     let mut row = json!({
                         "agent": agent.name,
                         "provider": agent.provider,
                         "available": context.is_ok(),
-                        "can_use_angelos_mcp": crate::provider::registry().supports(&agent.provider, Capability::McpTools),
+                        "can_use_angelos_mcp": registry.supports(&agent.provider, Capability::McpTools),
                     });
                     // A structured reason tells the caller the agent cannot take delegations.
-                    if let Err(error) = &context
-                        && let Some(unavailable) = crate::provider::unavailable_in(error)
-                    {
-                        row["unavailable_reason"] = json!(unavailable.to_string());
+                    if let Err(error) = &context {
+                        let reason = crate::provider::unavailable_in(error)
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| "O agente não tem uma conversa disponível para receber delegações.".into());
+                        row["unavailable_reason"] = json!(reason);
+                        if let Some(id) = registry.resolve(&agent.provider).ok()
+                            .and_then(|adapter| adapter.usage())
+                            .and_then(|source| source.usage_conversation(&agent.home))
+                        {
+                            row["thread_id"] = json!(id);
+                        }
                     }
                     if let Ok(Value::Object(context)) = context {
                         row.as_object_mut().unwrap().extend(context);
