@@ -29,6 +29,16 @@ fn grok_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::erro
 }
 
 #[test]
+fn copilot_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("github-copilot")
+}
+
+#[test]
+fn gemini_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("gemini-cli")
+}
+
+#[test]
 fn copilot_mcp_reports_live_session_tokens_without_account_limits()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
@@ -216,10 +226,10 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     assert_eq!(own["agent"], "sender");
     assert_eq!(own["is_self"], true);
     assert!(own["limits"].is_null());
-    let usage_supported = matches!(sender_provider, "codex" | "grok-build");
+    let usage_supported = matches!(sender_provider, "codex" | "grok-build" | "github-copilot");
     assert_eq!(own["usage_supported"], usage_supported, "{own}");
     if usage_supported {
-        assert_eq!(own["refresh_failed"], true);
+        assert_eq!(own["refresh_failed"], sender_provider != "github-copilot");
     } else {
         assert!(own["unavailable_reason"].is_string());
     }
