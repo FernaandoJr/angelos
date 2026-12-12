@@ -37,6 +37,7 @@ pub struct WorkspaceState {
     pub(crate) selected_checkout: Option<PathBuf>,
     pub(crate) project_defaults: crate::projects::ProjectPreferences,
     pub(crate) scan_workspaces: bool,
+    pub(crate) open_in_apps: Vec<EditorApp>,
     pub(crate) git_panel_open: Option<bool>,
     pub(crate) checkout_sessions: Vec<CheckoutSession>,
     pub(crate) active_checkouts: std::collections::HashMap<AccountId, uuid::Uuid>,
@@ -53,6 +54,12 @@ pub struct WorkspaceState {
     pub(crate) notify_approval_pending: bool,
     pub(crate) terminal_font_size: Option<u16>,
     pub(crate) start_without_unpinned_tabs: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct EditorApp {
+    pub(crate) name: String,
+    pub(crate) command: PathBuf,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -378,6 +385,10 @@ mod tests {
         let state = WorkspaceState {
             selected_project: Some(checkout.project),
             selected_checkout: Some(checkout.path.clone()),
+            open_in_apps: vec![EditorApp {
+                name: "VS Code".into(),
+                command: "code".into(),
+            }],
             git_panel_open: Some(true),
             project_defaults: Default::default(),
             scan_workspaces: true,
@@ -415,6 +426,8 @@ mod tests {
         assert_eq!(restored.selected_project, state.selected_project);
         assert_eq!(restored.selected_checkout, state.selected_checkout);
         assert_eq!(restored.git_panel_open, Some(true));
+        assert_eq!(restored.open_in_apps[0].name, "VS Code");
+        assert_eq!(restored.open_in_apps[0].command, PathBuf::from("code"));
         assert!(restored.scan_workspaces);
         assert_eq!(restored.active_checkouts, state.active_checkouts);
         assert_eq!(restored.checkout_sessions[0].path, checkout.path);

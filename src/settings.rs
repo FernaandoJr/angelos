@@ -58,7 +58,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
             (
                 SettingsPage::General,
                 LucideIcon::SlidersHorizontal,
-                "inicialização restaurar abas fixadas comportamento projetos worktrees pasta base branch prefixo arquivamento revisão workspaces",
+                "inicialização restaurar abas fixadas comportamento projetos worktrees pasta base branch prefixo arquivamento revisão workspaces open in abrir com editor aplicativos",
             ),
             (
                 SettingsPage::Appearance,
@@ -582,6 +582,149 @@ impl Workspace {
         )
     }
 
+    fn open_in_settings(&self, cx: &Context<Self>) -> Div {
+        let owner = cx.weak_entity();
+        let installed = self.layout.open_in_apps.clone();
+        let presets = [
+            ("VS Code", if cfg!(windows) { "code.cmd" } else { "code" }),
+            (
+                "Cursor",
+                if cfg!(windows) {
+                    "cursor.cmd"
+                } else {
+                    "cursor"
+                },
+            ),
+            ("Zed", "zed"),
+        ];
+        section("Abrir com").mt_4().child(
+            div()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .bg(rgb(SURFACE))
+                .p_3()
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Aplicativos"))
+                                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                                    "Escolha os aplicativos disponíveis no menu de cada workspace.",
+                                )),
+                        )
+                        .child(
+                            crate::ui::action_button("add-editor-app")
+                                .small()
+                                .label("Adicionar app")
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    let menu =
+                                        presets.into_iter().fold(menu, |menu, (name, command)| {
+                                            let owner = owner.clone();
+                                            let added = installed.iter().any(|app| {
+                                                app.command == std::path::Path::new(command)
+                                            });
+                                            menu.item(
+                                                PopupMenuItem::new(name).disabled(added).on_click(
+                                                    move |_, _, cx| {
+                                                        let _ = owner.update(cx, |this, cx| {
+                                                            this.add_editor_app(
+                                                                name.into(),
+                                                                command.into(),
+                                                                cx,
+                                                            )
+                                                        });
+                                                    },
+                                                ),
+                                            )
+                                        });
+                                    let owner = owner.clone();
+                                    menu.item(
+                                        PopupMenuItem::new("Aplicativo personalizado…").on_click(
+                                            move |_, window, cx| {
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.pick_editor_app(window, cx)
+                                                });
+                                            },
+                                        ),
+                                    )
+                                }),
+                        ),
+                )
+                .children(
+                    self.layout
+                        .open_in_apps
+                        .iter()
+                        .enumerate()
+                        .map(|(index, app)| {
+                            let command = app.command.clone();
+                            setting_row(app.name.clone(), app.command.display().to_string()).child(
+                                crate::ui::action_button(("remove-editor-app", index))
+                                    .small()
+                                    .ghost()
+                                    .label("Remover")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.layout
+                                            .open_in_apps
+                                            .retain(|app| app.command != command);
+                                        this.persist(cx);
+                                    })),
+                            )
+                        }),
+                ),
+        )
+    }
+
+    fn add_editor_app(
+        &mut self,
+        name: String,
+        command: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .layout
+            .open_in_apps
+            .iter()
+            .any(|app| app.command == command)
+        {
+            self.layout
+                .open_in_apps
+                .push(crate::accounts::EditorApp { name, command });
+            self.persist(cx);
+        }
+    }
+
+    fn pick_editor_app(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Selecionar executável do aplicativo".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picker.await else {
+                return;
+            };
+            let Some(command) = paths.into_iter().next() else {
+                return;
+            };
+            let name = command
+                .file_stem()
+                .unwrap_or(command.as_os_str())
+                .to_string_lossy()
+                .into_owned();
+            let _ = this.update_in(cx, |this, _, cx| this.add_editor_app(name, command, cx));
+        })
+        .detach();
+    }
+
     pub(crate) fn git_panel_content(&self, cx: &Context<Self>) -> impl IntoElement {
         div().children(self.git_preview.as_ref().map(|(_, _, path, result)| {
             div()
@@ -936,6 +1079,7 @@ impl Workspace {
                             this.schedule_workspace_scans(cx);
                             this.persist(cx);
                         }))))
+                .child(self.open_in_settings(cx))
                 .into_any_element(),
             SettingsPage::Appearance => section("Barra de status")
                 .child(

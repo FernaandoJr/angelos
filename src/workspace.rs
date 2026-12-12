@@ -1917,53 +1917,27 @@ impl Workspace {
         &mut self,
         project: crate::projects::Project,
         path: PathBuf,
-        choose_editor: bool,
+        editor: Option<crate::accounts::EditorApp>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = choose_editor.then(|| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("Selecionar executável do editor".into()),
-            })
-        });
+        let choose_editor = editor.is_some();
         cx.spawn_in(window, async move |this, cx| {
-            let editor = if let Some(picker) = picker {
-                match picker.await {
-                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                    Ok(Err(error)) => {
-                        let _ = this.update_in(cx, |this, _, cx| {
-                            this.error = Some(error.to_string());
-                            cx.notify();
-                        });
-                        return;
-                    }
-                    _ => return,
-                }
-            } else {
-                None
-            };
             let project_id = project.id;
             let result = cx
                 .background_spawn(async move {
                     let path = project.resolve_checkout(&path)?;
                     if let Some(editor) = editor {
-                        #[cfg(windows)]
-                        if !editor
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                        {
-                            return Err(io::Error::other(
-                                "Selecione um executável .exe do editor.",
-                            ));
-                        }
-                        let mut child = std::process::Command::new(editor)
+                        let mut child = std::process::Command::new(&editor.command)
                             .arg(&path)
                             .current_dir(&path)
-                            .spawn()?;
+                            .spawn()
+                            .map_err(|error| {
+                                io::Error::new(
+                                    error.kind(),
+                                    format!("Não foi possível abrir {}: {error}", editor.name),
+                                )
+                            })?;
                         std::thread::spawn(move || {
                             let _ = child.wait();
                         });

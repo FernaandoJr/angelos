@@ -610,6 +610,7 @@ impl Workspace {
         let id = project.id;
         let path = checkout.path.clone();
         let menu_path = path.clone();
+        let editor_apps = self.layout.open_in_apps.clone();
         let target = cx.weak_entity();
         let open_project = project.clone();
         let menu_project = project.clone();
@@ -799,11 +800,15 @@ impl Workspace {
                             } else {
                                 menu
                             };
-                            let menu = [
-                                ("Mostrar no gerenciador de arquivos", false),
-                                ("Abrir no editor…", true),
-                            ]
-                            .into_iter()
+                            let menu = std::iter::once((
+                                "Mostrar no gerenciador de arquivos".to_owned(),
+                                None,
+                            ))
+                            .chain(
+                                editor_apps.iter().map(|app| {
+                                    (format!("Abrir com {}", app.name), Some(app.clone()))
+                                }),
+                            )
                             .fold(menu, |menu, (label, editor)| {
                                 let target = target.clone();
                                 let project = menu_project.clone();
@@ -814,7 +819,7 @@ impl Workspace {
                                             this.open_checkout_externally(
                                                 project.clone(),
                                                 path.clone(),
-                                                editor,
+                                                editor.clone(),
                                                 window,
                                                 cx,
                                             );
