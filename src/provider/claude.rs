@@ -11,7 +11,7 @@ use std::{fs, io, path::Path, process::Command};
 
 use gpui_terminal::PtyCommand;
 
-use super::*;
+use super::{claude_live::*, *};
 use crate::accounts;
 
 const PROGRAM: &str = if cfg!(windows) {
@@ -35,11 +35,7 @@ const AMBIENT_AUTH: [&str; 6] = [
 
 const NO_USAGE: &str =
     "a CLI do Claude Code não expõe limites de uso em um formato legível por máquina";
-const NO_DELEGATION: &str =
-    "a CLI do Claude Code não tem uma interface para entregar turnos a uma sessão aberta";
 const NO_HISTORY: &str = "a CLI do Claude Code não lista conversas em um formato estável; o Angelos retoma a conversa que ele mesmo registrou";
-const NO_ACTIVITY: &str =
-    "a CLI do Claude Code não expõe a atividade da sessão de forma estruturada";
 
 pub(crate) struct ClaudeAdapter;
 
@@ -69,11 +65,12 @@ impl ProviderAdapter for ClaudeAdapter {
 
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::SignIn | Capability::ResumeConversation => Support::Supported,
+            Capability::SignIn
+            | Capability::ResumeConversation
+            | Capability::Activity
+            | Capability::Delegation => Support::Supported,
             Capability::ListConversations => Support::Unsupported(NO_HISTORY),
-            Capability::Activity => Support::Unsupported(NO_ACTIVITY),
             Capability::Usage | Capability::AutomaticUsageWindow => Support::Unsupported(NO_USAGE),
-            Capability::Delegation => Support::Unsupported(NO_DELEGATION),
         }
     }
 
@@ -87,7 +84,7 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn interactive_terminal(&self, home: &Path) -> PtyCommand {
-        terminal_command(home, None, None)
+        terminal_command(home, None, None, None)
     }
 
     fn start_session(&self, request: SessionRequest<'_>) -> io::Result<Box<dyn AgentSession>> {
@@ -111,11 +108,39 @@ impl ProviderAdapter for ClaudeAdapter {
             Some(checkout) => Some(checkout.path.to_owned()),
             None => std::env::home_dir(),
         };
+        let host = LiveHost::start(
+            home,
+            request.executable,
+            &conversation,
+            request
+                .checkout
+                .as_ref()
+                .map(|checkout| (checkout.path, checkout.id)),
+        )?;
+        let command = terminal_command(
+            home,
+            cwd.as_deref(),
+            Some((&conversation, resume)),
+            Some(&host),
+        );
         Ok(Box::new(ClaudeSession {
-            command: terminal_command(home, cwd.as_deref(), Some((&conversation, resume))),
+            command,
+            host,
             _lock: lock,
             _checkout_guard: None,
         }))
+    }
+
+    fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
+        Some(&ClaudeDelegation)
+    }
+
+    fn activity(&self) -> Option<&dyn ActivityFeed> {
+        Some(&ClaudeActivity)
+    }
+
+    fn handle_hook(&self, input: &mut dyn io::Read) -> io::Result<()> {
+        claude_live::run_hook(input)
     }
 
     fn login_command(&self, home: &Path) -> Result<Command, Unavailable> {
@@ -151,6 +176,8 @@ fn parse_login_state(stdout: &[u8]) -> io::Result<LoginState> {
 
 struct ClaudeSession {
     command: PtyCommand,
+    // Declared before the lock: the live directory goes away first.
+    host: LiveHost,
     _lock: fs::File,
     _checkout_guard: Option<fs::File>,
 }
@@ -158,6 +185,14 @@ struct ClaudeSession {
 impl AgentSession for ClaudeSession {
     fn terminal(&self) -> PtyCommand {
         self.command.clone()
+    }
+
+    fn turn_status(&self) -> crate::live::TurnStatus {
+        self.host.turn_status()
+    }
+
+    fn take_terminal_input(&self) -> Vec<String> {
+        self.host.take_terminal_input()
     }
 
     fn hold_checkout(&mut self, guard: fs::File) {
@@ -225,8 +260,21 @@ fn terminal_command(
     home: &Path,
     cwd: Option<&Path>,
     conversation: Option<(&str, bool)>,
+    live: Option<&LiveHost>,
 ) -> PtyCommand {
     let mut command = PtyCommand::new(PROGRAM).env(CONFIG_DIR, home.as_os_str());
+    if let Some(live) = live {
+        // Hooks report turn state; the MCP server lets this session delegate.
+        command = command
+            .env(LIVE_ENV, live.dir().as_os_str())
+            .env("ANGELOS_AGENT", home.as_os_str())
+            .arg("--settings")
+            .arg(live.settings_path())
+            .arg("--mcp-config")
+            .arg(live.mcp_config_path())
+            .arg("--append-system-prompt")
+            .arg(AGENT_INSTRUCTIONS);
+    }
     for name in AMBIENT_AUTH {
         command = command.env_remove(name);
     }
@@ -296,9 +344,7 @@ mod tests {
         assert_capabilities_are_honest(&adapter);
         for capability in [
             Capability::Usage,
-            Capability::Delegation,
             Capability::ListConversations,
-            Capability::Activity,
             Capability::AutomaticUsageWindow,
         ] {
             assert!(matches!(
@@ -339,12 +385,12 @@ mod tests {
 
         let command = format!(
             "{:?}",
-            terminal_command(home.path(), None, Some((&id, true)))
+            terminal_command(home.path(), None, Some((&id, true)), None)
         );
         assert!(command.contains(&format!("\"--resume\", \"{id}\"")));
         let command = format!(
             "{:?}",
-            terminal_command(home.path(), None, Some((&id, false)))
+            terminal_command(home.path(), None, Some((&id, false)), None)
         );
         assert!(command.contains(&format!("\"--session-id\", \"{id}\"")));
         Ok(())

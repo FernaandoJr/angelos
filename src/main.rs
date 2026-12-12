@@ -35,6 +35,10 @@ fn main() -> io::Result<()> {
         if args.peek().is_some_and(|arg| arg == "serve") {
             return mcp::serve();
         }
+        if args.peek().is_some_and(|arg| arg == "hook") {
+            args.next();
+            return provider::run_hook(args.next().and_then(|id| id.into_string().ok()));
+        }
         return accounts::agent_cli(args);
     }
     let homes = args

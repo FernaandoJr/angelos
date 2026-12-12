@@ -26,6 +26,7 @@ use crate::{
 };
 
 pub(crate) mod claude;
+mod claude_live;
 pub(crate) mod codex;
 
 #[cfg(test)]
@@ -242,6 +243,12 @@ pub trait AgentSession: Send {
         None
     }
 
+    /// Text that other agents delegated to this session. The workspace types it
+    /// into the terminal and submits it; providers with an API never need this.
+    fn take_terminal_input(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     fn completed_turn_at(&self, _checkout: &Path) -> Option<u64> {
         None
     }
@@ -345,6 +352,14 @@ pub trait ProviderAdapter: Send + Sync {
 
     fn activity(&self) -> Option<&dyn ActivityFeed> {
         None
+    }
+
+    /// Handles a CLI hook invocation (`angelos agent hook <provider>`).
+    fn handle_hook(&self, _input: &mut dyn io::Read) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "O provedor não usa hooks.",
+        ))
     }
 
     fn unsupported(&self, capability: Capability) -> Unavailable {
@@ -456,6 +471,26 @@ impl Registry {
         adapter.start_session(request)
     }
 }
+
+/// Entry point of `angelos agent hook <provider>`. Hooks must never disturb the
+/// CLI that runs them, so failures are logged and swallowed.
+pub fn run_hook(provider: Option<String>) -> io::Result<()> {
+    let result = provider
+        .map(ProviderId::new)
+        .ok_or_else(|| io::Error::other("Informe o provedor do hook."))
+        .and_then(|id| Ok(registry().resolve(&id)?.clone()))
+        .and_then(|adapter| adapter.handle_hook(&mut io::stdin()));
+    if let Err(error) = result {
+        crate::diagnostics::event(
+            "provider.hook.failed",
+            serde_json::json!({"error_kind": format!("{:?}", error.kind())}),
+        );
+    }
+    Ok(())
+}
+
+/// Instructions that teach an agent how to use the Angelos MCP tools.
+pub(crate) const AGENT_INSTRUCTIONS: &str = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
 
 /// The registry of built-in adapters.
 pub fn registry() -> &'static Registry {

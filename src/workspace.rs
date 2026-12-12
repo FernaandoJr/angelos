@@ -585,13 +585,27 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                if this.update_in(cx, |this, _, cx| {
+                if this.update_in(cx, |this, window, cx| {
                     let mut changed = false;
                     for state in this.agents.values_mut() {
-                        if let AgentState::Ready { live, turn_status, .. } = state {
+                        if let AgentState::Ready { live, turn_status, terminal, .. } = state {
                             let latest = live.turn_status();
                             changed |= *turn_status != latest;
                             *turn_status = latest;
+                            // Work other agents delegated to a session that has no API:
+                            // type it into the terminal and submit it.
+                            let delegated = live.take_terminal_input();
+                            if !delegated.is_empty() {
+                                let terminal = terminal.clone();
+                                cx.spawn_in(window, async move |_, cx| {
+                                    for text in delegated {
+                                        let _ = terminal.update(cx, |view, cx| view.insert_snippet(&text, cx));
+                                        cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+                                        let _ = terminal.update(cx, |view, cx| view.send_enter(cx));
+                                        cx.background_executor().timer(std::time::Duration::from_millis(600)).await;
+                                    }
+                                }).detach();
+                            }
                         }
                     }
                     if changed {

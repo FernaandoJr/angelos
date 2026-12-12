@@ -292,7 +292,8 @@ mod fake_provider {
         ));
         // Built-in providers are untouched by the registration.
         assert!(registry.supports(&ProviderId::CODEX, Capability::Delegation));
-        assert!(!registry.supports(&ProviderId::CLAUDE, Capability::Delegation));
+        assert!(!registry.supports(&ProviderId::CLAUDE, Capability::Usage));
+        assert!(registry.supports(&ProviderId::CLAUDE, Capability::Delegation));
     }
 
     #[test]

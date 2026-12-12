@@ -69,6 +69,14 @@ impl<T: Transport> TerminalView<T> {
         clipboard.text().is_some_and(|text| self.paste_text(&text, cx))
     }
 
+    /// Presses Enter, for hosts that submit text they inserted themselves.
+    pub fn send_enter(&mut self, cx: &mut Context<Self>) {
+        if self.exited() || self.attachment_pending {
+            return;
+        }
+        self.send_input(b"\r", cx);
+    }
+
     /// Inserts a user-selected snippet without submitting it.
     pub fn insert_snippet(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.exited() || self.attachment_pending {

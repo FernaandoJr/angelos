@@ -81,6 +81,10 @@ enum State {
 pub(crate) struct DelegationControl(Mutex<State>);
 
 impl DelegationControl {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(State::Pending))
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -109,7 +113,7 @@ impl DelegationControl {
         *self.state() = State::Running(turn.into());
     }
 
-    fn cancel(&self) -> io::Result<()> {
+    pub(crate) fn cancel(&self) -> io::Result<()> {
         let mut state = self.state();
         match *state {
             State::Pending | State::Queued => {
@@ -213,7 +217,7 @@ fn queue_delegation(
     let (source, destination) = resolve_destination(params)?;
     let thread = destination.conversation().to_owned();
     let trace = uuid::Uuid::new_v4().to_string();
-    let control = Arc::new(DelegationControl(Mutex::new(State::Pending)));
+    let control = Arc::new(DelegationControl::new());
     let sender = source.name.clone();
     let source_id = source.id.clone();
     let request_id = id.clone();
