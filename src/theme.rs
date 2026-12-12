@@ -12,7 +12,6 @@ pub(crate) const BORDER: u32 = 0x202020;
 pub(crate) const TEXT: u32 = 0xf1f3f7;
 pub(crate) const MUTED: u32 = 0xa3a3a3;
 pub(crate) const PRIMARY: u32 = 0x346bf1;
-pub(crate) const INFO: u32 = 0x60a5fa;
 pub(crate) const SUCCESS: u32 = 0x34d399;
 pub(crate) const WARNING: u32 = 0xfbbf24;
 pub(crate) const ERROR: u32 = 0xf87171;

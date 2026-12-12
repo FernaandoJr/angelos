@@ -2326,14 +2326,6 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn set_primary(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        diagnostics::event("workspace.set_primary", json!({"profile": id}));
-        if self.agent(&id).is_some() {
-            self.layout.primary = Some(id);
-            self.persist(cx);
-        }
-    }
-
     pub(crate) fn toggle_sidebar(&mut self, window: &Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.toggle_sidebar", json!({}));
         if window.viewport_size().width < px(720.) {

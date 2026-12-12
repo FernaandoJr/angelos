@@ -16,13 +16,10 @@ use crate::{
 
 impl Workspace {
     fn usage_account(&self) -> Option<&Account> {
-        let focused = match &self.active {
-            Some(Tab::Agent(id)) => Some(id),
-            _ => self.layout.primary.as_ref(),
-        };
-        focused
-            .and_then(|id| self.agent(id))
-            .or_else(|| self.accounts.first())
+        match &self.active {
+            Some(Tab::Agent(id)) => self.agent(id),
+            _ => None,
+        }
     }
 
     pub(crate) fn usage_bar(&self, cx: &Context<Self>) -> impl IntoElement {

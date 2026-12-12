@@ -15,7 +15,7 @@ use crate::workspace::{
 };
 
 use crate::theme::{
-    BORDER, CANVAS, CHROME, ERROR, HOVER, INFO, MUTED, SELECTED, SUCCESS, SURFACE, TEXT, WARNING,
+    BORDER, CANVAS, CHROME, ERROR, HOVER, MUTED, SELECTED, SUCCESS, SURFACE, TEXT, WARNING,
 };
 
 #[derive(Clone)]
@@ -272,7 +272,6 @@ impl Workspace {
 
     fn sidebar(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let primary = self.layout.primary.as_ref().and_then(|id| self.agent(id));
         let workspace = cx.weak_entity();
         let projects = self.projects.clone();
         let add_project = icon_control("add-project", LucideIcon::Plus, "Adicionar projeto")
@@ -323,26 +322,7 @@ impl Workspace {
             .border_r_1()
             .border_color(rgb(BORDER))
             .when(!compact, |sidebar| {
-                sidebar
-                    .child(div().mx_3().mt_3().mb_3().child(Input::new(&self.search)))
-                    .when_some(primary, |sidebar, account| {
-                        let id = account.id.clone();
-                        sidebar.child(
-                            div()
-                                .mx_3()
-                                .mb_4()
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .bg(rgb(SURFACE))
-                                .child(div().text_xs().text_color(rgb(INFO)).child("Principal"))
-                                .child(control("open-primary", account.name.clone()).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.open_agent(id.clone(), window, cx)
-                                    }),
-                                )),
-                        )
-                    })
+                sidebar.child(div().mx_3().mt_3().mb_3().child(Input::new(&self.search)))
             })
             .child(
                 div()
@@ -742,7 +722,6 @@ impl Workspace {
                     .preferences
                     .default_agent
                     .as_ref()
-                    .or(self.layout.primary.as_ref())
                     .and_then(|id| self.agent(id));
                 row.when_some(default_agent, |row, agent| {
                     let path = checkout.path.clone();
@@ -990,7 +969,6 @@ impl Workspace {
     ) -> impl Fn(PopupMenu) -> PopupMenu + Clone + 'static {
         let id = account.id.clone();
         let pinned = account.pinned;
-        let principal = self.layout.primary.as_ref() == Some(&id);
         let open = self.tabs.contains(&Tab::Agent(id.clone()));
         let weak = cx.entity().downgrade();
         move |popup| {
@@ -1002,21 +980,6 @@ impl Workspace {
                         let _ = weak.update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
                     }
                 }))
-                .item(
-                    PopupMenuItem::new(if principal {
-                        "Principal"
-                    } else {
-                        "Tornar principal"
-                    })
-                    .checked(principal)
-                    .on_click({
-                        let weak = weak.clone();
-                        let id = id.clone();
-                        move |_, _, cx| {
-                            let _ = weak.update(cx, |this, cx| this.set_primary(id.clone(), cx));
-                        }
-                    }),
-                )
                 .item(
                     PopupMenuItem::new(if pinned { "Desafixar aba" } else { "Fixar aba" })
                         .checked(pinned)
@@ -1215,9 +1178,6 @@ impl Workspace {
                                 .child(account.name.clone()),
                         )
                         .child(div().text_xs().text_color(rgb(MUTED)).child("Codex"))
-                        .when(self.layout.primary.as_ref() == Some(id), |header| {
-                            header.child(div().text_xs().text_color(rgb(INFO)).child("Principal"))
-                        })
                         .child(div().flex_1())
                         .when(matches!(status, Some(AgentState::Ready { .. })), |header| {
                             header

@@ -41,7 +41,6 @@ pub struct WorkspaceState {
     pub(crate) git_panel_open: Option<bool>,
     pub(crate) checkout_sessions: Vec<CheckoutSession>,
     pub(crate) active_checkouts: std::collections::HashMap<AccountId, uuid::Uuid>,
-    pub primary: Option<AccountId>,
     pub active: Option<AccountId>,
     pub tabs: Vec<AccountId>,
     pub sidebar_width: Option<f32>,
@@ -81,26 +80,10 @@ pub fn load_workspace(accounts: &[Account]) -> io::Result<WorkspaceState> {
 fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<WorkspaceState> {
     let mut state = match fs::read(root.join("workspace.json")) {
         Ok(bytes) => serde_json::from_slice::<WorkspaceState>(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let primary = legacy_coordinator(root)?.and_then(|value| {
-                accounts
-                    .iter()
-                    .find(|account| {
-                        account.home.as_os_str() == value.as_str() || account.name == value
-                    })
-                    .map(|account| account.id.clone())
-            });
-            WorkspaceState {
-                tabs: primary.iter().cloned().collect(),
-                active: primary.clone(),
-                primary,
-                ..WorkspaceState::default()
-            }
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => WorkspaceState::default(),
         Err(error) => return Err(error),
     };
     let exists = |id: &AccountId| accounts.iter().any(|account| &account.id == id);
-    state.primary = state.primary.filter(exists);
     let mut seen = std::collections::HashSet::new();
     state
         .tabs
@@ -119,25 +102,6 @@ pub fn save_workspace(state: &WorkspaceState) -> io::Result<()> {
     let root = root()?;
     crate::platform::create_data_dir(&root)?;
     write_atomic(&root.join("workspace.json"), &serde_json::to_vec(state)?)
-}
-
-fn legacy_coordinator(root: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(root.join("coordinator")) {
-        Ok(name) => Ok(Some(name)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-pub fn coordinator_name() -> io::Result<Option<String>> {
-    legacy_coordinator(&root()?)
-}
-
-pub fn set_coordinator(account: &Account) -> io::Result<()> {
-    write_atomic(
-        &root()?.join("coordinator"),
-        account.home.to_string_lossy().as_bytes(),
-    )
 }
 
 pub fn accounts() -> io::Result<Vec<Account>> {
@@ -194,9 +158,6 @@ pub fn rename_account(account: &Account, name: &str) -> io::Result<Account> {
             io::ErrorKind::AlreadyExists,
             "Já existe um agente com esse nome.",
         ));
-    }
-    if coordinator_name()?.as_deref() == Some(account.name.as_str()) {
-        set_coordinator(account)?;
     }
     let updated = Account {
         name: name.to_owned(),
@@ -348,24 +309,13 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_primary_and_pinned_accounts() -> io::Result<()> {
+    fn ignores_legacy_coordinator_and_restores_pinned_accounts() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         legacy_account(root.path(), "first", "First", true)?;
         legacy_account(root.path(), "second", "Second", false)?;
-        let coordinator = root.path().join("coordinator");
-        fs::write(&coordinator, "Second")?;
+        fs::write(root.path().join("coordinator"), "Second")?;
         let accounts = read_accounts(root.path())?;
         let state = load_workspace_from(root.path(), &accounts)?;
-        assert_eq!(state.primary.as_deref(), Some("second"));
-        assert_eq!(state.active.as_deref(), Some("second"));
-        assert_eq!(state.tabs, ["second", "first"]);
-
-        fs::write(
-            coordinator,
-            root.path().join("first").to_string_lossy().as_bytes(),
-        )?;
-        let state = load_workspace_from(root.path(), &accounts)?;
-        assert_eq!(state.primary.as_deref(), Some("first"));
         assert_eq!(state.tabs, ["first"]);
         Ok(())
     }
@@ -394,7 +344,6 @@ mod tests {
             scan_workspaces: true,
             active_checkouts: [(checkout.account.clone(), checkout.id)].into(),
             checkout_sessions: vec![checkout.clone()],
-            primary: Some(accounts[1].id.clone()),
             active: Some(accounts[1].id.clone()),
             tabs: vec![
                 "missing".into(),
@@ -421,7 +370,6 @@ mod tests {
         let reloaded = read_accounts(root.path())?;
         assert_eq!(reloaded[1].id, accounts[1].id);
         let restored = load_workspace_from(root.path(), &reloaded)?;
-        assert_eq!(restored.primary, state.primary);
         assert_eq!(restored.active, state.active);
         assert_eq!(restored.selected_project, state.selected_project);
         assert_eq!(restored.selected_checkout, state.selected_checkout);

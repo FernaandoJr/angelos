@@ -544,15 +544,9 @@ impl Workspace {
                 .agent(id)
                 .map(|agent| agent.name.clone())
                 .unwrap_or_else(|| "Conta indisponível".to_owned()),
-            None => self
-                .layout
-                .primary
-                .as_ref()
-                .and_then(|id| self.agent(id))
-                .map(|agent| format!("Principal · {}", agent.name))
-                .unwrap_or_else(|| "Usar principal".to_owned()),
+            None => "Sem agente padrão".to_owned(),
         };
-        let options = std::iter::once((None, "Usar principal".to_owned()))
+        let options = std::iter::once((None, "Sem agente padrão".to_owned()))
             .chain(
                 self.accounts
                     .iter()
