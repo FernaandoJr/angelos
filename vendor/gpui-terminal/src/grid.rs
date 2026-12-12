@@ -185,12 +185,6 @@ impl Grid {
         self.term.grid()[self.point_at(column, row)].hyperlink().map(|link| link.uri().to_owned())
     }
 
-    pub(crate) fn recent_text(&self) -> String {
-        let end = self.term.bottommost_line();
-        let start = Line((end.0 - 119).max(self.term.topmost_line().0));
-        self.term.bounds_to_string(Point::new(start, Column(0)), Point::new(end, self.term.last_column()))
-    }
-
     pub(crate) fn find_text(&mut self, query: &str, backwards: bool) -> Option<(usize, usize)> {
         use alacritty_terminal::term::search::{RegexIter, RegexSearch};
         if query.is_empty() || query.len() > 512 {

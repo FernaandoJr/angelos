@@ -21,20 +21,6 @@ impl<T: Transport> TerminalView<T> {
         found
     }
 
-    pub fn jump_to_live(&mut self, cx: &mut Context<Self>) {
-        self.terminal.with_grid_mut(|grid| { grid.scroll_to_bottom(); });
-        cx.notify();
-    }
-
-    pub fn selected_text(&self) -> Option<String> {
-        self.terminal.with_grid(|grid| grid.selection_text())
-    }
-
-    pub fn copy_recent(&mut self, cx: &mut Context<Self>) {
-        let text = self.terminal.with_grid(|grid| grid.recent_text());
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
-    }
-
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
         let Some(text) = self.terminal.with_grid(|grid| grid.selection_text())
         else {

@@ -980,17 +980,15 @@ impl Workspace {
         self.activate(Tab::Terminal(id), window, cx);
     }
 
-    pub(crate) fn toggle_split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.active.clone() else {
             return;
         };
-        if let Some(index) = self
+        if self
             .split_terminals
             .iter()
-            .position(|(owner, _, _)| owner == &tab)
+            .any(|(owner, _, _)| owner == &tab)
         {
-            self.split_terminals.remove(index);
-            self.activate(tab, window, cx);
             return;
         }
         if self.archive_busy {
@@ -1029,6 +1027,20 @@ impl Workspace {
             Err(error) => self.error = Some(error),
         }
         cx.notify();
+    }
+
+    pub(crate) fn close_split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.clone() else {
+            return;
+        };
+        if let Some(index) = self
+            .split_terminals
+            .iter()
+            .position(|(owner, _, _)| owner == &tab)
+        {
+            self.split_terminals.remove(index);
+            self.activate(tab, window, cx);
+        }
     }
 
     pub(crate) fn set_terminal_size(&mut self, size: Option<u16>, cx: &mut Context<Self>) {
@@ -2061,44 +2073,6 @@ impl Workspace {
                     Ok(_) => {}
                     Err(error) => this.error = Some(error.to_string()),
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn open_terminal_file(
-        &mut self,
-        selection: String,
-        editor: crate::accounts::EditorApp,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        let root = self.layout.selected_checkout.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    let directory = match root {
-                        Some(root) => root,
-                        None => env::current_dir()?,
-                    };
-                    let text = selection.trim().trim_matches(['"', '\'']);
-                    if text.is_empty() || text.contains(['\r', '\n']) {
-                        return Err(io::Error::other(
-                            "Selecione um caminho de arquivo no terminal.",
-                        ));
-                    }
-                    let path = directory.join(text);
-                    if !path.is_file() {
-                        return Err(io::Error::other(
-                            "O arquivo selecionado não foi encontrado.",
-                        ));
-                    }
-                    launch_editor(&editor, &path, &directory)
-                })
-                .await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.error = result.err().map(|error| error.to_string());
                 cx.notify();
             });
         })
