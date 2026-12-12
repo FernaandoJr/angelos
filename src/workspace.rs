@@ -2894,6 +2894,8 @@ impl Workspace {
     }
 
     pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.provider_cli.clear();
+        cx.notify();
         for adapter in provider::registry().adapters() {
             cx.spawn_in(window, async move |this, cx| {
                 let found = cx

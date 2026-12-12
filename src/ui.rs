@@ -1910,12 +1910,24 @@ impl Workspace {
             .filter(|account| registry.resolve(&account.provider).is_err())
             .collect();
         let planned: Vec<_> = crate::provider::catalog::planned(registry).collect();
+        let detecting = registry
+            .adapters()
+            .any(|adapter| !self.provider_cli.contains_key(&adapter.id()));
         div().id("accounts-view").w_full().child(
             div()
                 .max_w(crate::theme::ui_rem(660.))
                 .flex()
                 .flex_col()
                 .gap_6()
+                .when(!detecting, |view| view.child(
+                    div().flex().justify_end().child(
+                        control("refresh-provider-cli", "Verificar CLIs")
+                            .icon(Icon::default().path(LucideIcon::RefreshCw.asset_path()))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.refresh_provider_cli(window, cx);
+                            })),
+                    ),
+                ))
                 .children(
                     registry
                         .adapters()
