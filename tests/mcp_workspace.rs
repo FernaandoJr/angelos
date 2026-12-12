@@ -1,0 +1,140 @@
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+#[test]
+fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let data = fixture
+        .path()
+        .join(if cfg!(windows) { "Angelos" } else { "angelos" });
+    let accounts = data.join("accounts");
+    let sender = accounts.join("sender");
+    let receiver = accounts.join("receiver");
+    for home in [&sender, &receiver] {
+        fs::create_dir_all(home)?;
+        fs::write(
+            home.join("account.json"),
+            json!({"name":home.file_name().unwrap().to_str(), "home":home}).to_string(),
+        )?;
+    }
+    let repo = fixture.path().join("repo");
+    assert!(
+        Command::new("git")
+            .args(["init", "-q", "-b", "topic"])
+            .arg(&repo)
+            .status()?
+            .success()
+    );
+    let root = repo.canonicalize()?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let token = receiver.join("token");
+    fs::write(&token, "fixture")?;
+    fs::write(receiver.join("active-thread"), "current")?;
+    fs::write(
+        receiver.join("angelos-live.json"),
+        json!({
+            "address":format!("ws://{}",listener.local_addr()?), "token_file":token,
+            "checkout":{"root":root,"git_dir":root.join(".git")}
+        })
+        .to_string(),
+    )?;
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut ws = tungstenite::accept(socket).unwrap();
+            loop {
+                let request: Value =
+                    serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+                let method = request["method"].as_str().unwrap();
+                let reply = match method {
+                    "initialize" => json!({}),
+                    "initialized" => continue,
+                    "thread/read" => json!({"thread":{"cwd":root,"status":{"type":"idle"}}}),
+                    "turn/start" => {
+                        assert_eq!(request["params"]["threadId"], "current");
+                        assert!(
+                            request["params"]["input"][0]["text"]
+                                .as_str()
+                                .unwrap()
+                                .contains("ping")
+                        );
+                        json!({"turn":{"id":"turn"}})
+                    }
+                    "thread/turns/list" => {
+                        json!({"data":[{"id":"turn","status":"completed","items":[{"type":"agentMessage","text":"pong"}]}]})
+                    }
+                    _ => panic!("unexpected method {method}"),
+                };
+                ws.send(tungstenite::Message::Text(
+                    json!({"id":request["id"],"result":reply})
+                        .to_string()
+                        .into(),
+                ))
+                .unwrap();
+                if method == "thread/turns/list" {
+                    break;
+                }
+            }
+        }
+    });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env("LOCALAPPDATA", fixture.path())
+        .env("XDG_DATA_HOME", fixture.path())
+        .env("ANGELOS_AGENT", sender)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut input = child.stdin.take().unwrap();
+    let mut call = |name: &str, arguments: Value| -> Value {
+        writeln!(input,"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}})).unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        let result = &reply["result"];
+        if result["isError"] == true {
+            return result.clone();
+        }
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let agents = call("list_agents", json!({}));
+    assert_eq!(agents[0]["branch"], "topic");
+    assert_eq!(agents[0]["agent"], "receiver");
+    assert_eq!(agents[0]["thread_id"], "current");
+    for tool in ["send_to_agent", "queue_delegation"] {
+        let stale = call(
+            tool,
+            json!({"agent":"receiver","message":"ping","thread_id":"old"}),
+        );
+        assert_eq!(stale["isError"], true);
+        let mut result = call(
+            tool,
+            json!({"agent":"receiver","message":"ping","thread_id":agents[0]["thread_id"]}),
+        );
+        for _ in 0..100 {
+            if result.get("delegation_id").is_none() || result["status"] == "completed" {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            result = call(
+                "delegation_status",
+                json!({"delegation_id": result["delegation_id"]}),
+            );
+        }
+        assert_eq!(result["messages"], json!(["pong"]), "{result}");
+    }
+    drop(input);
+    assert!(child.wait()?.success());
+    server.join().unwrap();
+    Ok(())
+}

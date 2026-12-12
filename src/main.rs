@@ -3,15 +3,19 @@ mod assets;
 mod chat;
 mod delegations;
 mod diagnostics;
+mod git;
 mod live;
 mod mcp;
 mod platform;
+mod project_dialog;
+mod projects;
 mod settings;
 mod theme;
 mod ui;
 mod updates;
 mod usage;
 mod usage_ui;
+mod welcome;
 mod workspace;
 
 use std::{env, io, path::PathBuf};
@@ -43,6 +47,10 @@ fn main() -> io::Result<()> {
         ));
     }
 
+    let Some(_window_lock) = platform::acquire_window_lock()? else {
+        diagnostics::event("process.window_already_open", serde_json::json!({}));
+        return Ok(());
+    };
     gpui_kit::application()
         .with_assets(crate::assets::AngelosAssets)
         .run(move |cx| {

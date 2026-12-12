@@ -1,10 +1,50 @@
 # Changelog
 
-## Unreleased
+## v0.0.3
+
+Angelos now organizes repositories, worktrees, and agent conversations into projects. The right-hand Git panel follows the selected workspace.
 
 ### Added
 
 - **Check for updates.** Angelos checks GitHub at startup and shows a notification when a newer stable release is available. Settings shows the installed version and lets you check again or open the release notes.
+- **Projects and worktrees.** Register or clone repositories from the sidebar. Expand a project to see its checkouts and branch names. Select a checkout to open or focus its terminal. Use the project menu to create a worktree or configure its base ref, worktree folder, branch prefix, and external worktree visibility.
+- **Workspace cards.** See the branch, checkout type, and saved agent sessions together. Pick a default agent per project or follow the current primary agent. Click a session to return to that conversation.
+- **Project defaults.** Choose a base ref, worktree directory, branch prefix, and external worktree visibility in General. Project settings can override these defaults. Existing checkouts stay in place.
+- **Worktree creation review.** Give the workspace a display name and review its branch, destination, and source commit before creating it.
+- **Safe clone cancellation.** Clones are prepared in a temporary directory and moved into place only on success. Cancelling keeps the requested destination available for a retry.
+- **Moved repositories.** Locate the original repository at its new path to keep its project and conversation associations. Angelos asks Git to reconnect linked worktrees that remain at their registered paths.
+- **Git changes.** The right sidebar follows the active checkout and refreshes when a Codex turn completes there. Review branch tracking and per-file diffs, stage individual files or all changes, commit the index, fetch remotes, and push the current branch to its upstream.
+- **Workspace archiving.** Archive eligible Angelos-created worktrees individually or after a batch review. The review explains blocked entries, and eligible workspaces can be restored at their original paths with their branch and conversation history.
+- **Optional archive suggestions.** Enable hourly checks globally or per project. A sidebar count opens a fresh review. Only explicit confirmation starts archiving.
+- **Missing workspaces.** Review the branch tip and original destination before recreating a missing managed checkout. Angelos preserves its conversation binding and refuses to overwrite a replacement directory or clear a stale Git registration.
+- **Merged branch cleanup.** Review and remove a merged local branch from an archived workspace while retaining the archived commit and the option to restore the workspace.
+
+### Improved
+
+- Create workspaces, clone repositories, edit project preferences, and review archive or restore actions in centered dialogs.
+- Open and collapse Git with the control on the right edge. The panel targets the selected workspace or the project's primary checkout.
+- The welcome screen links to project and workspace creation and shows workspace navigation shortcuts.
+- Project operations log their stage, elapsed time, and outcome to help diagnose failures.
+
+- The Git panel checks for external edits every ten seconds while open. It shows line counts, binary files, ongoing Git operations, and diverging branches. Write actions recheck the displayed snapshot before running.
+- MCP discovery includes the open thread and Git context when available. Both immediate and queued delegations accept an expected thread ID and reject a changed destination.
+- Git commands on Windows enable long file paths per process. If the checkout root itself exceeds the Git helper limit, Angelos asks for a shorter folder before creating a branch.
+
+- Codex conversations retain separate checkpoints for each account and checkout. The history picker filters results to the active checkout, and delegation verifies the target checkout before sending.
+- The desktop opens a single window per user session, including when launches specify different data directories.
+
+### Fixed
+
+- If a clone finishes before project registration fails, retrying can register the completed repository without overwriting or duplicating it.
+
+### Downloads
+
+- **Windows x64 installer** (`Angelos-0.0.3-Setup.exe`)
+- **Windows x64 portable ZIP** (`Angelos-0.0.3-Windows-x64.zip`)
+- **Linux x64 portable archive** (`Angelos-0.0.3-Linux-x64.tar.gz`), built on Ubuntu 24.04
+- **SHA-256 checksums** (`SHA256SUMS.txt`)
+
+[Compare v0.0.2...v0.0.3](https://github.com/FernaandoJr/angelos/compare/v0.0.2...v0.0.3)
 
 ## v0.0.2
 

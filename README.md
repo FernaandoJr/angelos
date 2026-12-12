@@ -27,11 +27,11 @@ rustup toolchain install 1.100.1 --profile minimal
 RUSTUP_TOOLCHAIN=1.100.1 bash scripts/package-linux.sh
 ```
 
-## Publicação
+## Releasing
 
-O workflow **Windows and Linux release** testa e empacota as duas plataformas. Dispare-o manualmente para validar os artefatos. Uma tag `v<versão>` correspondente ao `Cargo.toml` cria um rascunho de release após as duas builds, com um arquivo SHA-256 para os três pacotes. As mudanças de cada versão ficam no [changelog](CHANGELOG.md).
+After merging the release PR into `main`, push a tag such as `v0.0.3` on the release commit. The tag must match the version in `Cargo.toml`. Only pushes of `v*` tags trigger the **Windows and Linux release** workflow. After both builds pass, the workflow creates a draft with the Windows installer, the Windows and Linux portable packages, and their SHA-256 checksums.
 
-Prepare as notas de cada versão em inglês no changelog e use o mesmo texto no GitHub Release. Comece com um resumo curto e organize as mudanças em **Added**, **Improved**, **Fixed** e **Downloads**. Descreva o comportamento que mudou e liste os pacotes disponíveis com o arquivo de checksums.
+Write the release notes in English in the [changelog](CHANGELOG.md) and use the same text in the GitHub Release. Start with a short summary, then use **Added**, **Improved**, **Fixed**, and **Downloads**. Explain what changed and list the available packages and checksums.
 
 ## Licença
 

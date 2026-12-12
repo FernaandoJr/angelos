@@ -33,6 +33,7 @@ pub struct TerminalView<T> {
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
+    host_shortcut:               Option<fn(&gpui_kit::Keystroke) -> bool>,
 }
 
 impl<T: Transport> TerminalView<T> {
@@ -57,7 +58,14 @@ impl<T: Transport> TerminalView<T> {
                scroll_remainder: 0.,
                exit_reported: false,
                _pump: pump,
+               host_shortcut: None,
                _keys: keys }
+    }
+
+    /// Reserve selected keystrokes for the host application's key bindings.
+    pub fn with_host_shortcuts(mut self, predicate: fn(&gpui_kit::Keystroke) -> bool) -> Self {
+        self.host_shortcut = Some(predicate);
+        self
     }
 
     /// While the view has focus, its keystrokes come to it before the app's
@@ -72,7 +80,10 @@ impl<T: Transport> TerminalView<T> {
               if !focus.is_focused(window) {
                   return;
               }
-              let taken = view.update(cx, |view, cx| view.handle_key(&event.keystroke, cx))
+              let taken = view.update(cx, |view, cx| {
+                                    !view.host_shortcut.is_some_and(|test| test(&event.keystroke))
+                                        && view.handle_key(&event.keystroke, cx)
+                                })
                               .unwrap_or(false);
               if taken {
                   cx.stop_propagation();

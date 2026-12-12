@@ -7,7 +7,7 @@ use std::{
     process::{Child, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime},
@@ -38,12 +38,43 @@ struct Endpoint {
     token_file: PathBuf,
     #[serde(default)]
     tracked: bool,
+    #[serde(default)]
+    checkout: Option<CheckoutIdentity>,
+    #[serde(default)]
+    workspace_session: Option<Uuid>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct CheckoutIdentity {
+    root: PathBuf,
+    git_dir: PathBuf,
+}
+
+impl CheckoutIdentity {
+    fn capture(path: &Path) -> io::Result<Self> {
+        let repo = crate::git::Repository::discover(path)?;
+        Ok(Self {
+            root: repo.root,
+            git_dir: repo.git_dir,
+        })
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        let current = Self::capture(&self.root)?;
+        if current.root != self.root || current.git_dir != self.git_dir {
+            return Err(io::Error::other("O checkout da delegação mudou."));
+        }
+        Ok(())
+    }
 }
 
 type Approvals = Mutex<HashMap<String, Option<&'static str>>>;
+static COMPLETED_TURN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub struct LiveSession {
+    pub(crate) checkout_guard: Option<fs::File>,
     approvals: Arc<Approvals>,
+    completed_turn: Arc<AtomicU64>,
     server: Child,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
@@ -52,16 +83,30 @@ pub struct LiveSession {
     endpoint: Endpoint,
     token: String,
     resume_thread: Option<String>,
+    cwd: Option<PathBuf>,
     terminal_address: String,
     relay: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     _profile_lock: fs::File,
 }
 
 impl LiveSession {
+    pub(crate) fn completed_turn_at(&self, checkout: &Path) -> Option<u64> {
+        self.cwd
+            .as_deref()
+            .filter(|cwd| {
+                *cwd == checkout
+                    || checkout
+                        .to_str()
+                        .is_some_and(|path| same_recorded_path(path, cwd))
+            })
+            .map(|_| self.completed_turn.load(Ordering::Relaxed))
+    }
+
     pub fn start_with_thread(
         home: &Path,
         options: &[String],
         thread: Option<&str>,
+        checkout: Option<(&Path, uuid::Uuid, &[PathBuf])>,
     ) -> io::Result<Self> {
         diagnostics::event(
             "codex.session.start",
@@ -107,9 +152,16 @@ impl LiveSession {
             address,
             token_file,
             tracked: true,
+            workspace_session: checkout.map(|(_, id, _)| id),
+            checkout: checkout
+                .map(|(path, _, _)| CheckoutIdentity::capture(path))
+                .transpose()?,
         };
 
         let mut command = accounts::codex(home);
+        if let Some((cwd, _, _)) = checkout {
+            command.current_dir(cwd);
+        }
         command
             .args([
                 "app-server",
@@ -133,17 +185,22 @@ impl LiveSession {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000);
         }
-        let mut server = command.spawn()?;
+        let server = command.spawn()?;
         diagnostics::event(
             "codex.server.spawned",
             json!({"profile": diagnostics::profile(home), "server_pid": server.id()}),
         );
         #[cfg(windows)]
-        let job = attach_server_job(&server).inspect_err(|_| {
-            let _ = server.kill();
-            let _ = server.wait();
-        })?;
+        let (server, job) = {
+            let mut server = server;
+            let job = crate::platform::attach_kill_on_close_job(&server).inspect_err(|_| {
+                let _ = server.kill();
+                let _ = server.wait();
+            })?;
+            (server, job)
+        };
         let mut live = Self {
+            checkout_guard: None,
             approvals: Arc::default(),
             server,
             #[cfg(windows)]
@@ -153,8 +210,10 @@ impl LiveSession {
             endpoint,
             token,
             resume_thread: None,
+            cwd: checkout.map(|(cwd, _, _)| cwd.to_owned()),
             terminal_address,
             relay: None,
+            completed_turn: Arc::new(AtomicU64::new(0)),
             _profile_lock: profile_lock,
         };
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -180,20 +239,39 @@ impl LiveSession {
             }
         };
         drop(startup);
+        let checkpoint = checkpoint_path(home, checkout.map(|(_, id, _)| id));
+        let mut relocate_thread = None;
         let saved = match thread {
             Some(id) => Some(id.trim().to_owned()),
-            None => read_thread_id(&home.join(LAST_THREAD))?,
+            None => read_thread_id(&checkpoint)?,
         };
         live.resume_thread = match saved {
             Some(id) => {
-                rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
+                let response = rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
                     .map_err(|error| {
                         io::Error::other(format!(
                             "A conversa {id} está indisponível. Tente novamente ou escolha uma conversa existente. {error}"
                         ))
                     })?;
+                if let Some((cwd, _, previous_paths)) = checkout {
+                    if !thread_in_checkout(&response["thread"], cwd) {
+                        let old_cwd = response["thread"]["cwd"].as_str();
+                        if read_thread_id(&checkpoint)?.as_ref() == Some(&id)
+                            && previous_paths.iter().any(|path| {
+                                old_cwd.is_some_and(|old| same_recorded_path(old, path))
+                            })
+                        {
+                            relocate_thread = Some(id.clone());
+                        } else {
+                            return Err(io::Error::other(
+                                "A conversa pertence a outro checkout ou seu diretório está indisponível.",
+                            ));
+                        }
+                    }
+                }
                 Some(id)
             }
+            None if checkout.is_some() => None,
             None => {
                 let latest = rpc.call("thread/list", json!({
                     "limit":20, "sortKey":"updated_at", "sourceKinds":["cli","vscode","appServer"]
@@ -225,9 +303,23 @@ impl LiveSession {
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_signal = stopped.clone();
         let approvals = live.approvals.clone();
+        let completed_turn = live.completed_turn.clone();
+        let cwd = live.cwd.clone();
         let task = std::thread::Builder::new()
             .name("angelos-codex-relay".into())
-            .spawn(move || run_relay(relay_listener, &relay, &home, &stop_signal, &approvals))?;
+            .spawn(move || {
+                run_relay(
+                    relay_listener,
+                    &relay,
+                    &home,
+                    &checkpoint,
+                    cwd.as_deref(),
+                    relocate_thread.as_deref(),
+                    &stop_signal,
+                    &approvals,
+                    &completed_turn,
+                )
+            })?;
         live.relay = Some((stopped, task));
         diagnostics::event(
             "codex.session.ready",
@@ -252,48 +344,15 @@ impl LiveSession {
             .arg(&self.terminal_address)
             .arg("--remote-auth-token-env")
             .arg(TOKEN_ENV);
+        let command = match &self.cwd {
+            Some(path) => command.cwd(path),
+            None => command,
+        };
         match &self.resume_thread {
             Some(thread) => command.arg("resume").arg(thread),
             None => command,
         }
     }
-}
-
-#[cfg(windows)]
-fn attach_server_job(child: &Child) -> io::Result<std::os::windows::io::OwnedHandle> {
-    use std::{
-        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-        ptr,
-    };
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    };
-
-    // The unnamed job handle belongs to this Angelos process and isn't inherited.
-    let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-    if job.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // A non-null CreateJobObjectW result is an owned kernel handle.
-    let job = unsafe { OwnedHandle::from_raw_handle(job) };
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // The limit structure lives through the call and both handles remain owned here.
-    unsafe {
-        if SetInformationJobObject(
-            job.as_raw_handle(),
-            JobObjectExtendedLimitInformation,
-            ptr::from_ref(&limits).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        ) == 0
-            || AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(job)
 }
 
 impl Drop for LiveSession {
@@ -324,7 +383,11 @@ pub struct Conversation {
     pub title: String,
 }
 
-pub(crate) fn prepare_history_switch(home: &Path, target: &str) -> io::Result<bool> {
+pub(crate) fn prepare_history_switch(
+    home: &Path,
+    target: &str,
+    checkout: Option<&Path>,
+) -> io::Result<bool> {
     let endpoint = live_endpoint(home)?;
     let _guard = endpoint.binding_lock()?;
     let current = endpoint.active_thread()?;
@@ -332,6 +395,16 @@ pub(crate) fn prepare_history_switch(home: &Path, target: &str) -> io::Result<bo
         return Ok(false);
     }
     let mut rpc = Rpc::connect(&endpoint)?;
+    if let Some(checkout) = checkout {
+        let checkout = checkout.canonicalize()?;
+        let response = rpc.call(
+            "thread/read",
+            json!({"threadId":target,"includeTurns":false}),
+        )?;
+        if !thread_in_checkout(&response["thread"], &checkout) {
+            return Err(io::Error::other("A conversa pertence a outro checkout."));
+        }
+    }
     if thread_is_active(&mut rpc, &current)? {
         return Err(io::Error::other(
             "Aguarde o turno terminar antes de trocar de conversa.",
@@ -342,7 +415,8 @@ pub(crate) fn prepare_history_switch(home: &Path, target: &str) -> io::Result<bo
     Ok(true)
 }
 
-pub fn list_conversations(home: &Path) -> io::Result<Vec<Conversation>> {
+pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Vec<Conversation>> {
+    let checkout = checkout.map(Path::canonicalize).transpose()?;
     let mut titles = HashMap::new();
     match fs::File::open(home.join("session_index.jsonl")) {
         Ok(file) => {
@@ -391,6 +465,12 @@ pub fn list_conversations(home: &Path) -> io::Result<Vec<Conversation>> {
                 continue;
             };
             let metadata = &row["payload"];
+            if checkout
+                .as_deref()
+                .is_some_and(|path| !thread_in_checkout(metadata, path))
+            {
+                continue;
+            }
             let (Some(id), Some(timestamp)) =
                 (metadata["id"].as_str(), metadata["timestamp"].as_str())
             else {
@@ -467,18 +547,82 @@ impl Endpoint {
 
 // A connection-scoped observation preserves which conversation the visible client
 // selected, even if the server keeps other threads loaded.
+fn checkpoint_path(home: &Path, checkout: Option<uuid::Uuid>) -> PathBuf {
+    match checkout {
+        Some(id) => home.join(format!("angelos-workspace-{id}")),
+        None => home.join(LAST_THREAD),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_checkpoints_and_checkout_identity_are_separate() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().canonicalize()?;
+    let first = checkpoint_path(&root, Some(uuid::Uuid::new_v4()));
+    let second = checkpoint_path(&root, Some(uuid::Uuid::new_v4()));
+    assert_ne!(first, second);
+    assert_ne!(first, checkpoint_path(&root, None));
+    assert!(thread_in_checkout(&json!({"cwd": root}), &root));
+    assert!(!thread_in_checkout(
+        &json!({"cwd": root.join("missing")}),
+        &root
+    ));
+    Ok(())
+}
+
+fn thread_in_checkout(thread: &Value, cwd: &Path) -> bool {
+    thread["cwd"]
+        .as_str()
+        .map(Path::new)
+        .and_then(|path| path.canonicalize().ok())
+        .as_deref()
+        == Some(cwd)
+}
+
+pub(crate) fn same_recorded_path(recorded: &str, expected: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        fn dos_path(path: &str) -> String {
+            let path = path.replace('/', "\\");
+            if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+                return format!(r"\\{unc}");
+            }
+            path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
+        }
+        Path::new(&dos_path(recorded)) == Path::new(&dos_path(&expected.to_string_lossy()))
+    }
+    #[cfg(not(windows))]
+    {
+        Path::new(recorded) == expected
+    }
+}
+
 fn run_relay(
     listener: TcpListener,
     endpoint: &Endpoint,
     home: &Path,
+    checkpoint: &Path,
+    cwd: Option<&Path>,
+    relocate_thread: Option<&str>,
     stopped: &AtomicBool,
     approvals: &Approvals,
+    completed_turn: &AtomicU64,
 ) {
     while !stopped.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                if let Err(error) = relay_terminal(stream, endpoint, home, stopped, approvals)
-                    && !stopped.load(Ordering::Acquire)
+                if let Err(error) = relay_terminal(
+                    stream,
+                    endpoint,
+                    home,
+                    checkpoint,
+                    cwd,
+                    relocate_thread,
+                    stopped,
+                    approvals,
+                    completed_turn,
+                ) && !stopped.load(Ordering::Acquire)
                 {
                     diagnostics::event(
                         "codex.relay.error",
@@ -508,8 +652,12 @@ fn relay_terminal(
     stream: TcpStream,
     endpoint: &Endpoint,
     home: &Path,
+    checkpoint_path: &Path,
+    cwd: Option<&Path>,
+    relocate_thread: Option<&str>,
     stopped: &AtomicBool,
     approvals: &Approvals,
+    completed_turn: &AtomicU64,
 ) -> io::Result<()> {
     let bearer = format!(
         "Bearer {}",
@@ -542,13 +690,12 @@ fn relay_terminal(
 
     let mut selection_requests = Vec::new();
     let mut selected: Option<TrackedThread> = None;
-    let checkpoint_path = home.join(LAST_THREAD);
     let mut checkpoint_id = None;
     let mut next_checkpoint = None;
     while !stopped.load(Ordering::Acquire) {
-        if let Some(message) = read_frame(&mut terminal)? {
+        if let Some(mut message) = read_frame(&mut terminal)? {
             log_frame(home, "to_codex", &message);
-            if let Some(request) = json_frame(&message)
+            if let Some(mut request) = json_frame(&message)
                 && matches!(
                     request["method"].as_str(),
                     Some("thread/start" | "thread/resume" | "thread/fork")
@@ -558,6 +705,13 @@ fn relay_terminal(
                 let _guard = endpoint.binding_lock()?;
                 endpoint.clear_binding()?;
                 selection_requests.push(id.clone());
+                if let (Some(thread), Some(cwd)) = (relocate_thread, cwd)
+                    && request["method"] == "thread/resume"
+                    && request["params"]["threadId"] == thread
+                {
+                    request["params"]["cwd"] = json!(cwd);
+                    message = Message::Text(request.to_string().into());
+                }
             }
             if !forward_frame(&mut server, message)? {
                 break;
@@ -583,7 +737,9 @@ fn relay_terminal(
                 {
                     selection_requests.remove(index);
                     let record = &response["result"]["thread"];
-                    if let Some(id) = record["id"].as_str() {
+                    if let Some(id) = record["id"].as_str()
+                        && cwd.is_none_or(|cwd| thread_in_checkout(record, cwd))
+                    {
                         if let Some(path) = record["path"]
                             .as_str()
                             .map(Path::new)
@@ -604,6 +760,10 @@ fn relay_terminal(
                         thread.checkpoint(&checkpoint_path)?;
                         selected = Some(thread);
                         next_checkpoint = None;
+                    } else if record["id"].is_string() {
+                        selected = None;
+                        checkpoint_id = None;
+                        next_checkpoint = None;
                     }
                     if selection_requests.is_empty()
                         && let Some(thread) = &selected
@@ -623,6 +783,10 @@ fn relay_terminal(
                     && response["params"]["threadId"] == thread.id
                 {
                     record_activity(endpoint, &response["params"]);
+                    if response["method"] == "turn/completed" {
+                        let sequence = COMPLETED_TURN_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
+                        completed_turn.store(sequence, Ordering::Relaxed);
+                    }
                     thread.checkpoint(&checkpoint_path)?;
                     if !thread.checkpointed {
                         next_checkpoint = Some(Instant::now());
@@ -973,6 +1137,41 @@ pub(crate) struct Destination {
 }
 
 impl Destination {
+    pub(crate) fn context(&self) -> io::Result<Value> {
+        let mut info =
+            json!({"thread_id": self.thread, "workspace_session": self.endpoint.workspace_session});
+        if let Some(checkout) = &self.endpoint.checkout {
+            checkout.validate()?;
+            let repo = crate::git::Repository::discover(&checkout.root)?;
+            let rows = repo.checkouts()?;
+            let row = rows
+                .iter()
+                .find(|row| row.path.canonicalize().as_ref().ok() == Some(&checkout.root))
+                .ok_or_else(|| io::Error::other("Checkout indisponível."))?;
+            info["repository"] = json!(
+                rows.first()
+                    .and_then(|row| row.path.file_name())
+                    .and_then(|name| name.to_str())
+            );
+            info["branch"] = json!(
+                row.branch
+                    .as_deref()
+                    .map(|branch| branch.trim_start_matches("refs/heads/"))
+            );
+            info["head"] = json!(row.head);
+        }
+        Ok(info)
+    }
+
+    pub(crate) fn check_thread(&self, expected: Option<&str>) -> io::Result<()> {
+        if expected.is_some_and(|id| id != self.thread) {
+            return Err(io::Error::other(
+                "A conversa do agente mudou. Consulte list_agents novamente.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn capture(home: &Path) -> io::Result<Self> {
         let endpoint = live_endpoint(home)?;
         let _binding = endpoint.binding_lock()?;
@@ -1003,12 +1202,24 @@ pub(crate) fn send_to(
     } = destination;
     diagnostics::event(
         "delegation.route",
-        json!({"profile": profile, "thread": thread, "sender": sender, "message_bytes": body.len()}),
+        json!({"profile": profile, "thread": thread, "workspace_session": endpoint.workspace_session, "sender": sender, "message_bytes": body.len()}),
     );
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut rpc = Rpc::connect_until(&endpoint, deadline)?;
     let binding = endpoint.binding_lock()?;
     let (binding, ticket) = wait_to_send(&endpoint, &mut rpc, &thread, binding, control)?;
+    if let Some(checkout) = &endpoint.checkout {
+        checkout.validate()?;
+        let response = rpc.call(
+            "thread/read",
+            json!({"threadId":thread,"includeTurns":false}),
+        )?;
+        if !thread_in_checkout(&response["thread"], &checkout.root) {
+            return Err(io::Error::other(
+                "A conversa de destino pertence a outro checkout.",
+            ));
+        }
+    }
     if let Some(control) = control {
         control.begin_send().inspect_err(|_| {
             diagnostics::event("delegation.cancelled", json!({"thread": thread}))
@@ -1266,4 +1477,29 @@ mod tests {
         assert_eq!(fs::read_to_string(&marker)?, "new-thread");
         Ok(())
     }
+}
+#[test]
+fn history_is_filtered_by_checkout() -> io::Result<()> {
+    let data = tempfile::tempdir()?;
+    let sessions = data.path().join("sessions");
+    let first = data.path().join("first");
+    let second = data.path().join("second");
+    for path in [&sessions, &first, &second] {
+        fs::create_dir(path)?;
+    }
+    for (id, cwd) in [("one", &first), ("two", &second)] {
+        fs::write(
+            sessions.join(format!("rollout-{id}.jsonl")),
+            json!({
+                "type": "session_meta",
+                "payload": {"id": id, "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z"}
+            })
+            .to_string(),
+        )?;
+    }
+    let history = list_conversations(data.path(), Some(&first))?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].id, "one");
+    assert_eq!(list_conversations(data.path(), None)?.len(), 2);
+    Ok(())
 }
