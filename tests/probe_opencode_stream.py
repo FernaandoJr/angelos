@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 from threading import Thread
 
-from probe_acp import create_session, probe, request
+from probe_acp import probe, request
 
 
 class LocalBackend(BaseHTTPRequestHandler):
@@ -38,8 +38,26 @@ class LocalBackend(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def run_turn(process, frames, checkout):
-    session = create_session(process, frames, checkout)
+def run_turn(process, frames, checkout, model):
+    setup = request(process, frames, 2, "session/new", {
+        "cwd": str(checkout), "mcpServers": [],
+    })["result"]
+    session = setup["sessionId"]
+    selector = next(option for option in setup["configOptions"] if option.get("category") == "model")
+    expected_model = f"fixture/{model}"
+    choices = [
+        item["value"]
+        for option in selector["options"]
+        for item in option.get("options", [option])
+    ]
+    if set(choices) != {"fixture/default-model", expected_model} or selector["currentValue"] != "fixture/default-model":
+        raise RuntimeError(f"Unexpected profile model selector: {selector}")
+    updated = request(process, frames, 3, "session/set_config_option", {
+        "sessionId": session, "configId": selector["id"], "value": expected_model,
+    })["result"]
+    current = next(option["currentValue"] for option in updated["configOptions"] if option["id"] == selector["id"])
+    if current != expected_model:
+        raise RuntimeError(f"Model selection returned {current}, expected {expected_model}")
     chunks = []
 
     def receive(frame):
@@ -50,7 +68,7 @@ def run_turn(process, frames, checkout):
                 raise RuntimeError("Received text for the wrong ACP conversation")
             chunks.append(update["content"]["text"])
 
-    result = request(process, frames, 3, "session/prompt", {
+    result = request(process, frames, 4, "session/prompt", {
         "sessionId": session, "prompt": [{"type": "text", "text": "fixture prompt"}],
     }, receive)
     if result.get("result", {}).get("stopReason") != "end_turn" or "resposta de teste" not in "".join(chunks):
@@ -77,14 +95,14 @@ if __name__ == "__main__":
                     model = f"model-{name}"
                     key = f"fixture-key-{name}"
                     config = {
-                        "model": f"fixture/{model}", "enabled_providers": ["fixture"],
+                        "model": "fixture/default-model", "enabled_providers": ["fixture"],
                         "provider": {"fixture": {
                             "npm": "@ai-sdk/openai-compatible",
                             "options": {"baseURL": f"http://127.0.0.1:{server.server_port}/v1", "apiKey": key},
-                            "models": {model: {"name": model}},
+                            "models": {model: {"name": model}, "default-model": {"name": "Default"}},
                         }},
                     }
-                    probe(command, profile, checkout, lambda p, f: run_turn(p, f, checkout), config)
+                    probe(command, profile, checkout, lambda p, f: run_turn(p, f, checkout, model), config)
                 expected = [
                     ("/v1/chat/completions", f"Bearer fixture-key-{name}", f"model-{name}")
                     for name in ("a", "b")
