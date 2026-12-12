@@ -126,8 +126,7 @@ impl Workspace {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .py(crate::theme::ui_rem(18.))
-                    .px(crate::theme::ui_rem(10.))
+                    .p(crate::theme::spacing::PAGE_INSET)
                     .child(
                         div()
                             .size(px(73.))

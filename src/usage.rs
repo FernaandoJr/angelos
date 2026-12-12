@@ -13,7 +13,7 @@ use crate::{accounts, diagnostics};
 
 const LIMIT_FILE: &str = "angelos-rate-limits.json";
 const TOKEN_FILE: &str = "angelos-token-usage.json";
-const REFRESH_SECONDS: u64 = 60;
+pub(crate) const REFRESH_SECONDS: u64 = 60;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,9 +79,17 @@ impl Limits {
 
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct ProfileUsage {
+    pub(crate) identity: Option<AccountIdentity>,
     pub(crate) limits: Option<Limits>,
     pub(crate) tokens: Option<TokenUsage>,
     pub(crate) error: Option<String>,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AccountIdentity {
+    pub(crate) email: String,
+    pub(crate) plan_type: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -119,6 +127,7 @@ pub(crate) fn now() -> u64 {
 
 pub(crate) fn read(home: &Path, thread: Option<&str>) -> ProfileUsage {
     ProfileUsage {
+        identity: None,
         limits: read_file(home, LIMIT_FILE),
         tokens: thread
             .and_then(|id| read_file::<BTreeMap<String, TokenUsage>>(home, TOKEN_FILE)?.remove(id)),
@@ -133,6 +142,18 @@ fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> Option<
 }
 
 pub(crate) fn refresh(home: &Path, manual: bool) -> io::Result<()> {
+    refresh_with(home, manual, crate::live::read_rate_limits)
+}
+
+pub(crate) fn refresh_inactive(home: &Path, manual: bool) -> io::Result<()> {
+    refresh_with(home, manual, crate::live::read_inactive_profile_limits)
+}
+
+fn refresh_with(
+    home: &Path,
+    manual: bool,
+    read_limits: impl FnOnce(&Path) -> io::Result<Value>,
+) -> io::Result<()> {
     if !manual
         && read_file::<Limits>(home, LIMIT_FILE)
             .is_some_and(|value| now().saturating_sub(value.observed_at) < REFRESH_SECONDS)
@@ -140,7 +161,7 @@ pub(crate) fn refresh(home: &Path, manual: bool) -> io::Result<()> {
         return Ok(());
     }
     let started = std::time::Instant::now();
-    let result = crate::live::read_rate_limits(home).and_then(|response| {
+    let result = read_limits(home).and_then(|response| {
         let snapshot = response["rateLimitsByLimitId"]
             .get("codex")
             .unwrap_or(&response["rateLimits"]);

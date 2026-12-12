@@ -9,6 +9,13 @@ const LATEST: &str = "https://api.github.com/repos/FernaandoJr/angelos/releases/
 const RELEASES: &str = "https://github.com/FernaandoJr/angelos/releases";
 const MAX_RESPONSE: u64 = 512 * 1024;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateCheckSource {
+    Startup,
+    Settings,
+    ProfileMenu,
+}
+
 #[derive(Default)]
 pub(crate) enum UpdateCheck {
     #[default]

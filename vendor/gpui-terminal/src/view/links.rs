@@ -111,12 +111,13 @@ impl<T: Transport> TerminalView<T> {
             .as_f32()
             .clamp(0., (size.columns as f32 * metrics.width - width).max(0.));
         let y = position.y.as_f32();
-        let top = if y >= 76. {
-            y - 76.
+        const MENU_HEIGHT: f32 = 80.;
+        let top = if y >= MENU_HEIGHT {
+            y - MENU_HEIGHT
         } else {
             y + metrics.height
         };
-        let top = top.clamp(0., (size.rows as f32 * metrics.height - 70.).max(0.));
+        let top = top.clamp(0., (size.rows as f32 * metrics.height - MENU_HEIGHT).max(0.));
         let theme = Theme::global(cx);
         let muted = theme.muted_foreground;
         let border = theme.border;
@@ -152,8 +153,7 @@ impl<T: Transport> TerminalView<T> {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .px_1()
-                        .pb_1()
+                        .p_1()
                         .border_b_1()
                         .border_color(border)
                         .child(
@@ -197,8 +197,7 @@ impl<T: Transport> TerminalView<T> {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .px_1()
-                        .py_1()
+                        .p_1()
                         .cursor_pointer()
                         .hover(move |item| item.bg(hover))
                         .child(link_icon(LucideIcon::ExternalLink, muted))
