@@ -399,7 +399,9 @@ pub trait ProviderAdapter: Send + Sync {
     /// Finds the CLI and reads its version for display.
     fn detect(&self) -> Result<CliInfo, Unavailable> {
         let path = self.locate()?;
-        let mut command = Command::new(&path);
+        let (program, script) = cli_invocation(&path);
+        let mut command = Command::new(program);
+        command.args(script);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -430,12 +432,21 @@ fn find_npm_cli(shim: &str, entry: &str) -> Option<PathBuf> {
 }
 
 fn terminal_for_cli(path: &Path) -> gpui_terminal::PtyCommand {
+    let (program, script) = cli_invocation(path);
+    let terminal = gpui_terminal::PtyCommand::new(program);
+    match script {
+        Some(script) => terminal.arg(script),
+        None => terminal,
+    }
+}
+
+fn cli_invocation(path: &Path) -> (PathBuf, Option<&Path>) {
     #[cfg(windows)]
     if path.extension().is_some_and(|ext| ext == "js") {
         let node = find_in_path("node.exe").unwrap_or_else(|| PathBuf::from("node.exe"));
-        return gpui_terminal::PtyCommand::new(node).arg(path);
+        return (node, Some(path));
     }
-    gpui_terminal::PtyCommand::new(path)
+    (path.to_owned(), None)
 }
 
 pub fn find_in_path(program: &str) -> Option<PathBuf> {

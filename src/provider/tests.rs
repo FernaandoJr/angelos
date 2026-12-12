@@ -74,6 +74,25 @@ fn builtin_adapters_advertise_only_what_they_implement() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires npm-installed Qwen Code, Gemini CLI, and Node on PATH"]
+fn native_windows_npm_profiles_report_versions() {
+    let registry = Registry::builtin();
+    for provider in ["qwen-code", "gemini-cli"] {
+        let id = ProviderId::from_static(provider);
+        let cli = registry.resolve(&id).unwrap().detect().unwrap();
+        assert_eq!(cli.path.extension(), Some(std::ffi::OsStr::new("js")));
+        assert!(
+            cli.version
+                .as_deref()
+                .is_some_and(|version| semver::Version::parse(version).is_ok()),
+            "Unexpected CLI version for {provider}: {:?}",
+            cli.version
+        );
+    }
+}
+
 /// A third provider defined entirely in this file. Registering it must be
 /// enough for the shared account, session, delegation and usage flows: nothing
 /// below edits Codex, Claude, workspace routing or the Providers screen.
