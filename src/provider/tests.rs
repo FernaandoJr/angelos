@@ -74,6 +74,58 @@ fn builtin_adapters_advertise_only_what_they_implement() {
     }
 }
 
+#[test]
+fn dotenv_guard_rejects_a_checkout_before_creating_a_session_binding() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let checkout = root.path().join("checkout");
+    fs::create_dir(&checkout)?;
+    #[cfg(unix)]
+    let launch_path = {
+        let alias = tempfile::tempdir()?;
+        std::os::unix::fs::symlink(&checkout, alias.path().join("alias"))?;
+        alias
+    };
+    #[cfg(unix)]
+    let checkout_for_launch = launch_path.path().join("alias");
+    #[cfg(not(unix))]
+    let checkout_for_launch = checkout.clone();
+    let registry = Registry::builtin();
+    let scope = uuid::Uuid::new_v4();
+    for (id, directory) in [("qwen-code", ".qwen"), ("gemini-cli", ".gemini")] {
+        let id = ProviderId::from_static(id);
+        let adapter = registry.resolve(&id)?;
+        let account = crate::accounts::create_account(&registry, root.path(), &id, directory)?;
+        let config = checkout.join(directory);
+        fs::create_dir(&config)?;
+        fs::write(config.join(".env"), b"TEST_FIXTURE=1")?;
+        let error = adapter
+            .start_session(
+                SessionRequest {
+                    account: &account,
+                    conversation: None,
+                    checkout: Some(CheckoutRequest {
+                        path: &checkout_for_launch,
+                        id: scope,
+                        previous: &[],
+                    }),
+                    executable: Path::new("angelos"),
+                },
+                Path::new(adapter.executable()),
+            )
+            .err()
+            .expect("workspace dotenv must block launch");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(error.to_string().contains(directory));
+        assert!(
+            !account
+                .home
+                .join(format!("angelos-{id}-{scope}.json"))
+                .exists()
+        );
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 #[ignore = "requires npm-installed Qwen Code, Gemini CLI, and Node on PATH"]
