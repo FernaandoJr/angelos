@@ -99,25 +99,31 @@ fn configure_hook(path: &Path) -> io::Result<()> {
         .or_insert_with(|| json!({}))
         .as_object_mut()
         .ok_or_else(invalid)?;
-    let start = hooks
-        .entry("SessionStart")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or_else(invalid)?;
     let command = if cfg!(windows) {
         "if ($env:ANGELOS_GEMINI_RUNTIME) { & $env:ANGELOS_GEMINI_EXECUTABLE agent hook gemini-cli }"
     } else {
         "if [ -n \"${ANGELOS_GEMINI_RUNTIME:-}\" ]; then \"$ANGELOS_GEMINI_EXECUTABLE\" agent hook gemini-cli; fi"
     };
     let hook = json!({"name": HOOK_NAME, "type": "command", "command": command, "timeout": 5000});
-    if start.iter().any(|group| {
-        group["hooks"]
-            .as_array()
-            .is_some_and(|entries| entries.contains(&hook))
-    }) {
+    let mut changed = false;
+    for event in ["SessionStart", "BeforeAgent"] {
+        let entries = hooks
+            .entry(event)
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(invalid)?;
+        if !entries.iter().any(|group| {
+            group["hooks"]
+                .as_array()
+                .is_some_and(|entries| entries.contains(&hook))
+        }) {
+            entries.push(json!({"hooks": [hook]}));
+            changed = true;
+        }
+    }
+    if !changed {
         return Ok(());
     }
-    start.push(json!({"hooks": [hook]}));
     crate::accounts::write_atomic(path, &serde_json::to_vec_pretty(&settings)?)
 }
 
@@ -138,7 +144,10 @@ fn record_conversation(runtime: &Path, input: &mut dyn Read) -> io::Result<()> {
         hook_event_name: String,
     }
     let hook: Hook = serde_json::from_reader(input.take(64 * 1024))?;
-    if hook.hook_event_name != "SessionStart" {
+    if !matches!(
+        hook.hook_event_name.as_str(),
+        "SessionStart" | "BeforeAgent"
+    ) {
         return Ok(());
     }
     let checkout: PathBuf = serde_json::from_slice(&fs::read(runtime.join("checkout.json"))?)?;
@@ -148,10 +157,11 @@ fn record_conversation(runtime: &Path, input: &mut dyn Read) -> io::Result<()> {
             "Workspace do hook Gemini inválido.",
         ));
     }
-    crate::accounts::write_atomic(
-        &runtime.join("conversation"),
-        hook.session_id.to_string().as_bytes(),
-    )?;
+    let marker = runtime.join("conversation");
+    let id = hook.session_id.to_string();
+    if fs::read_to_string(&marker).ok().as_deref() != Some(id.as_str()) {
+        crate::accounts::write_atomic(&marker, id.as_bytes())?;
+    }
     Ok(())
 }
 
@@ -357,8 +367,8 @@ mod tests {
         )?;
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
-        for (id, cwd) in [(first, &checkout), (second, &checkout)] {
-            let input = json!({"session_id": id, "cwd": cwd, "hook_event_name": "SessionStart"});
+        for (id, event) in [(first, "SessionStart"), (second, "BeforeAgent")] {
+            let input = json!({"session_id": id, "cwd": checkout, "hook_event_name": event});
             record_conversation(fixture.path(), &mut input.to_string().as_bytes())?;
         }
         let input = json!({"session_id": first, "cwd": other, "hook_event_name": "SessionStart"});

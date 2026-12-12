@@ -179,9 +179,9 @@ process.stdout.write("{}");
         callback = ('if ($env:ANGELOS_GEMINI_RUNTIME) { & $env:ANGELOS_GEMINI_EXECUTABLE agent hook gemini-cli }'
                     if os.name == "nt" else
                     'if [ -n "${ANGELOS_GEMINI_RUNTIME:-}" ]; then "$ANGELOS_GEMINI_EXECUTABLE" agent hook gemini-cli; fi')
-        config["hooks"]["SessionStart"][0]["hooks"].append({
-            "name": "angelos-session-observer", "type": "command", "command": callback, "timeout": 5000,
-        })
+        hook = {"name": "angelos-session-observer", "type": "command", "command": callback, "timeout": 5000}
+        # Observe SessionStart with the fixture and qualify the compiled callback on BeforeAgent.
+        config["hooks"]["BeforeAgent"] = [{"hooks": [hook]}]
     if os.name == "nt":
         return {**hook_env, "ComSpec": str(Path(os.environ["SystemRoot"]) /
                 "System32/WindowsPowerShell/v1.0/powershell.exe")}
