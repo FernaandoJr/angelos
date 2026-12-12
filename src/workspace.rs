@@ -17,6 +17,7 @@ use crate::{
 };
 
 const CODEX_PROMPT_INPUT: gpui_terminal::PromptInput = gpui_terminal::PromptInput {
+    bordered_prompt_background: Some(0x3b3b3b),
     newline: if cfg!(windows) { b"\x1b\r" } else { b"\n" },
     bracket_multiline_paste: true,
     accept_file_paths: true,
@@ -1301,6 +1302,11 @@ impl Workspace {
 
     fn terminal_view_style(&self, cx: &App) -> gpui_terminal::TerminalStyle {
         let mut style = crate::theme::terminal_style(self.layout.terminal_font_size, cx);
+        style.link_click = match self.layout.terminal_link_click {
+            accounts::TerminalLinkClick::Menu => gpui_terminal::LinkClick::Menu,
+            accounts::TerminalLinkClick::Open => gpui_terminal::LinkClick::Open,
+            accounts::TerminalLinkClick::Modifier => gpui_terminal::LinkClick::Modifier,
+        };
         style.clipboard_writes = self.layout.terminal_clipboard_writes;
         style
     }
@@ -2576,7 +2582,7 @@ impl Workspace {
         }
     }
 
-    fn show_settings_page(
+    pub(crate) fn show_settings_page(
         &mut self,
         page: SettingsPage,
         window: &mut Window,

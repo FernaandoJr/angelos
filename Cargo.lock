@@ -3096,6 +3096,7 @@ version = "0.4.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
+ "gpui-icons",
  "gpui-kit",
  "libc",
  "parking_lot",

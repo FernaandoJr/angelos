@@ -1272,6 +1272,19 @@ impl Workspace {
                             div().size(px(14.)).rounded_sm().bg(rgb(color))
                         })))
                 })
+                .child(setting_row("Ao clicar em um link", "Ctrl+clique abre direto no navegador.")
+                    .child(div().flex().flex_wrap().gap_1().children([
+                        ("Mostrar opções", crate::accounts::TerminalLinkClick::Menu),
+                        ("Abrir direto", crate::accounts::TerminalLinkClick::Open),
+                        ("Exigir Ctrl", crate::accounts::TerminalLinkClick::Modifier),
+                    ].into_iter().map(|(label, mode)| {
+                        crate::ui::action_button(label).small().ghost().label(label)
+                            .selected(self.layout.terminal_link_click == mode)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.layout.terminal_link_click = mode;
+                                this.apply_terminal_preferences(cx);
+                            }))
+                    }))))
                 .child(setting_row("Clipboard do terminal (OSC 52)", "Permite que programas no terminal copiem texto para o sistema.")
                     .child(choice("terminal-osc52", self.layout.terminal_clipboard_writes)
                         .on_click(cx.listener(|this, _, _, cx| {

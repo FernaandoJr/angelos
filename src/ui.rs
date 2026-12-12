@@ -65,6 +65,11 @@ impl Render for Workspace {
         let workspace = div()
             .key_context("Angelos")
             .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &gpui_terminal::OpenLinkSettings, window, cx| {
+                    this.show_settings_page(crate::settings::SettingsPage::Terminal, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &SplitTerminalRight, window, cx| {
                 this.open_split_terminal(SplitDirection::Right, window, cx)
             }))

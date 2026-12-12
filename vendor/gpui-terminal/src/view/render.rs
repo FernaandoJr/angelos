@@ -4,6 +4,7 @@
 //! font enumeration. Cell measurement is memoised on the view.
 
 use alacritty_terminal::term::cell::Flags;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     Styled, Window, canvas, div, px, rgb,
@@ -26,7 +27,7 @@ impl<T: Transport> Render for TerminalView<T> {
         }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
-        let rows = self.terminal.with_grid(|grid| rows(grid, &colors));
+        let rows = self.terminal.with_grid(|grid| rows(grid, &colors, self.prompt_input.and_then(|input| input.bordered_prompt_background), self.hover_link));
         let view = cx.weak_entity();
         #[cfg(windows)]
         let native_input = (self.focus.clone(), super::native_input::NativeInput(view.clone()));
@@ -53,12 +54,14 @@ impl<T: Transport> Render for TerminalView<T> {
         #[cfg(not(windows))]
         let preedit: Option<Div> = None;
 
+        let link_menu = self.link_popover(cx);
         div().relative()
              .flex()
              .flex_col()
              .size_full()
              .overflow_hidden()
              .track_focus(&self.focus)
+             .when(self.hover_link.is_some(), |pane| pane.cursor_pointer())
              .font_family(self.style.font_family.clone())
              .text_size(self.style.font_size)
              // Rows exactly one measured cell tall, whatever line height the
@@ -78,11 +81,12 @@ impl<T: Transport> Render for TerminalView<T> {
              }))
              .child(fit)
              .children(rows.into_iter().map(|spans| {
-                 div().flex().flex_row().w_full().children(spans.into_iter().map(|span| {
+                 div().flex().flex_row().w_full().h(px(metrics.height)).flex_shrink_0().children(spans.into_iter().map(|span| {
                      render_span(span, metrics.width, &self.style, _window)
                  }))
              }))
              .children(preedit)
+             .children(link_menu)
              .children(self.input_error.iter().map(|error| {
                  div().absolute().bottom_0().right_0().max_w_full().px_2().py_1()
                      .bg(rgb(0x583039)).text_color(rgb(0xffffff)).child(error.clone())
@@ -96,6 +100,7 @@ struct Span {
     cells:      usize,
     ascii:      bool,
     horizontal_rule: bool,
+    hovered: bool,
     foreground: u32,
     background: u32,
     flags:      Flags,
@@ -103,11 +108,47 @@ struct Span {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, colors: &TerminalPalette) -> Vec<Vec<Span>> {
+fn rows(grid: &Grid, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>) -> Vec<Vec<Span>> {
     let cursor = grid.cursor_in_view();
     let selection = grid.selection_range();
-    (0..grid.size().rows).map(|row| row_spans(grid, row, cursor, selection, colors))
-                         .collect()
+    let prompt = prompt_background.and_then(|background| {
+        let (_, cursor_row) = cursor?;
+        if grid.display_offset() != 0 {
+            return None;
+        }
+        let rule = |row| {
+            let text = grid.row_text(row);
+            let text = text.trim();
+            text.starts_with('─')
+                && text.chars().take(8).count() == 8
+                && text.chars().all(|ch| ch == '─')
+        };
+        let top = (0..cursor_row).rev().find(|&row| rule(row))?;
+        let bottom = (cursor_row + 1..grid.size().rows).find(|&row| rule(row))?;
+        let opening = grid.row_text(top + 1);
+        opening.trim_start().starts_with('›').then_some((top..=bottom, background))
+    });
+    (0..grid.size().rows).map(|row| {
+        let mut palette = *colors;
+        if let Some((range, background)) = &prompt
+            && range.contains(&row)
+        {
+            if row == *range.start() || row == *range.end() {
+                return vec![Span {
+                    text: String::new(),
+                    cells: grid.size().columns,
+                    ascii: true,
+                    horizontal_rule: false,
+                    hovered: false,
+                    foreground: colors.foreground,
+                    background: *background,
+                    flags: Flags::empty(),
+                }];
+            }
+            palette.background = *background;
+        }
+        row_spans(grid, row, cursor, selection, &palette, hover.filter(|(_, y)| *y == row).and_then(|(x, _)| super::links::link_at(grid, x, row).map(|link| link.columns)))
+    }).collect()
 }
 
 /// A cell's foreground and background: its own, inverted when it asks to
@@ -137,7 +178,7 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
 }
 
 fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
-              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette)
+              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>)
               -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     for (column, cell) in grid.row_cells(row).enumerate() {
@@ -152,6 +193,8 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                                                    Some((column, row)) == cursor,
                                                    selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
                                                    colors);
+        let hovered = hover.as_ref().is_some_and(|range| range.contains(&column));
+        let foreground = if hovered { 0x91bcff } else { foreground };
         let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
         let ascii = cell.c.is_ascii() && cells == 1 && cell.zerowidth().is_none();
         let horizontal_rule = cell.c == '─' && cells == 1 && cell.zerowidth().is_none();
@@ -177,7 +220,8 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                 if ascii && span.ascii
                    && span.foreground == foreground
                    && span.background == background
-                   && span.flags == cell.flags =>
+                   && span.flags == cell.flags
+                   && span.hovered == hovered =>
             {
                 span.text.push(cell.c);
                 span.cells += cells;
@@ -191,6 +235,7 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                                    cells,
                                    ascii,
                                    horizontal_rule,
+                                   hovered,
                                    foreground,
                                    background,
                                    flags: cell.flags });
@@ -244,7 +289,7 @@ fn render_span(span: Span, cell_width: f32, style: &super::TerminalStyle, window
     if span.flags.contains(Flags::ITALIC) {
         element = element.italic();
     }
-    if span.flags
+    if span.hovered || span.flags
            .intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE)
     {
         element = element.underline();

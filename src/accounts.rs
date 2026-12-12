@@ -30,6 +30,15 @@ pub(crate) enum UsageDisplay {
     Used,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TerminalLinkClick {
+    #[default]
+    Menu,
+    Open,
+    Modifier,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
@@ -38,6 +47,7 @@ pub struct WorkspaceState {
     pub(crate) project_defaults: crate::projects::ProjectPreferences,
     pub(crate) scan_workspaces: bool,
     pub(crate) open_in_apps: Vec<EditorApp>,
+    pub(crate) terminal_link_click: TerminalLinkClick,
     pub(crate) terminal_clipboard_writes: bool,
     pub(crate) terminal_snippets: Vec<TerminalSnippet>,
     pub(crate) git_panel_open: Option<bool>,
@@ -346,6 +356,7 @@ mod tests {
         let state = WorkspaceState {
             selected_project: Some(checkout.project),
             selected_checkout: Some(checkout.path.clone()),
+            terminal_link_click: TerminalLinkClick::Modifier,
             terminal_clipboard_writes: true,
             terminal_snippets: vec![TerminalSnippet {
                 id: uuid::Uuid::new_v4(),
@@ -390,6 +401,7 @@ mod tests {
         assert_eq!(reloaded[1].id, accounts[1].id);
         let restored = load_workspace_from(root.path(), &reloaded)?;
         assert!(restored.terminal_clipboard_writes);
+        assert_eq!(restored.terminal_link_click, TerminalLinkClick::Modifier);
         assert_eq!(
             restored.terminal_snippets[0].project,
             Some(checkout.project)

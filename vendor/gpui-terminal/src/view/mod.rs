@@ -8,6 +8,7 @@
 
 mod entity;
 mod input;
+mod links;
 mod metrics;
 pub(crate) mod palette;
 mod render;
@@ -15,8 +16,9 @@ mod style;
 #[cfg(test)]
 mod tests;
 
+pub use links::OpenLinkSettings;
 pub use entity::{PromptInput, TerminalView};
-pub use style::{TerminalPalette, TerminalStyle};
+pub use style::{LinkClick, TerminalPalette, TerminalStyle};
 
 #[cfg(windows)]
 mod native_input;

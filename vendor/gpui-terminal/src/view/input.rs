@@ -166,6 +166,10 @@ impl<T: Transport> TerminalView<T> {
     /// binding on the focus path - a framework's Tab, a host's Ctrl-C copy -
     /// can't take a key the program should get.
     pub(super) fn handle_key(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if keystroke.key == "escape" && self.link_menu.take().is_some() {
+            cx.notify();
+            return true;
+        }
         match clipboard_chord(keystroke, cfg!(target_os = "macos")) {
             Some(Clipboard::Copy) => {
                 self.copy_selection(cx);
@@ -261,19 +265,17 @@ impl<T: Transport> TerminalView<T> {
                                cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.stop_selection_scroll();
-        self.opening_link = false;
+        self.link_menu = None;
         self.pending_mouse_click = None;
-        if !event.modifiers.shift && (event.modifiers.control || event.modifiers.platform)
-            && let Some((column, row)) = self.cell_at(event.position)
-            && let Some(url) = self.terminal.with_grid(|grid| grid.hyperlink_at(column, row))
-            && (url.starts_with("https://") || url.starts_with("http://"))
-            && !url.contains(char::is_whitespace)
+        self.link_press = None;
+        let direct = event.modifiers.control || event.modifiers.platform;
+        if event.click_count == 1 && !event.modifiers.shift && !event.modifiers.alt
+            && (direct || self.style.link_click != super::LinkClick::Modifier)
+            && let Some(url) = self.link_at(event.position)
         {
-            self.selecting = false;
-            self.opening_link = true;
-            cx.open_url(&url);
-            return;
+            self.link_press = Some((event.position, url, direct));
         }
+        cx.notify();
         self.selecting = event.modifiers.shift || event.click_count > 1 || !self.mouse_reporting();
         if self.selecting {
             if let Some((column, row)) = self.cell_at(event.position) {
@@ -290,7 +292,18 @@ impl<T: Transport> TerminalView<T> {
     pub(super) fn on_left_up(&mut self, event: &MouseUpEvent, _window: &mut Window,
                              cx: &mut Context<Self>) {
         self.stop_selection_scroll();
-        if std::mem::take(&mut self.opening_link) {
+        if let Some((_, url, direct)) = self.link_press.take()
+            && self.link_at(event.position).as_ref() == Some(&url)
+        {
+            self.pending_mouse_click = None;
+            self.selecting = false;
+            self.terminal.with_grid_mut(|grid| grid.clear_selection());
+            if direct || self.style.link_click == super::LinkClick::Open {
+                cx.open_url(&url);
+            } else {
+                self.link_menu = Some((event.position - self.origin, url));
+            }
+            cx.notify();
             return;
         }
         self.selecting = false;
@@ -307,11 +320,18 @@ impl<T: Transport> TerminalView<T> {
     pub(super) fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window,
                                 cx: &mut Context<Self>) {
         if !event.dragging() {
+            let hover = self.link_at(event.position).and_then(|_| self.cell_at(event.position));
+            if hover != self.hover_link {
+                self.hover_link = hover;
+                cx.notify();
+            }
             return;
         }
-        let Some((column, row)) = self.cell_at(event.position) else {
-            return;
-        };
+        self.hover_link = None;
+        let Some((column, row)) = self.cell_at(event.position) else { return };
+        if self.link_press.as_ref().is_some_and(|(origin, _, _)| self.cell_at(*origin) != Some((column, row))) {
+            self.link_press = None;
+        }
         if let Some(origin) = self.pending_mouse_click
             && let Some((start_column, start_row)) = self.cell_at(origin)
             && (start_column, start_row) != (column, row)
@@ -458,7 +478,7 @@ impl<T: Transport> TerminalView<T> {
 
     /// The cell under a window position, or `None` before the first frame
     /// has measured one.
-    fn cell_at(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
+    pub(super) fn cell_at(&self, position: Point<Pixels>) -> Option<(usize, usize)> {
         let metrics = self.metrics?;
         Some(metrics.cell_at(position - self.origin, self.terminal.size()))
     }

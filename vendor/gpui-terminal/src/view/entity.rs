@@ -14,6 +14,7 @@ use crate::{Result, Terminal, TerminalEvent, Transport};
 /// Input capabilities of a CLI prompt, supplied by the application.
 #[derive(Clone, Copy)]
 pub struct PromptInput {
+    pub bordered_prompt_background: Option<u32>,
     pub newline: &'static [u8],
     pub bracket_multiline_paste: bool,
     pub accept_file_paths: bool,
@@ -47,7 +48,9 @@ pub struct TerminalView<T> {
     pub(super) drag_scroll: Option<Task<()>>,
     pub(super) drag_scroll_edge: Option<(i32, usize)>,
     pub(super) pending_mouse_click: Option<Point<Pixels>>,
-    pub(super) opening_link: bool,
+    pub(super) link_press: Option<(Point<Pixels>, String, bool)>,
+    pub(super) link_menu: Option<(Point<Pixels>, String)>,
+    pub(super) hover_link: Option<(usize, usize)>,
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
@@ -91,7 +94,9 @@ impl<T: Transport> TerminalView<T> {
                drag_scroll: None,
                drag_scroll_edge: None,
                pending_mouse_click: None,
-               opening_link: false,
+               link_press: None,
+               link_menu: None,
+               hover_link: None,
                exit_reported: false,
                _pump: pump,
                #[cfg(windows)]
