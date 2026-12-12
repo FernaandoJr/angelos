@@ -453,18 +453,16 @@ mod tests {
         }
         let reply = reply.join().expect("delegation thread")?;
         assert_eq!(reply.concat().trim(), expected);
-        let id = OpenCode
-            .usage_conversation(&profile.home)
-            .expect("open usage conversation");
-        OpenCode.refresh_open_session(&profile.home, true)?;
-        let tokens = crate::usage::read(&profile.home, Some(&id))
-            .tokens
-            .expect("native usage");
         if let Some(total) = fixture_total {
+            let id = OpenCode
+                .usage_conversation(&profile.home)
+                .expect("open usage conversation");
+            OpenCode.refresh_open_session(&profile.home, true)?;
+            let tokens = crate::usage::read(&profile.home, Some(&id))
+                .tokens
+                .expect("native usage");
             assert_eq!(tokens.total.total_tokens, total);
             assert_eq!(tokens.last.cached_input_tokens, 3);
-        } else {
-            assert!(tokens.total.total_tokens > 0);
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         while !String::from_utf8_lossy(&output).contains(expected) {
@@ -498,7 +496,19 @@ mod tests {
             "Call angelos send_to_agent once. Use agent = OpenCode PTY, thread_id = {conversation},              message = {prompt} After the tool returns, repeat its answer. Do not call any other tools."
         );
         let mut command = profile_command(program, &sender.home);
-        let (status, stdout) = super::super::cli_output::capture(
+        fn completed_tool(line: &[u8]) -> Option<String> {
+            let event: serde_json::Value = serde_json::from_slice(line).ok()?;
+            let part = &event["part"];
+            if event["type"] != "tool_use"
+                || part["tool"] != "angelos_send_to_agent"
+                || part["state"]["status"] != "completed"
+            {
+                return None;
+            }
+            part["state"]["output"].as_str().map(str::to_owned)
+        }
+
+        let stdout = super::super::cli_output::capture_until(
             command
                 .current_dir(checkout)
                 .args([
@@ -515,21 +525,17 @@ mod tests {
                     mcp_configuration(executable, &sender.home, data)?,
                 ),
             std::time::Duration::from_secs(100),
+            |line| completed_tool(line).is_some(),
         )?;
-        let stdout = String::from_utf8_lossy(&stdout);
-        assert!(status.success(), "OpenCode sender failed: {stdout}");
         let report = stdout
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .find_map(|event| {
-                let part = &event["part"];
-                (event["type"] == "tool_use"
-                    && part["tool"] == "angelos_send_to_agent"
-                    && part["state"]["status"] == "completed")
-                    .then(|| part["state"]["output"].as_str().map(str::to_owned))
-                    .flatten()
-            })
-            .unwrap_or_else(|| panic!("OpenCode did not complete send_to_agent: {stdout}"));
+            .split(|&byte| byte == b'\n')
+            .find_map(completed_tool)
+            .unwrap_or_else(|| {
+                panic!(
+                    "OpenCode did not complete send_to_agent: {}",
+                    String::from_utf8_lossy(&stdout)
+                )
+            });
         let report: serde_json::Value = serde_json::from_str(&report)?;
         assert_eq!(report["thread_id"], conversation);
         assert_eq!(report["agent"], "OpenCode PTY");

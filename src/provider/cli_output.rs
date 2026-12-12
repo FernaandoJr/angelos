@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read},
+    io::{self, BufRead, BufReader, Read},
     process::{Command, ExitStatus, Stdio},
     sync::mpsc,
     thread,
@@ -12,6 +12,24 @@ pub(super) fn capture(
     command: &mut Command,
     timeout: Duration,
 ) -> io::Result<(ExitStatus, Vec<u8>)> {
+    let (status, output) = capture_output(command, timeout, None)?;
+    Ok((status.expect("capture waits for exit"), output))
+}
+
+#[cfg(test)]
+pub(super) fn capture_until(
+    command: &mut Command,
+    timeout: Duration,
+    matches: fn(&[u8]) -> bool,
+) -> io::Result<Vec<u8>> {
+    capture_output(command, timeout, Some(matches)).map(|(_, output)| output)
+}
+
+fn capture_output(
+    command: &mut Command,
+    timeout: Duration,
+    matches: Option<fn(&[u8]) -> bool>,
+) -> io::Result<(Option<ExitStatus>, Vec<u8>)> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -41,35 +59,60 @@ pub(super) fn capture(
     let reader = thread::Builder::new()
         .name("angelos-cli-output".into())
         .spawn(move || {
-            let mut bytes = Vec::new();
-            let result = stdout
-                .take(MAX_OUTPUT + 1)
-                .read_to_end(&mut bytes)
-                .and_then(|size| {
-                    if size as u64 > MAX_OUTPUT {
-                        Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "A saída da CLI é grande demais.",
-                        ))
-                    } else {
-                        Ok(bytes)
+            let result = (|| {
+                let mut output = Vec::new();
+                let mut input = BufReader::new(stdout.take(MAX_OUTPUT + 1));
+                if let Some(matches) = matches {
+                    loop {
+                        let start = output.len();
+                        if input.read_until(b'\n', &mut output)? == 0 {
+                            break;
+                        }
+                        if matches(&output[start..]) && output.len() as u64 <= MAX_OUTPUT {
+                            return Ok((true, output));
+                        }
                     }
-                });
+                } else {
+                    input.read_to_end(&mut output)?;
+                }
+                if output.len() as u64 > MAX_OUTPUT {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "A saída da CLI é grande demais.",
+                    ));
+                }
+                Ok((false, output))
+            })();
             let _ = send.send(result);
         });
     let time_limit = || io::Error::new(io::ErrorKind::TimedOut, "A CLI não respondeu a tempo.");
     let result = (|| {
         reader?;
         let deadline = Instant::now() + timeout;
+        let mut output = None;
         loop {
-            if let Some(status) = child.try_wait()? {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                let bytes = receive
-                    .recv_timeout(remaining)
-                    .map_err(|_| time_limit())??;
-                return Ok((status, bytes));
+            if output.is_none()
+                && let Ok(message) = receive.try_recv()
+            {
+                let (matched, bytes) = message?;
+                if matched {
+                    return Ok((None, bytes));
+                }
+                output = Some(bytes);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
+            if let Some(status) = child.try_wait()? {
+                let bytes = match output {
+                    Some(bytes) => bytes,
+                    None => {
+                        receive
+                            .recv_timeout(remaining)
+                            .map_err(|_| time_limit())??
+                            .1
+                    }
+                };
+                return Ok((Some(status), bytes));
+            }
             if remaining.is_zero() {
                 return Err(time_limit());
             }
@@ -107,5 +150,21 @@ fn cli_capture_preserves_exit_status_and_bounds_slow_commands() -> io::Result<()
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert!(start.elapsed() < Duration::from_secs(4));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn cli_capture_until_stops_after_observing_the_requested_record() -> io::Result<()> {
+    #[cfg(windows)]
+    let (shell, flag, task) = ("cmd.exe", "/C", "echo ready & ping -n 10 127.0.0.1 >nul");
+    #[cfg(not(windows))]
+    let (shell, flag, task) = ("/bin/sh", "-c", "echo ready; sleep 10");
+    let output = capture_until(
+        Command::new(shell).args([flag, task]),
+        Duration::from_secs(3),
+        |line| line.starts_with(b"ready"),
+    )?;
+    assert!(output.starts_with(b"ready"));
     Ok(())
 }

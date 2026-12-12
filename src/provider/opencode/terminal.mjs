@@ -103,8 +103,9 @@ export default {
                             return await completedReply(url.searchParams.get("session"),
                                 url.searchParams.get("message"));
                         }
-                    } catch {
-                        return new Response(null, { status: 502 });
+                    } catch (error) {
+                        const status = error?.name === "TimeoutError" ? 504 : 502;
+                        return new Response(null, { status });
                     }
                 }
                 if (request.method !== "POST" || path !== "/submit") {
