@@ -86,6 +86,7 @@ def main():
                     qwen_home = Path(env["QWEN_HOME"])
                     (qwen_home / "settings.json").write_text(json.dumps({
                         "security": {"auth": {"selectedType": "openai"}},
+                        "mcpServers": json.loads(config)["mcpServers"],
                     }), encoding="utf-8")
                     (qwen_home / ".env").write_text(
                         f"OPENAI_API_KEY={env['OPENAI_API_KEY']}\n"
@@ -96,7 +97,7 @@ def main():
                     server.mcp_result = False
                     session = str(uuid4())
                     saved_launch = command + ["--telemetry=false", "--approval-mode", "plan",
-                                              "--mcp-config", config, "--output-format", "stream-json",
+                                              "--output-format", "stream-json",
                                               "--prompt", "fixture prompt"]
                     check_turn(server, saved_launch + ["--session-id", session],
                                checkout, persisted_env, session, route)
@@ -107,8 +108,16 @@ def main():
                                                       "--session-id", str(uuid4())], checkout, persisted_env)
                     if bare.returncode == 0 or "Missing API key" not in bare.stdout or server.received:
                         raise RuntimeError("Expected bare mode to skip the saved key before a model call")
-                print("Qwen MCP worked with explicit auth. Saved auth worked in normal mode, "
-                      "but the configured MCP call did not reach Angelos. Bare mode skipped the saved key.")
+                    listed = launch_cli(command + ["mcp", "list"], checkout, persisted_env)
+                    if listed.returncode or not any(
+                        "angelos" in line.lower() and "connected" in line.lower()
+                        and "disconnected" not in line.lower()
+                        for line in listed.stdout.splitlines()
+                    ):
+                        raise RuntimeError(f"Qwen did not discover the saved MCP server: {listed.stdout}\n{listed.stderr}")
+                print("Qwen listed the saved Angelos MCP server as connected in both profiles. "
+                      "Normal plan-mode turns used saved auth without delivering the tool call. "
+                      "Bare mode skipped the saved key.")
         finally:
             server.shutdown()
             worker.join()
