@@ -29,7 +29,7 @@ impl ProviderAdapter for CodexAdapter {
     fn icon(&self) -> IconSource {
         IconSource {
             path: "icons/angelos-openai.svg",
-            bytes: None,
+            bytes: Some(include_bytes!("../../assets/openai.svg")),
         }
     }
 

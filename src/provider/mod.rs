@@ -25,6 +25,7 @@ use crate::{
     usage::AccountIdentity,
 };
 
+pub(crate) mod claude;
 pub(crate) mod codex;
 
 #[cfg(test)]
@@ -40,6 +41,7 @@ pub struct ProviderId(Cow<'static, str>);
 
 impl ProviderId {
     pub const CODEX: Self = Self::from_static("codex");
+    pub const CLAUDE: Self = Self::from_static("claude");
 
     pub const fn from_static(id: &'static str) -> Self {
         Self(Cow::Borrowed(id))
@@ -317,6 +319,7 @@ pub trait ProviderAdapter: Send + Sync {
     }
 
     /// Prepares the live session for switching to `target`; `true` means restart it.
+    /// Part of the conversation history feature (`ListConversations`).
     fn prepare_conversation_switch(
         &self,
         _home: &Path,
@@ -395,7 +398,10 @@ pub struct Registry {
 impl Registry {
     pub fn builtin() -> Self {
         let mut registry = Self::default();
-        for adapter in [Arc::new(codex::CodexAdapter) as Arc<dyn ProviderAdapter>] {
+        for adapter in [
+            Arc::new(codex::CodexAdapter) as Arc<dyn ProviderAdapter>,
+            Arc::new(claude::ClaudeAdapter),
+        ] {
             registry
                 .register(adapter)
                 .expect("built-in provider ids are unique");

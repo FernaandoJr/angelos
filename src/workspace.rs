@@ -3179,7 +3179,7 @@ impl Workspace {
                     let result = cx
                         .background_spawn(async move {
                             provider::registry()
-                                .require(&provider, Capability::ResumeConversation)
+                                .require(&provider, Capability::ListConversations)
                                 .map_err(io::Error::from)
                                 .and_then(|adapter| {
                                     adapter.prepare_conversation_switch(&home, &target, checkout.as_deref())
