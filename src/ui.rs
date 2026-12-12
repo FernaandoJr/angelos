@@ -39,6 +39,9 @@ impl Render for Workspace {
                 .text_color(rgb(TEXT))
                 .child(self.title_bar(cx))
                 .child(div().flex_1().min_h_0().child(self.settings_view(page, cx)))
+                .when(!self.layout.hide_usage_bar, |root| {
+                    root.child(self.usage_bar(cx))
+                })
                 .into_any_element();
         }
         let compact = if window.viewport_size().width < px(720.) {
@@ -1402,13 +1405,15 @@ impl Workspace {
                                 }),
                         )
                         .child(
-                            action_button((
-                                ElementId::from("check-profile"),
-                                SharedString::from(id.clone()),
-                            ))
-                            .label("Testar perfil")
-                            .small()
-                            .ghost()
+                            icon_control(
+                                (
+                                    ElementId::from("check-profile"),
+                                    SharedString::from(id.clone()),
+                                ),
+                                LucideIcon::RefreshCw,
+                                "Testar perfil",
+                            )
+                            .tooltip("Testar perfil")
                             .on_click(cx.listener({
                                 let id = id.clone();
                                 move |this, _, window, cx| {
