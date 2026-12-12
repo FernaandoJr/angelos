@@ -1546,10 +1546,6 @@ impl Destination {
     }
 }
 
-pub fn send(home: &Path, sender: &str, body: &str) -> io::Result<Vec<String>> {
-    send_to(Destination::capture(home)?, sender, body, None)
-}
-
 pub(crate) fn send_to(
     destination: Destination,
     sender: &str,

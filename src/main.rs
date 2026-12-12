@@ -9,6 +9,7 @@ mod git;
 mod live;
 mod mcp;
 mod platform;
+mod provider;
 mod project_dialog;
 mod projects;
 mod settings;

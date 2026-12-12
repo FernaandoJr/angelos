@@ -12,7 +12,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::accounts::{Account, AccountId, Provider};
+use crate::accounts::{Account, AccountId};
+use crate::provider::ProviderId;
 use crate::automatic_window::{self, Outcome};
 use crate::live::TurnStatus;
 use crate::settings::SettingsPage;
@@ -1388,7 +1389,7 @@ impl Workspace {
                 let title = div().min_w_0().max_w(TITLE_WIDTH).truncate().child(name.clone());
                 let label = match account {
                     Some(account) => provider_title(
-                        account.provider(),
+                        &account.provider,
                         self.agent_turn_status(&account.id),
                         title,
                     ),
@@ -2246,22 +2247,23 @@ fn profile_avatar(name: &str, photo: Option<std::sync::Arc<Image>>, size: Rems) 
     }
 }
 
-fn provider_icon(provider: Provider) -> Icon {
-    let path = match provider {
-        Provider::Codex => "icons/angelos-openai.svg",
-    };
+pub(crate) fn provider_icon(provider: &ProviderId) -> Icon {
+    // A provider without an installed adapter keeps a neutral icon.
+    let path = crate::provider::registry()
+        .resolve(provider)
+        .map_or(LucideIcon::Bot.asset_path(), |adapter| adapter.icon().path);
     Icon::default().path(path).size(crate::theme::ui_rem(13.))
 }
 
 fn agent_title(account: &Account, status: TurnStatus) -> Div {
     provider_title(
-        account.provider(),
+        &account.provider,
         status,
         div().min_w_0().truncate().child(account.name.clone()),
     )
 }
 
-fn provider_title(provider: Provider, status: TurnStatus, title: impl IntoElement) -> Div {
+fn provider_title(provider: &ProviderId, status: TurnStatus, title: impl IntoElement) -> Div {
     let indicator = match status {
         TurnStatus::Working => Some(
             Spinner::new()

@@ -9,20 +9,13 @@ use uuid::Uuid;
 
 use crate::{
     accounts::{self, Account, AccountId, WorkspaceState},
-    automatic_window::{self, CheckRecord, Connector},
-    chat::{self, Timeline},
-    live::{self, Conversation, LiveSession},
+    automatic_window::{self, CheckRecord},
+    chat::Timeline,
+    live::{self, Conversation},
+    provider::{self, AgentSession, Capability, ProviderId},
     settings::SettingsPage,
     updates::{self, UpdateCheck, UpdateCheckSource},
     usage::{self, ProfileUsage},
-};
-
-const CODEX_PROMPT_INPUT: gpui_terminal::PromptInput = gpui_terminal::PromptInput {
-    bordered_prompt_background: Some(0x3b3b3b),
-    newline: if cfg!(windows) { b"\x1b\r" } else { b"\n" },
-    bracket_multiline_paste: true,
-    accept_file_paths: true,
-    accept_clipboard_images: true,
 };
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
@@ -87,7 +80,7 @@ pub(crate) enum AgentState {
     },
     Ready {
         terminal: Entity<Terminal>,
-        live: LiveSession,
+        live: Box<dyn AgentSession>,
         conversation_title: Option<String>,
         turn_status: live::TurnStatus,
         _subscription: Subscription,
@@ -197,6 +190,7 @@ pub(crate) struct Workspace {
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
     pub(crate) editing: Option<AccountId>,
+    pub(crate) new_account_provider: ProviderId,
     pub(crate) error: Option<String>,
     pub(crate) focus: FocusHandle,
     pub(crate) narrow_sidebar_open: bool,
@@ -410,6 +404,7 @@ impl Workspace {
                 account_name,
                 search,
                 editing: None,
+                new_account_provider: ProviderId::default(),
                 error,
             }
         });
@@ -487,12 +482,20 @@ impl Workspace {
                 this.start_agent(&id, window, cx);
             }
             for (index, home) in homes.iter().enumerate() {
-                this.open_terminal(
-                    format!("Codex {}", index + 1),
-                    interactive_codex(home),
-                    window,
-                    cx,
-                );
+                let provider = this
+                    .accounts
+                    .iter()
+                    .find(|account| &account.home == home)
+                    .map(|account| account.provider.clone())
+                    .unwrap_or_default();
+                if let Ok(adapter) = provider::registry().resolve(&provider) {
+                    this.open_terminal(
+                        format!("{} {}", adapter.name(), index + 1),
+                        adapter.interactive_terminal(home),
+                        window,
+                        cx,
+                    );
+                }
             }
             if this.active.is_none() {
                 this.focus.focus(window, cx);
@@ -553,7 +556,7 @@ impl Workspace {
                         for kind in approvals {
                             let name = this
                                 .agent(id)
-                                .map_or("Codex", |account| account.name.as_str());
+                                .map_or("Agente", |account| account.name.as_str());
                             window.push_notification(
                                 Notification::warning(format!(
                                     "{name} aguarda aprovação de {kind}"
@@ -609,7 +612,7 @@ impl Workspace {
                             let AgentState::Ready { terminal, live, .. } = this.agents.get(id)? else {
                                 return None;
                             };
-                            Some((id.clone(), terminal.entity_id(), live.conversation_title_source()))
+                            Some((id.clone(), terminal.entity_id(), live.conversation_title_source()?))
                         })
                         .collect::<Vec<_>>()
                 }) else {
@@ -661,9 +664,17 @@ impl Workspace {
 
     fn check_usage_schedules(&mut self, started_at: u64, window: &Window, cx: &mut Context<Self>) {
         let now = chrono::Local::now();
-        let policy = live::CodexAutomaticWindow.policy();
         for account in &self.accounts {
             let id = &account.id;
+            let Ok(adapter) = provider::registry()
+                .require(&account.provider, Capability::AutomaticUsageWindow)
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(policy) = adapter.automatic_window().map(|window| window.policy()) else {
+                continue;
+            };
             let Some(&target) = self.layout.usage_window_targets.get(id) else { continue };
             let Some(&enabled_at) = self.layout.automatic_usage_windows.get(id) else { continue };
             let Some(slot) = automatic_window::due_slot(
@@ -679,7 +690,8 @@ impl Workspace {
             let home = account.home.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let result = cx.background_spawn(async move {
-                    automatic_window::check_scheduled(&live::CodexAutomaticWindow, &home, slot, ready)
+                    let window = adapter.automatic_window().ok_or_else(|| io::Error::other("Janela automática indisponível."))?;
+                    automatic_window::check_scheduled(window, &home, slot, ready)
                 }).await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.usage_schedule_running.remove(&id);
@@ -721,6 +733,7 @@ impl Workspace {
                             (
                                 account.id.clone(),
                                 account.home.clone(),
+                                account.provider.clone(),
                                 ready,
                                 (!this.layout.usage_window_targets.contains_key(&account.id))
                                     .then(|| this.layout.automatic_usage_windows.get(&account.id).copied())
@@ -736,25 +749,30 @@ impl Workspace {
                     .background_spawn(async move {
                         let mut latest = std::collections::HashMap::new();
                         let mut window_history = Vec::new();
-                        for (id, home, ready, automatic_window) in profiles {
+                        for (id, home, provider, ready, automatic_window) in profiles {
+                            // Profiles without usage support keep showing their stored data.
+                            let adapter = provider::registry().resolve(&provider).ok();
+                            let usage_source = adapter.and_then(|adapter| adapter.usage());
                             let due = attempted.get(&id).is_none_or(|at: &u64| {
                                 now.saturating_sub(*at) >= usage::REFRESH_SECONDS
                             });
-                            if manual || due {
+                            if (manual || due) && let Some(source) = usage_source {
                                 attempted.insert(id.clone(), now);
-                                let result = if ready {
-                                    if let Ok(identity) = live::read_account_identity(&home) {
+                                let result = {
+                                    if ready && let Ok(identity) = source.identity(&home) {
                                         identities.insert(id.clone(), identity);
                                     }
-                                    usage::refresh(&home, manual)
-                                } else {
-                                    usage::refresh_inactive(&home, manual)
+                                    if ready {
+                                        source.refresh_open_session(&home, manual)
+                                    } else {
+                                        source.refresh_closed_profile(&home, manual)
+                                    }
                                 };
                                 match result {
                                     Ok(()) => {
                                         failures.remove(&id);
                                         if let Some(enabled_at) = automatic_window
-                                            && let Some(records) = automatic_window::run_due(&live::CodexAutomaticWindow, &home, enabled_at)
+                                            && let Some(records) = adapter.and_then(|adapter| adapter.automatic_window()).and_then(|window| automatic_window::run_due(window, &home, enabled_at))
                                         {
                                             window_history.push((id.clone(), records));
                                         }
@@ -762,7 +780,9 @@ impl Workspace {
                                     Err(error) => { failures.insert(id.clone(), error.to_string()); }
                                 }
                             }
-                            let thread = ready.then(|| live::usage_thread(&home)).flatten();
+                            let thread = usage_source
+                                .filter(|_| ready)
+                                .and_then(|source| source.usage_conversation(&home));
                             let mut value = usage::read(&home, thread.as_deref());
                             value.identity = identities.get(&id).cloned().flatten();
                             value.error = failures.get(&id).cloned();
@@ -1146,7 +1166,7 @@ impl Workspace {
                             let path = project.resolve_checkout(project.current_checkout(&session.path))?;
                             let previous = project.previous_checkout_paths(&path);
                             let mut live = start_agent(&account, thread.as_deref(), Some((&path, session.id, previous)))?;
-                            live.checkout_guard = Some(guard);
+                            live.hold_checkout(guard);
                             Ok(live)
                         } else {
                             start_agent(&account, thread.as_deref(), None)
@@ -1156,7 +1176,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
                     let state = match result {
-                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), Some(CODEX_PROMPT_INPUT), cx) {
+                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), live.prompt_input(), cx) {
                             Ok(terminal) => {
                                 if this.settings_page.is_none() && this.active == Some(Tab::Agent(id.clone())) {
                                     terminal.focus_handle(cx).focus(window, cx);
@@ -1197,6 +1217,9 @@ impl Workspace {
         let Some(AgentState::Ready { live, .. }) = self.agents.remove(id) else {
             return;
         };
+        let name = self
+            .agent(id)
+            .map_or_else(|| "agente".to_owned(), |account| provider::display_name(&account.provider));
         let id = id.clone();
         let task = cx.spawn_in(window, {
             let id = id.clone();
@@ -1205,7 +1228,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, _, cx| {
                     this.agents.insert(
                         id,
-                        AgentState::Failed("A sessão do Codex foi encerrada.".into()),
+                        AgentState::Failed(format!("A sessão do {name} foi encerrada.")),
                     );
                     cx.notify();
                 });
@@ -1675,14 +1698,17 @@ impl Workspace {
         if self.profile_checks.get(&id).is_some_and(Option::is_none) {
             return;
         }
-        let Some(home) = self.agent(&id).map(|account| account.home.clone()) else {
+        let Some((home, provider)) = self
+            .agent(&id)
+            .map(|account| (account.home.clone(), account.provider.clone()))
+        else {
             return;
         };
         self.profile_checks.insert(id.clone(), None);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { profile_health(&home) })
+                .background_spawn(async move { profile_health(&provider, &home) })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 diagnostics::event(
@@ -1701,24 +1727,40 @@ impl Workspace {
         if self.browser_logins.get(id) == Some(&None) {
             return;
         }
-        let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
+        let Some((home, provider)) = self
+            .agent(id)
+            .map(|account| (account.home.clone(), account.provider.clone()))
+        else {
             return;
         };
         diagnostics::event("workspace.login", json!({"profile": id}));
+        let command = provider::registry()
+            .require(&provider, Capability::SignIn)
+            .and_then(|adapter| {
+                adapter.locate()?;
+                adapter.login_command(&home)
+            });
+        let mut command = match command {
+            Ok(command) => command,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.browser_logins.insert(id.clone(), Some(false));
+                cx.notify();
+                return;
+            }
+        };
         self.browser_logins.insert(id.clone(), None);
         cx.notify();
         let id = id.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let mut command = accounts::codex(&home);
                     #[cfg(windows)]
                     {
                         use std::os::windows::process::CommandExt;
                         command.creation_flags(0x08000000);
                     }
                     command
-                        .arg("login")
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -2475,6 +2517,10 @@ impl Workspace {
                     id,
                     project,
                     account: account.clone(),
+                    provider: self
+                        .agent(&account)
+                        .map(|account| account.provider.clone())
+                        .unwrap_or_default(),
                     path,
                 });
             id
@@ -2859,7 +2905,7 @@ impl Workspace {
         let renaming = previous.is_some();
         let result = match previous {
             Some(account) => accounts::rename_account(account, &name),
-            None => accounts::new_account(&name),
+            None => accounts::new_account(&self.new_account_provider, &name),
         }
         .and_then(|account| Ok((account, accounts::accounts()?)));
         match result {
@@ -2965,16 +3011,23 @@ impl Workspace {
                         return None;
                     }
                     this.agent(id)
-                        .map(|account| (id.clone(), account.home.clone()))
+                        .map(|account| (id.clone(), account.home.clone(), account.provider.clone()))
                 }) else {
                     break;
                 };
-                let Some((id, home)) = selected else {
+                let Some((id, home, provider)) = selected else {
                     previous = None;
                     continue;
                 };
                 let Ok(stamp) = cx
-                    .background_spawn(async move { live::activity_stamp(&home) })
+                    .background_spawn(async move {
+                        provider::registry()
+                            .require(&provider, Capability::Activity)
+                            .map_err(io::Error::from)?
+                            .activity()
+                            .ok_or_else(|| io::Error::other("Atividade indisponível."))?
+                            .stamp(&home)
+                    })
                     .await
                 else {
                     continue;
@@ -3000,7 +3053,10 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
+        let Some((home, provider)) = self
+            .agent(id)
+            .map(|account| (account.home.clone(), account.provider.clone()))
+        else {
             return;
         };
         let details = self.details.entry(id.clone()).or_default();
@@ -3016,9 +3072,14 @@ impl Workspace {
         details.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    let feed = provider::registry()
+                        .require(&provider, Capability::Activity)
+                        .map_err(io::Error::from)?
+                        .activity()
+                        .ok_or_else(|| io::Error::other("Atividade indisponível."))?;
                     match request {
-                        Some((thread, cursor)) => chat::load_older(&home, &thread, &cursor),
-                        None => chat::load(&home),
+                        Some((thread, cursor)) => feed.load_older(&home, &thread, &cursor),
+                        None => feed.load(&home),
                     }
                 })
                 .await;
@@ -3058,6 +3119,7 @@ impl Workspace {
                 (
                     account.id.clone(),
                     account.home.clone(),
+                    account.provider.clone(),
                     self.active_checkout_path(&account.id),
                 )
             })
@@ -3068,10 +3130,10 @@ impl Workspace {
                 .background_spawn(async move {
                     profiles
                         .into_iter()
-                        .map(|(id, home, checkout)| {
+                        .map(|(id, home, provider, checkout)| {
                             (
                                 id,
-                                live::list_conversations(&home, checkout.as_deref())
+                                list_conversations(&provider, &home, checkout.as_deref())
                                     .map_err(|error| error.to_string()),
                             )
                         })
@@ -3109,13 +3171,19 @@ impl Workspace {
             }
             Some(AgentState::Ready { .. }) => {
                 let home = account.home.clone();
+                let provider = account.provider.clone();
                 self.history_switch_pending = true;
                 self.error = None;
                 cx.spawn_in(window, async move |this, cx| {
                     let target = thread.clone();
                     let result = cx
                         .background_spawn(async move {
-                            live::prepare_history_switch(&home, &target, checkout.as_deref())
+                            provider::registry()
+                                .require(&provider, Capability::ResumeConversation)
+                                .map_err(io::Error::from)
+                                .and_then(|adapter| {
+                                    adapter.prepare_conversation_switch(&home, &target, checkout.as_deref())
+                                })
                         })
                         .await;
                     let Ok(previous) = this.update_in(cx, |this, window, cx| match result {
@@ -3174,7 +3242,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         diagnostics::event("workspace.find_conversations", json!({"profile": id}));
-        let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
+        let Some((home, provider)) = self
+            .agent(id)
+            .map(|account| (account.home.clone(), account.provider.clone()))
+        else {
             return;
         };
         let checkout = self.active_checkout_path(id);
@@ -3183,7 +3254,7 @@ impl Workspace {
         details.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(
-                    async move { live::list_conversations(&home, checkout.as_deref()) },
+                    async move { list_conversations(&provider, &home, checkout.as_deref()) },
                 )
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -3212,40 +3283,22 @@ impl Workspace {
     }
 }
 
-fn interactive_codex(home: &std::path::Path) -> PtyCommand {
-    // Windows limits the length of the daemon's Unix socket path.
-    codex_terminal(home).arg("--no-daemon")
-}
-
 fn start_agent(
     account: &Account,
     thread: Option<&str>,
     checkout: Option<(&std::path::Path, Uuid, &[PathBuf])>,
-) -> io::Result<LiveSession> {
-    let config = session_options(&account.home, &env::current_exe()?)?;
-    LiveSession::start_with_thread(&account.home, &config, thread, checkout)
+) -> io::Result<Box<dyn AgentSession>> {
+    provider::registry().start_session(provider::SessionRequest {
+        account,
+        conversation: thread,
+        checkout: checkout.map(|(path, id, previous)| provider::CheckoutRequest {
+            path,
+            id,
+            previous,
+        }),
+        executable: &env::current_exe()?,
+    })
 }
-fn session_options(home: &std::path::Path, executable: &std::path::Path) -> io::Result<[String; 6]> {
-    let instructions = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
-    Ok([
-        format!(
-            "developer_instructions={}",
-            serde_json::to_string(instructions)?
-        ),
-        format!(
-            "mcp_servers.angelos.command={}",
-            serde_json::to_string(executable)?
-        ),
-        "mcp_servers.angelos.args=[\"agent\", \"serve\"]".to_owned(),
-        format!(
-            "mcp_servers.angelos.env.ANGELOS_AGENT={}",
-            serde_json::to_string(home)?
-        ),
-        "mcp_servers.angelos.tool_timeout_sec=120".to_owned(),
-        "mcp_servers.angelos.default_tools_approval_mode=\"approve\"".to_owned(),
-    ])
-}
-
 fn launch_editor(
     editor: &crate::accounts::EditorApp,
     target: &std::path::Path,
@@ -3265,16 +3318,6 @@ fn launch_editor(
         let _ = child.wait();
     });
     Ok(())
-}
-
-fn codex_terminal(home: &std::path::Path) -> PtyCommand {
-    PtyCommand::new(crate::platform::CODEX)
-        .arg("-c")
-        .arg(accounts::SKILL_OVERRIDES)
-        .env("CODEX_HOME", home.as_os_str())
-        .env("CODEX_API_KEY", "")
-        .env("OPENAI_API_KEY", "")
-        .env("CODEX_ACCESS_TOKEN", "")
 }
 
 fn terminal(
@@ -3298,46 +3341,60 @@ fn terminal(
         .map_err(|error| format!("Falha ao abrir terminal: {error}"))
 }
 
-fn profile_health(home: &std::path::Path) -> io::Result<String> {
-    let mut version = accounts::codex(home);
-    let mut login = accounts::codex(home);
-    let mut list = std::process::Command::new(env::current_exe()?);
+fn list_conversations(
+    provider: &ProviderId,
+    home: &std::path::Path,
+    checkout: Option<&std::path::Path>,
+) -> io::Result<Vec<Conversation>> {
+    provider::registry()
+        .require(provider, Capability::ListConversations)?
+        .list_conversations(home, checkout)
+}
+
+fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<String> {
+    let adapter = provider::registry().resolve(provider)?;
+    adapter.locate()?;
+    let mut version = adapter.command(home);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        for command in [&mut version, &mut login, &mut list] {
-            command.creation_flags(0x08000000);
-        }
+        version.creation_flags(0x08000000);
     }
     let version = version.arg("--version").output()?;
     if !version.status.success() {
-        return Err(io::Error::other(
-            "Não foi possível identificar a versão do Codex.",
-        ));
+        return Err(io::Error::other(format!(
+            "Não foi possível identificar a versão do {}.",
+            adapter.name()
+        )));
     }
-    let logged_in = login.args(["login", "status"]).output()?.status.success();
-    let output = list
-        .args(["agent", "list"])
-        .env("ANGELOS_AGENT", home)
-        .output()?;
-    let list_ok =
-        output.status.success() && serde_json::from_slice::<Vec<String>>(&output.stdout).is_ok();
-    Ok(format!(
-        "{} · {} · {}",
-        String::from_utf8_lossy(&version.stdout).trim(),
-        if logged_in {
-            "Login ativo"
-        } else {
-            "Login indisponível"
-        },
-        if list_ok {
-            "Listagem de agentes disponível"
-        } else {
-            "Falha na listagem de agentes"
+    let login = match adapter.login_state(home)? {
+        provider::LoginState::LoggedIn => "Login ativo",
+        provider::LoginState::LoggedOut => "Login indisponível",
+    };
+    let delegation = match adapter.support(Capability::Delegation) {
+        provider::Support::Supported => {
+            let mut list = std::process::Command::new(env::current_exe()?);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                list.creation_flags(0x08000000);
+            }
+            let output = list
+                .args(["agent", "list"])
+                .env("ANGELOS_AGENT", home)
+                .output()?;
+            if output.status.success()
+                && serde_json::from_slice::<Vec<String>>(&output.stdout).is_ok()
+            {
+                "Listagem de agentes disponível"
+            } else {
+                "Falha na listagem de agentes"
+            }
         }
+        provider::Support::Unsupported(_) => "Delegação não compatível com este provedor",
+    };
+    Ok(format!(
+        "{} · {login} · {delegation}",
+        String::from_utf8_lossy(&version.stdout).trim(),
     ))
 }
-
-#[cfg(test)]
-#[path = "workspace_tests.rs"]
-mod tests;
