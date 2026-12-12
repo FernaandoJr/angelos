@@ -29,6 +29,7 @@ impl Render for SidebarDrag {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_project_dialog(window, cx);
         if let Some(page) = self.settings_page {
             return div()
                 .flex()
@@ -101,30 +102,27 @@ impl Render for Workspace {
                     .flex()
                     .flex_col()
                     .child(self.tab_bar(cx))
-                    .children(self.error.iter().map(|error| {
-                        div()
-                            .px_4()
-                            .py_2()
-                            .text_sm()
-                            .text_color(rgb(ERROR))
-                            .child(error.clone())
-                    }))
+                    .children(self.error.iter().filter(|_| !self.project_dialog_open).map(
+                        |error| {
+                            div()
+                                .px_4()
+                                .py_2()
+                                .text_sm()
+                                .text_color(rgb(ERROR))
+                                .child(error.clone())
+                        },
+                    ))
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
-                            .child(self.body(cx)),
+                            .child(self.active_content(cx)),
                     ),
             )
-            .when(
-                self.git_preview.is_some()
-                    && self.editing_project.is_none()
-                    && self.worktree_form.is_none()
-                    && self.archive_batch.is_none()
-                    && !self.show_archived,
-                |root| root.child(self.git_sidebar(compact, cx)),
-            );
+            .when(self.git_preview.is_some(), |root| {
+                root.child(self.git_sidebar(compact, cx))
+            });
         div()
             .flex()
             .flex_col()
@@ -247,14 +245,10 @@ impl Workspace {
                         },
                     ))
                     .item(
-                        PopupMenuItem::new("Clonar por URL…").on_click(move |_, window, cx| {
+                        PopupMenuItem::new("Clonar por URL…").on_click(move |_, _, cx| {
                             let _ = clone_target.update(cx, |this, cx| {
                                 this.clone_open = true;
                                 this.error = None;
-                                this.clone_inputs[0]
-                                    .read(cx)
-                                    .focus_handle(cx)
-                                    .focus(window, cx);
                                 cx.notify();
                             });
                         }),
@@ -1094,98 +1088,6 @@ impl Workspace {
                     .tooltip("Abrir terminal")
                     .on_click(cx.listener(|this, _, window, cx| this.terminal_tab(window, cx))),
             )
-    }
-
-    fn body(&self, cx: &Context<Self>) -> AnyElement {
-        if self.clone_open {
-            let running = self.clone_in_progress.is_some();
-            return div()
-                .p_4()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .max_w(px(540.))
-                .child("Clonar repositório")
-                .children(self.clone_inputs.iter().map(|input| Input::new(input)))
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(
-                            action_button("clone-project")
-                                .label(if running {
-                                    "Clonando…"
-                                } else {
-                                    "Escolher destino e clonar"
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.clone_repository(window, cx)
-                                })),
-                        )
-                        .child(
-                            action_button("cancel-clone-project")
-                                .label("Cancelar")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(cancel) = &this.clone_in_progress {
-                                        cancel.store(true, std::sync::atomic::Ordering::Release);
-                                    } else {
-                                        this.clone_open = false;
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .into_any_element();
-        }
-        if let Some(project) = self.selected_project.filter(|id| {
-            self.worktree_form == Some(*id)
-                || self.editing_project == Some(*id)
-                || self.archive_confirmation.is_some()
-                || self.show_archived
-                || self.archive_batch.is_some()
-        }) {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .id("workspace-actions")
-                        .max_h(relative(0.94))
-                        .overflow_y_scroll()
-                        .p_3()
-                        .border_b_1()
-                        .border_color(rgb(BORDER))
-                        .bg(rgb(SURFACE))
-                        .child(
-                            div().flex().justify_end().child(
-                                icon_control(
-                                    "dismiss-workspace-actions",
-                                    LucideIcon::X,
-                                    "Fechar painel",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.worktree_form = None;
-                                        this.worktree_review = None;
-                                        this.editing_project = None;
-                                        this.archive_confirmation = None;
-                                        this.archive_batch = None;
-                                        this.branch_removal = None;
-                                        this.show_archived = false;
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                        )
-                        .child(self.projects_view(Some(project), cx)),
-                )
-                .when(self.active.is_some(), |body| {
-                    body.child(div().flex_1().min_h_0().child(self.active_content(cx)))
-                })
-                .into_any_element();
-        }
-        self.active_content(cx)
     }
 
     fn active_content(&self, cx: &Context<Self>) -> AnyElement {

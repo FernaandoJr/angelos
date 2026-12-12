@@ -79,6 +79,7 @@ pub(crate) struct Workspace {
     pub(crate) branch_removal: Option<(Uuid, Uuid)>,
     pub(crate) archived_checkouts: Vec<crate::projects::ManagedCheckout>,
     pub(crate) archive_busy: bool,
+    pub(crate) project_dialog_open: bool,
     pub(crate) clone_open: bool,
     pub(crate) clone_inputs: [Entity<InputState>; 2],
     pub(crate) clone_in_progress: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
@@ -248,6 +249,7 @@ impl Workspace {
                 branch_removal: None,
                 archived_checkouts: Vec::new(),
                 archive_busy: false,
+                project_dialog_open: false,
                 clone_open: false,
                 clone_inputs,
                 clone_in_progress: None,
@@ -1151,6 +1153,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.error = None;
         self.editing_project = Some(project.id);
         let prefs = &project.preferences;
         self.hide_external_worktrees = prefs.hide_external;
@@ -1585,7 +1588,7 @@ impl Workspace {
         }
         let preview = self
             .archive_confirmation
-            .take()
+            .clone()
             .filter(|(id, _)| *id == project.id)
             .map(|(_, preview)| preview);
         if restore.is_none() && preview.is_none() {
@@ -1627,6 +1630,9 @@ impl Workspace {
                     "projects.archive.finished",
                     json!({"project": project.id, "restore": restoring, "ok": result.is_ok()}),
                 );
+                if result.is_ok() && !restoring {
+                    this.archive_confirmation = None;
+                }
                 match result {
                     Err(error) => this.error = Some(error.to_string()),
                     Ok(Some(path))
@@ -2224,7 +2230,6 @@ impl Workspace {
         self.worktree_review = None;
         self.worktree_name.update(cx, |input, cx| {
             input.set_value("", window, cx);
-            input.focus_handle(cx).focus(window, cx);
         });
         self.use_existing_branch = false;
         self.worktree_base.update(cx, |input, cx| {

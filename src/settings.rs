@@ -358,11 +358,10 @@ impl Workspace {
                     .filter(|project| selected_id.is_none_or(|id| project.id == id))
                     .map(|project| {
                         let project_id = project.id;
-                        let creation_target = project.clone();
                         div().py_2()
                             .when(self.editing_project == Some(project_id), |row| {
                                 row.child(
-                                    section("Preferências do projeto")
+                                    div().flex().flex_col().gap_1()
                                         .children(
                                             [
                                                 ("Nome", String::new()),
@@ -425,7 +424,7 @@ impl Workspace {
                                                 .label("Confirmar arquivamento")
                                                 .disabled(self.archive_busy)
                                                 .on_click(cx.listener(move |this, _, window, cx| this.apply_archive(archive.clone(), None, window, cx))))
-                                            .child(crate::ui::action_button("cancel-archive").label("Cancelar")
+                                            .child(crate::ui::action_button("cancel-archive").label("Cancelar").disabled(self.archive_busy)
                                                 .on_click(cx.listener(|this, _, _, cx| { this.archive_confirmation = None; cx.notify(); })))
                                     }))
                                     .children(self.archived_checkouts.iter().filter(|_| self.show_archived).map(|record| {
@@ -457,73 +456,7 @@ impl Workspace {
                                     .when(self.show_archived && self.archived_checkouts.is_empty(), |panel| {
                                         panel.child(div().text_sm().text_color(rgb(MUTED)).child("Nenhum workspace arquivado ou ausente."))
                                     }))
-                                 .child(div().px_3().py_2()
-                                        .when(self.worktree_form == Some(project_id), |row| {
-                                            let review = self.worktree_review.as_ref().filter(|review| review.project == project_id);
-                                            let lock_fields = review.is_some() || self.worktree_creating;
-                                            row.child(
-                                                div().flex().flex_col().gap_2()
-                                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("Criar workspace · {}", project.name)))
-                                                .child(Input::new(&self.worktree_name).disabled(lock_fields))
-                                                .child(div()
-                                                    .flex()
-                                                    .gap_2()
-                                                    .items_center()
-                                                    .child(crate::ui::action_button("toggle-existing-branch")
-                                                        .label(if self.use_existing_branch { "Branch existente" } else { "Nova branch" })
-                                                        .small().disabled(lock_fields)
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.use_existing_branch = !this.use_existing_branch;
-                                                            this.worktree_branch.update(cx, |input, cx| input.set_value("", window, cx));
-                                                            cx.notify();
-                                                        })))
-                                                    .child(
-                                                        div().flex_1().child(Input::new(
-                                                            &self.worktree_branch,
-                                                        ).disabled(lock_fields)),
-                                                    )
-                                                    .when(!self.use_existing_branch, |row| row.child(
-                                                        div()
-                                                            .flex_1()
-                                                            .child(Input::new(&self.worktree_base).disabled(lock_fields)),
-                                                    ))
-                                                    .child(
-                                                        crate::ui::action_button("create-worktree")
-                                                            .label(if self.worktree_creating {
-                                                                "Aguarde…"
-                                                            } else if review.is_some() {
-                                                                "Criar"
-                                                            } else {
-                                                                "Revisar"
-                                                            })
-                                                            .disabled(self.worktree_creating)
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    this.create_worktree(
-                                                                        creation_target.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                    ))
-                                                .when_some(review, |form, review| {
-                                                    form.child(div().rounded_md().border_1().border_color(rgb(BORDER)).p_2()
-                                                        .child(div().text_sm().child(format!("{} · {}", project.name, review.branch)))
-                                                        .child(div().text_xs().text_color(rgb(MUTED)).child(review.workspace.path.display().to_string()))
-                                                        .children(review.workspace.head.iter().map(|head| {
-                                                            let source = review.base.as_deref().unwrap_or(&review.branch);
-                                                            div().text_xs().text_color(rgb(MUTED)).child(format!("{source} · {head}"))
-                                                        }))
-                                                        .child(crate::ui::action_button("edit-worktree-review").label("Editar").small()
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.worktree_review = None;
-                                                                cx.notify();
-                                                            }))))
-                                                }),
-                                            )
-                                        }),
-                                )
+
                             })
                     }),
             )
@@ -547,7 +480,10 @@ impl Workspace {
                         .iter()
                         .filter(|row| matches!(row.status, ArchiveStatus::Ready(_)))
                         .count();
-                    section("Arquivamento em lote")
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
                         .child(
                             div()
                                 .px_3()
