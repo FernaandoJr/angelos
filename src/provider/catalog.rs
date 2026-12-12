@@ -17,6 +17,12 @@ impl Candidate {
 }
 
 pub(crate) const CANDIDATES: &[Candidate] = &[
+    Candidate::new("codex", "Codex", "https://learn.chatgpt.com/docs/codex/cli"),
+    Candidate::new(
+        "claude",
+        "Claude Code",
+        "https://code.claude.com/docs/en/setup",
+    ),
     Candidate::new(
         "antigravity",
         "Google Antigravity",
