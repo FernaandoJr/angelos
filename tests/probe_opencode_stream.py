@@ -58,6 +58,11 @@ def run_turn(process, frames, checkout, model):
     current = next(option["currentValue"] for option in updated["configOptions"] if option["id"] == selector["id"])
     if current != expected_model:
         raise RuntimeError(f"Model selection returned {current}, expected {expected_model}")
+    prompt(process, frames, session, 4)
+    return session
+
+
+def prompt(process, frames, session, request_id):
     chunks = []
 
     def receive(frame):
@@ -68,11 +73,21 @@ def run_turn(process, frames, checkout, model):
                 raise RuntimeError("Received text for the wrong ACP conversation")
             chunks.append(update["content"]["text"])
 
-    result = request(process, frames, 4, "session/prompt", {
+    result = request(process, frames, request_id, "session/prompt", {
         "sessionId": session, "prompt": [{"type": "text", "text": "fixture prompt"}],
     }, receive)
     if result.get("result", {}).get("stopReason") != "end_turn" or "resposta de teste" not in "".join(chunks):
         raise RuntimeError(f"OpenCode did not stream the expected fixture answer: {result}")
+
+
+def resume_turn(process, frames, checkout, session, model):
+    setup = request(process, frames, 2, "session/load", {
+        "cwd": str(checkout), "mcpServers": [], "sessionId": session,
+    })["result"]
+    selector = next(option for option in setup["configOptions"] if option.get("category") == "model")
+    if selector["currentValue"] != f"fixture/{model}":
+        raise RuntimeError(f"Reopened session {session} selected {selector['currentValue']}")
+    prompt(process, frames, session, 3)
 
 
 if __name__ == "__main__":
@@ -102,14 +117,16 @@ if __name__ == "__main__":
                             "models": {model: {"name": model}, "default-model": {"name": "Default"}},
                         }},
                     }
-                    probe(command, profile, checkout, lambda p, f: run_turn(p, f, checkout, model), config)
-                expected = [
-                    ("/v1/chat/completions", f"Bearer fixture-key-{name}", f"model-{name}")
-                    for name in ("a", "b")
-                ]
-                if set(server.received) != set(expected):
-                    raise RuntimeError(f"Unexpected fixture model routing: {server.received}")
-                print("OpenCode streamed both local answers using the selected profile's model and fixture key")
+                    expected = ("/v1/chat/completions", f"Bearer {key}", model)
+                    session = probe(command, profile, checkout, lambda p, f: run_turn(p, f, checkout, model), config)
+                    if set(server.received) != {expected}:
+                        raise RuntimeError(f"Unexpected initial turn routing: {server.received}")
+                    server.received.clear()
+                    probe(command, profile, checkout, lambda p, f: resume_turn(p, f, checkout, session, model), config)
+                    if set(server.received) != {expected}:
+                        raise RuntimeError(f"Unexpected resumed turn routing: {server.received}")
+                    server.received.clear()
+                print("OpenCode retained the selected model and profile routing after restarting both sessions")
             finally:
                 server.shutdown()
                 worker.join()
