@@ -131,6 +131,7 @@ impl<T: Transport> TerminalView<T> {
                                cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.opening_link = false;
+        self.pending_mouse_click = None;
         if !event.modifiers.shift && (event.modifiers.control || event.modifiers.platform)
             && let Some((column, row)) = self.cell_at(event.position)
             && let Some(url) = self.terminal.with_grid(|grid| grid.hyperlink_at(column, row))
@@ -142,14 +143,16 @@ impl<T: Transport> TerminalView<T> {
             cx.open_url(&url);
             return;
         }
-        self.selecting = event.modifiers.shift || !self.mouse_reporting();
+        self.selecting = event.modifiers.shift || event.click_count > 1 || !self.mouse_reporting();
         if self.selecting {
             if let Some((column, row)) = self.cell_at(event.position) {
                 self.terminal.with_grid_mut(|grid| grid.select_at(column, row, event.click_count));
                 cx.notify();
             }
         } else {
-            self.mouse_button(event.position, MouseButton::Left, true, cx);
+            // Delay reporting the click until release so a drag can select
+            // text without also interacting with the program underneath.
+            self.pending_mouse_click = Some(event.position);
         }
     }
 
@@ -158,18 +161,34 @@ impl<T: Transport> TerminalView<T> {
         if std::mem::take(&mut self.opening_link) {
             return;
         }
-        if !std::mem::take(&mut self.selecting) {
+        self.selecting = false;
+        if let Some(origin) = self.pending_mouse_click.take()
+            && self.mouse_reporting()
+            && self.cell_at(event.position).is_some()
+        {
+            self.mouse_button(origin, MouseButton::Left, true, cx);
             self.mouse_button(event.position, MouseButton::Left, false, cx);
         }
     }
 
-    /// Extends the selection while the left button is held, when no
-    /// mouse-aware program has claimed the mouse.
+    /// Extends the terminal selection once the pointer drags across cells.
     pub(super) fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window,
                                 cx: &mut Context<Self>) {
-        if self.selecting && event.dragging()
-            && let Some((column, row)) = self.cell_at(event.position)
+        if !event.dragging() {
+            return;
+        }
+        let Some((column, row)) = self.cell_at(event.position) else {
+            return;
+        };
+        if let Some(origin) = self.pending_mouse_click
+            && let Some((start_column, start_row)) = self.cell_at(origin)
+            && (start_column, start_row) != (column, row)
         {
+            self.pending_mouse_click = None;
+            self.selecting = true;
+            self.terminal.with_grid_mut(|grid| grid.start_selection(start_column, start_row));
+        }
+        if self.selecting {
             self.terminal.with_grid_mut(|grid| grid.update_selection(column, row));
             cx.notify();
         }
