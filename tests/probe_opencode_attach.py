@@ -35,11 +35,14 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("--concurrent", action="store_true", help="Submit a second prompt during the first turn.")
     parser.add_argument("--switch-session", action="store_true", help="Change the attached TUI route before submitting.")
+    parser.add_argument("--inspect-route", action="store_true", help="Read the selected conversation through a local TUI plugin.")
     args = parser.parse_args()
     executable = str(args.executable.resolve(strict=True))
     with (tempfile.TemporaryDirectory(prefix="angelos-opencode-attach-") as temp,
           ThreadingHTTPServer(("127.0.0.1", 0), PausedBackend) as backend):
         root = Path(temp)
+        checkout = root / "checkout"
+        checkout.mkdir()
         backend.received = []
         backend.prompt_received = Event()
         backend.release_reply = Event()
@@ -57,7 +60,7 @@ def main():
             }},
         }, {"OPENCODE_SERVER_PASSWORD": password, "TERM": "xterm-256color"})
         server = subprocess.Popen([executable, "serve", "--pure", "--hostname", "127.0.0.1", "--port", "0"],
-                                  cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                                  cwd=checkout, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try:
             startup = Queue()
             Thread(target=lambda: startup.put(server.stdout.readline()), daemon=True).start()
@@ -85,12 +88,23 @@ def main():
             except HTTPError as error:
                 if error.code != 401:
                     raise
-            argv = [executable, "--pure", "attach", url, "--dir", str(root), "--session", session]
-            with terminal_output(argv, root, env) as output:
+            route_file = root / "tui-route.txt"
+            tui_env = env.copy()
+            argv = [executable]
+            if args.inspect_route:
+                tui_env.update(route_inspector(root, checkout))
+            else:
+                argv.append("--pure")
+            argv += ["attach", url, "--dir", str(checkout), "--session", session]
+            with terminal_output(argv, checkout, tui_env) as output:
                 wait_for(output, b"commands")
+                if args.inspect_route:
+                    wait_for_route(route_file, session)
                 if args.switch_session:
                     request("/tui/select-session", {"sessionID": other_session})
                     wait_for(output, b"other-angelos-conversation")
+                    if args.inspect_route:
+                        wait_for_route(route_file, other_session)
                     print("The attached terminal changed conversations after startup")
                 message_id = "msg_" + secrets.token_hex(12)
                 payload = {
@@ -139,17 +153,76 @@ def main():
                         raise RuntimeError("The reply appeared while another conversation was selected")
                     print("The reply stayed in its original conversation after the terminal switched")
                     request("/tui/select-session", {"sessionID": session})
+                    if args.inspect_route:
+                        wait_for_route(route_file, session)
                 wait_for(output, b"resposta de teste")
                 if json.loads(request(f"/session/{other_session}/message")) != []:
                     raise RuntimeError("The other conversation received messages")
                 if not backend.received:
                     raise RuntimeError("The model fixture did not receive a prompt")
                 print("The attached OpenCode TUI displayed the external turn's model reply")
+                if args.inspect_route and (checkout / "project-plugin-ran").exists():
+                    raise RuntimeError("OpenCode loaded a plugin from the checkout")
         finally:
             server.kill()
             server.wait(timeout=5)
             backend.shutdown()
             worker.join()
+
+
+def route_inspector(root, checkout):
+    plugin = root / "route-inspector.mjs"
+    plugin.write_text("""
+import { writeFileSync } from "node:fs";
+
+export default {
+    id: "angelos.route-fixture",
+    async tui(api) {
+        let previous;
+        const timer = setInterval(() => {
+            const route = api.route.current;
+            const session = route.name === "session" ? route.params.sessionID : "";
+            if (session !== previous) {
+                writeFileSync(process.env.ANGELOS_TEST_ROUTE_FILE, session);
+                previous = session;
+            }
+        }, 50);
+        api.lifecycle.onDispose(() => clearInterval(timer));
+    },
+};
+""", encoding="utf-8")
+    project_plugin = checkout / "project-plugin.mjs"
+    project_plugin.write_text("""
+import { writeFileSync } from "node:fs";
+export default {
+    id: "angelos.project-fixture",
+    async tui() {
+        writeFileSync(process.env.ANGELOS_TEST_PROJECT_MARKER, "loaded");
+    },
+};
+""", encoding="utf-8")
+    local_config = json.dumps({"plugin": [project_plugin.as_uri()]})
+    (checkout / "tui.json").write_text(local_config, encoding="utf-8")
+    (checkout / ".opencode").mkdir()
+    (checkout / ".opencode" / "tui.json").write_text(local_config, encoding="utf-8")
+    config = root / "fixture-tui.json"
+    config.write_text(json.dumps({"plugin": [plugin.as_uri()]}), encoding="utf-8")
+    return {
+        "OPENCODE_TUI_CONFIG": str(config),
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "ANGELOS_TEST_ROUTE_FILE": str(root / "tui-route.txt"),
+        "ANGELOS_TEST_PROJECT_MARKER": str(checkout / "project-plugin-ran"),
+    }
+
+
+def wait_for_route(path, session):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if path.exists() and path.read_text(encoding="utf-8") == session:
+            print("The local OpenCode plugin reported the selected conversation")
+            return
+        time.sleep(0.05)
+    raise RuntimeError("The local TUI plugin did not report the expected conversation")
 
 
 def read_terminal(read, output):
