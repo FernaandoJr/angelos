@@ -34,6 +34,7 @@ class PausedBackend(LocalBackend):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--concurrent", action="store_true", help="Submit a second prompt during the first turn.")
     args = parser.parse_args()
     executable = str(args.executable.resolve(strict=True))
     with (tempfile.TemporaryDirectory(prefix="angelos-opencode-attach-") as temp,
@@ -94,6 +95,9 @@ def main():
                         "model": {"providerID": "fixture", "modelID": "model"},
                         "parts": [{"type": "text", "text": "external-terminal-fixture"}],
                     }
+                    second_id = "msg_" + secrets.token_hex(12)
+                    second_payload = {**payload, "messageID": second_id,
+                                      "parts": [{"type": "text", "text": "second-terminal-fixture"}]}
                     with ThreadPoolExecutor(max_workers=1) as pool:
                         pending = pool.submit(request, f"/session/{session}/message", payload)
                         try:
@@ -102,13 +106,19 @@ def main():
                             status = json.loads(request("/session/status"))
                             if status.get(session, {}).get("type") != "busy":
                                 raise RuntimeError(f"Expected busy status for the active session: {status}")
+                            if args.concurrent:
+                                request(f"/session/{session}/prompt_async", second_payload)
                         finally:
                             backend.release_reply.set()
                         reply = pending.result()
                     if b"resposta de teste" not in reply:
                         raise RuntimeError(f"OpenCode returned no fixture reply: {reply[:600]!r}")
                     info = json.loads(reply)["info"]
-                    if info["sessionID"] != session or info["parentID"] != message_id:
+                    if info["sessionID"] != session:
+                        raise RuntimeError("OpenCode returned a reply for the wrong session")
+                    if args.concurrent and info["parentID"] == second_id:
+                        print("The first HTTP request returned a reply parented to the second prompt")
+                    elif info["parentID"] != message_id:
                         raise RuntimeError("OpenCode did not correlate the reply with the submitted message")
                     wait_for(master, b"resposta de teste")
                     if json.loads(request(f"/session/{other_session}/message")) != []:
