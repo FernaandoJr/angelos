@@ -630,6 +630,14 @@ impl Workspace {
                                         })),
                                 ),
                         )
+                        .children(changes.operation.map(|operation| {
+                            div().pt_2().text_sm().child(format!(
+                                "{operation} em andamento. Consulte git status no terminal para concluir ou cancelar."
+                            ))
+                        }))
+                        .when(changes.branch.divergence.is_some_and(|(ahead, behind)| ahead > 0 && behind > 0), |row| {
+                            row.child(div().pt_2().text_sm().child("Históricos divergentes. Integre os commits remotos antes do push."))
+                        })
                         .child(div().pt_2().child(Input::new(&self.git_commit_message)))
                         .child(
                             div()

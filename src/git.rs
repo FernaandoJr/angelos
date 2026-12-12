@@ -136,13 +136,16 @@ fn run(cwd: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<Vec<u8>> {
     }
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct Changes {
+    pub(crate) operation: Option<&'static str>,
     pub(crate) files: Vec<ChangedFile>,
     pub(crate) branch: BranchStatus,
     pub(crate) staged: String,
     pub(crate) unstaged: String,
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct BranchStatus {
     pub(crate) name: String,
     pub(crate) detached: bool,
@@ -187,6 +190,7 @@ fn branch_status(path: &Path) -> io::Result<BranchStatus> {
     })
 }
 
+#[derive(PartialEq, Eq)]
 pub(crate) struct ChangedFile {
     pub(crate) path: PathBuf,
     pub(crate) previous: Option<PathBuf>,
@@ -353,6 +357,23 @@ fn parse_changed_files(records: &[u8]) -> io::Result<Vec<ChangedFile>> {
     Ok(files)
 }
 
+fn pending_operation(git_dir: &Path) -> io::Result<Option<&'static str>> {
+    for (marker, operation) in [
+        ("rebase-merge", "Rebase"),
+        ("rebase-apply", "Rebase ou aplicação de patches"),
+        ("MERGE_HEAD", "Merge"),
+        ("CHERRY_PICK_HEAD", "Cherry-pick"),
+        ("REVERT_HEAD", "Revert"),
+        ("sequencer", "Sequência de commits"),
+        ("BISECT_START", "Bisect"),
+    ] {
+        if git_dir.join(marker).try_exists()? {
+            return Ok(Some(operation));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) fn changes(path: &Path, file: Option<&Path>) -> io::Result<Changes> {
     let files = changed_files(path)?;
     let previous = file
@@ -362,6 +383,7 @@ pub(crate) fn changes(path: &Path, file: Option<&Path>) -> io::Result<Changes> {
     let staged = read_diff(path, true, file, previous)?;
     let unstaged = read_diff(path, false, file, previous)?;
     Ok(Changes {
+        operation: pending_operation(&discover_path(path, "--git-dir")?)?,
         files,
         branch,
         staged,
@@ -447,18 +469,8 @@ impl Repository {
     }
 
     pub(crate) fn verify_clean_for_archive(&self) -> io::Result<()> {
-        for name in [
-            "MERGE_HEAD",
-            "CHERRY_PICK_HEAD",
-            "REVERT_HEAD",
-            "rebase-merge",
-            "rebase-apply",
-            "sequencer",
-            "BISECT_START",
-        ] {
-            if self.git_dir.join(name).try_exists()? {
-                return Err(io::Error::other("Há uma operação Git em andamento."));
-            }
+        if pending_operation(&self.git_dir)?.is_some() {
+            return Err(io::Error::other("Há uma operação Git em andamento."));
         }
         if !run(
             &self.root,
@@ -730,7 +742,13 @@ mod tests {
         assert!(project.restore_checkout(&data, pending).is_err());
         assert!(!path.exists());
         std::fs::rename(&moved, path)?;
-        project.checkouts()?;
+        let link = Repository::discover(path)?;
+        let marker = link.git_dir.join("MERGE_HEAD");
+        std::fs::write(&marker, original.head.as_ref().unwrap())?;
+        assert_eq!(changes(path, None)?.operation, Some("Merge"));
+        assert_eq!(changes(&repo, None)?.operation, None);
+        assert!(project.archive_checkout(&data, &original).is_err());
+        std::fs::remove_file(marker)?;
         Repository::discover(&repo)?.remove_checkout(path)?;
         let missing = &project.recovery_list(&data)?[0];
         assert_eq!(missing.id, original.id);

@@ -457,30 +457,70 @@ impl Workspace {
     fn watch_git_turns(window: &Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             let mut seen = 0;
+            let mut last_scan = std::time::Instant::now();
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(700))
                     .await;
+                let Ok(scan) = this.update_in(cx, |this, window, cx| {
+                    if this.git_mutating || !this.git_panel_open {
+                        return None;
+                    }
+                    let (id, project, path, Some(_)) = this.git_preview.as_ref()? else {
+                        return None;
+                    };
+                    let stamp = this
+                        .agents
+                        .values()
+                        .filter_map(|state| match state {
+                            AgentState::Ready { live, .. } => live.completed_turn_at(path),
+                            _ => None,
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    if stamp > seen {
+                        seen = stamp;
+                        last_scan = std::time::Instant::now();
+                        this.reload_git_preview(window, cx);
+                        return None;
+                    }
+                    // Keep the visible diff usable while checking for edits from external tools.
+                    (last_scan.elapsed().as_secs() >= 10).then(|| {
+                        (
+                            *id,
+                            project.clone(),
+                            path.clone(),
+                            this.git_diff_file.clone(),
+                        )
+                    })
+                }) else {
+                    break;
+                };
+                let Some((request, project, path, file)) = scan else {
+                    continue;
+                };
+                let project_id = project.id;
+                let result = cx
+                    .background_spawn(async move {
+                        project
+                            .resolve_checkout(&path)
+                            .and_then(|checkout| crate::git::changes(&checkout, file.as_deref()))
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+                last_scan = std::time::Instant::now();
                 if this
-                    .update_in(cx, |this, window, cx| {
-                        if this.git_mutating {
-                            return;
-                        }
-                        let Some((_, _, path, Some(_))) = this.git_preview.as_ref() else {
-                            return;
-                        };
-                        let stamp = this
-                            .agents
-                            .values()
-                            .filter_map(|state| match state {
-                                AgentState::Ready { live, .. } => live.completed_turn_at(path),
-                                _ => None,
-                            })
-                            .max()
-                            .unwrap_or(0);
-                        if stamp > seen {
-                            seen = stamp;
-                            this.reload_git_preview(window, cx);
+                    .update_in(cx, |this, _, cx| {
+                        if let Some((id, _, _, preview)) = &mut this.git_preview
+                            && *id == request
+                            && preview.as_ref() != Some(&result)
+                        {
+                            diagnostics::event(
+                                "projects.git.external_refresh",
+                                json!({"project": project_id, "ok": result.is_ok()}),
+                            );
+                            *preview = Some(result);
+                            cx.notify();
                         }
                     })
                     .is_err()
@@ -1402,26 +1442,40 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let target = project.clone();
             let restoring = restore.is_some();
-            let archived_path = preview.as_ref().filter(|_| restore.is_none()).map(|row| row.path.clone());
-            let result = cx.background_spawn(async move {
-                let data = crate::platform::data_dir()?;
-                let selected_was_archived = selected_path.as_ref().zip(archived_path.as_ref())
-                    .is_some_and(|(selected, archived)| selected == archived
-                        || selected.canonicalize().ok().as_ref() == Some(archived));
-                if let Some(restore) = &restore {
-                    target.restore_checkout(&data, restore)?;
-                } else if let Some(preview) = preview {
-                    target.archive_checkout(&data, &preview)?;
-                }
-                Ok::<_, io::Error>(selected_path.filter(|_| selected_was_archived))
-            }).await;
+            let archived_path = preview
+                .as_ref()
+                .filter(|_| restore.is_none())
+                .map(|row| row.path.clone());
+            let result = cx
+                .background_spawn(async move {
+                    let data = crate::platform::data_dir()?;
+                    let selected_was_archived = selected_path
+                        .as_ref()
+                        .zip(archived_path.as_ref())
+                        .is_some_and(|(selected, archived)| {
+                            selected == archived
+                                || selected.canonicalize().ok().as_ref() == Some(archived)
+                        });
+                    if let Some(restore) = &restore {
+                        target.restore_checkout(&data, restore)?;
+                    } else if let Some(preview) = preview {
+                        target.archive_checkout(&data, &preview)?;
+                    }
+                    Ok::<_, io::Error>(selected_path.filter(|_| selected_was_archived))
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.archive_busy = false;
-                diagnostics::event("projects.archive.finished", json!({"project": project.id, "restore": restoring, "ok": result.is_ok()}));
+                diagnostics::event(
+                    "projects.archive.finished",
+                    json!({"project": project.id, "restore": restoring, "ok": result.is_ok()}),
+                );
                 match result {
                     Err(error) => this.error = Some(error.to_string()),
-                    Ok(Some(path)) if this.selected_project == Some(project.id)
-                        && this.layout.selected_checkout.as_ref() == Some(&path) => {
+                    Ok(Some(path))
+                        if this.selected_project == Some(project.id)
+                            && this.layout.selected_checkout.as_ref() == Some(&path) =>
+                    {
                         this.git_preview = None;
                         this.layout.selected_checkout = None;
                         this.persist(cx);
@@ -1431,7 +1485,8 @@ impl Workspace {
                 this.refresh_project(project, window, cx);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
     }
 
     pub(crate) fn remove_archived_branch(
