@@ -43,16 +43,10 @@ pub(crate) const CANDIDATES: &[Candidate] = &[
         "https://github.com/google-gemini/gemini-cli",
     ),
     Candidate::new(
-        "kiro",
-        "Kiro CLI",
-        "https://kiro.dev/docs/cli/reference/cli-commands/",
-    ),
-    Candidate::new(
         "qwen-code",
         "Qwen Code",
         "https://qwenlm.github.io/qwen-code-docs/en/users/features/headless/",
     ),
-    Candidate::new("pi", "Pi", "https://pi.dev/"),
 ];
 
 pub(crate) fn planned(registry: &super::Registry) -> impl Iterator<Item = &'static Candidate> {
