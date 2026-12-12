@@ -41,6 +41,14 @@ impl Workspace {
             || "Uso dos agentes".to_owned(),
             |account| {
                 let name = provider::display_name(&account.provider);
+                if limits.is_none()
+                    && let Some(tokens) = usage.and_then(|usage| usage.tokens.as_ref())
+                {
+                    return format!(
+                        "{name} · {} · {} tokens na conversa",
+                        account.name, tokens.total.total_tokens
+                    );
+                }
                 if provider::registry().supports(&account.provider, Capability::Usage) {
                     format!(
                         "{name} · {} · {} {}",
@@ -225,6 +233,10 @@ impl Workspace {
         let supported = provider::registry().supports(&account.provider, Capability::Usage);
         let data = self.usage.get(&account.id);
         let limits = data.and_then(|usage| usage.limits.as_ref());
+        let tokens_without_limits = limits
+            .is_none()
+            .then(|| data.and_then(|usage| usage.tokens.as_ref()))
+            .flatten();
         let identity = data.and_then(|usage| usage.identity.as_ref());
         let email = identity
             .map(|identity| identity.email.trim())
@@ -317,7 +329,7 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .when(supported, |row| {
+                    .when(supported && tokens_without_limits.is_none(), |row| {
                         row.child(usage_window(
                             short,
                             self.usage_now,
@@ -332,6 +344,14 @@ impl Workspace {
                             stale,
                             false,
                         ))
+                    })
+                    .when_some(tokens_without_limits, |row, tokens| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{} tokens", tokens.total.total_tokens)),
+                        )
                     })
                     .when(!supported, |row| {
                         row.child(

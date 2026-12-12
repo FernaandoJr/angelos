@@ -10,6 +10,8 @@ use uuid::Uuid;
 
 use super::{acp, *};
 
+mod usage;
+
 const ID: ProviderId = ProviderId::from_static("github-copilot");
 const PROGRAM: &str = if cfg!(windows) {
     "copilot.exe"
@@ -45,11 +47,16 @@ impl ProviderAdapter for Copilot {
 
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::SignIn | Capability::ResumeConversation | Capability::McpTools => {
-                Support::Supported
-            }
+            Capability::SignIn
+            | Capability::ResumeConversation
+            | Capability::McpTools
+            | Capability::Usage => Support::Supported,
             _ => Support::Unsupported("este recurso ainda está em validação no Copilot"),
         }
+    }
+
+    fn usage(&self) -> Option<&dyn UsageSource> {
+        Some(&usage::CopilotUsage)
     }
 
     fn login_command(&self, home: &Path, program: &Path) -> Result<Command, Unavailable> {
@@ -119,7 +126,9 @@ impl ProviderAdapter for Copilot {
                 Some(id) => Uuid::parse_str(id).map_err(io::Error::other)?,
                 None => Uuid::new_v4(),
             };
-            Ok(("--session-id", id.to_string()))
+            let id = id.to_string();
+            crate::accounts::write_atomic(&home.join(usage::ACTIVE_SESSION), id.as_bytes())?;
+            Ok(("--session-id", id))
         })
     }
 }

@@ -319,7 +319,7 @@ pub(super) fn observe_codex(home: &Path, packet: &Value) {
     }
 }
 
-fn save_tokens(home: &Path, id: &str, tokens: TokenUsage) -> io::Result<()> {
+pub(crate) fn save_tokens(home: &Path, id: &str, tokens: TokenUsage) -> io::Result<()> {
     let mut entries: BTreeMap<String, TokenUsage> = read_file(home, TOKEN_FILE).unwrap_or_default();
     entries.insert(id.to_owned(), tokens);
     accounts::write_atomic(&home.join(TOKEN_FILE), &serde_json::to_vec(&entries)?)
