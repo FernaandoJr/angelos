@@ -122,7 +122,46 @@ impl Render for Workspace {
             )
             .when(self.git_preview.is_some(), |root| {
                 root.child(self.git_sidebar(compact, cx))
-            });
+            })
+            .when(
+                self.git_preview.is_none() && self.selected_project.is_some(),
+                |root| {
+                    root.child(
+                        div()
+                            .flex_shrink_0()
+                            .border_l_1()
+                            .border_color(rgb(BORDER))
+                            .p_1()
+                            .child(
+                                icon_control(
+                                    "open-git-sidebar",
+                                    LucideIcon::PanelRightOpen,
+                                    "Abrir painel Git",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        if let Some(project) = this
+                                            .projects
+                                            .iter()
+                                            .find(|project| {
+                                                Some(project.id) == this.selected_project
+                                            })
+                                            .cloned()
+                                        {
+                                            let path = this
+                                                .layout
+                                                .selected_checkout
+                                                .as_deref()
+                                                .unwrap_or(&project.primary_checkout);
+                                            let path = project.current_checkout(path).to_owned();
+                                            this.inspect_checkout(project, path, window, cx);
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                },
+            );
         div()
             .flex()
             .flex_col()
@@ -176,13 +215,17 @@ impl Workspace {
                             ),
                     )
                     .child(
-                        icon_control("close-git-sidebar", LucideIcon::X, "Fechar painel Git")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.git_preview = None;
-                                this.git_diff_file = None;
-                                this.git_panel_open = false;
-                                this.persist(cx);
-                            })),
+                        icon_control(
+                            "close-git-sidebar",
+                            LucideIcon::PanelRightClose,
+                            "Recolher painel Git",
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.git_preview = None;
+                            this.git_diff_file = None;
+                            this.git_panel_open = false;
+                            this.persist(cx);
+                        })),
                     ),
             )
             .child(
@@ -739,26 +782,9 @@ impl Workspace {
                     .dropdown_menu_with_anchor(
                         Anchor::TopRight,
                         move |menu, _, _| {
-                            let git = target.clone();
                             let archive = target.clone();
-                            let git_project = menu_project.clone();
                             let archive_project = menu_project.clone();
-                            let git_path = menu_path.clone();
                             let archive_path = menu_path.clone();
-                            let menu =
-                                menu.item(PopupMenuItem::new("Alterações do Git…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = git.update(cx, |this, cx| {
-                                            this.select_project(git_project.clone(), window, cx);
-                                            this.inspect_checkout(
-                                                git_project.clone(),
-                                                git_path.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        });
-                                    },
-                                ));
                             let menu = if can_archive {
                                 menu.item(PopupMenuItem::new("Arquivar…").on_click(
                                     move |_, window, cx| {
