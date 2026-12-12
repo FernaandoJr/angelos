@@ -4,10 +4,12 @@ import argparse
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 from threading import Thread
+from uuid import uuid4
 
-from probe_acp import check_saved_session, create_session, probe, request
+from probe_acp import check_saved_session, create_session, probe, profile_environment, request
 from probe_opencode_stream import LocalBackend, prompt
 
 
@@ -23,13 +25,16 @@ def main():
         checkout = root / "fixture with spaces"
         checkout.mkdir()
 
-        def run(profile, operation):
-            return probe(command, profile, checkout, operation, environment={
+        def overrides(profile):
+            return {
                 "COPILOT_HOME": str(profile),
                 "COPILOT_OFFLINE": "true",
                 "COPILOT_AUTO_UPDATE": "false",
                 "COPILOT_MODEL": f"fixture/fixture-model-{profile.name}",
-            }, startup_timeout=45)
+            }
+
+        def run(profile, operation):
+            return probe(command, profile, checkout, operation, environment=overrides(profile), startup_timeout=45)
 
         def first_turn(process, frames):
             session = create_session(process, frames, checkout)
@@ -72,7 +77,30 @@ def main():
             }
             if set(server.received) != expected:
                 raise RuntimeError(f"Unexpected Copilot fixture routing: {server.received}")
-            print("Copilot streamed text with each profile's model and reopened both conversations")
+
+            for profile in sessions:
+                native_id = str(uuid4())
+                server.received.clear()
+                for _ in range(2):
+                    reply = subprocess.run(
+                        [command[0], "--session-id", native_id, "--silent",
+                         "--prompt", "fixture prompt"],
+                        cwd=checkout, env=profile_environment(profile, environment=overrides(profile)),
+                        capture_output=True, text=True, encoding="utf-8", timeout=45,
+                    )
+                    if reply.returncode:
+                        raise RuntimeError(f"Copilot native CLI failed: {reply.stderr or reply.stdout}")
+                    if "resposta de teste" not in reply.stdout:
+                        raise RuntimeError("Copilot native CLI did not return the fixture reply")
+                events = profile / "session-state" / native_id / "events.jsonl"
+                turns = sum(json.loads(line).get("type") == "user.message"
+                            for line in events.read_text(encoding="utf-8").splitlines())
+                if turns != 2:
+                    raise RuntimeError(f"Native Copilot session {native_id} recorded {turns} turns")
+                route = ("/v1/chat/completions", f"Bearer fixture-key-{profile.name}", f"fixture-model-{profile.name}")
+                if set(server.received) != {route}:
+                    raise RuntimeError(f"Unexpected native Copilot fixture routing: {server.received}")
+            print("Copilot isolated ACP and native conversations and resumed a caller-chosen session ID")
         finally:
             server.shutdown()
             worker.join()

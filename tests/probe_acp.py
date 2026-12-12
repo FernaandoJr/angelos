@@ -50,7 +50,7 @@ def request(process, frames, request_id, method, params, on_notification=lambda 
         on_notification(response)
 
 
-def probe(argv, root, checkout, operation, config=None, environment=None, *, startup_timeout=15):
+def profile_environment(root, config=None, environment=None):
     directories = {
         "HOME": root,
         "USERPROFILE": root,
@@ -71,8 +71,13 @@ def probe(argv, root, checkout, operation, config=None, environment=None, *, sta
         env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     if environment is not None:
         env.update(environment)
+    return env
+
+
+def probe(argv, root, checkout, operation, config=None, environment=None, *, startup_timeout=15):
     with subprocess.Popen(
-        argv, cwd=checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        argv, cwd=checkout, env=profile_environment(root, config, environment),
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, start_new_session=os.name == "posix",
     ) as process:
         frames = queue.Queue()
