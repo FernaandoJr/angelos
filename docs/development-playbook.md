@@ -56,6 +56,14 @@ try {
 
 For Linux, run `XDG_DATA_HOME="$(mktemp -d)" ./target/debug/angelos` in a graphical session. An isolated Xvfb display is useful for repeatable mouse, focus, and resize tests where the graphics stack supports it. Use temporary fixtures and avoid sending test prompts from the user's live conversations.
 
+## Terminal input by CLI
+
+The shared terminal view accepts a `PromptInput` profile from the code that launches a CLI. The Codex launcher supplies its newline byte, multiline paste behavior, and file and image capabilities. Ordinary shells keep their own input behavior. A future provider declares its supported capabilities at launch. Verify these against the provider's real CLI before enabling them.
+
+A local PTY has a bounded FIFO input queue. Keep each bracketed paste in one message and attach the writer to the specific terminal. Sending to the queue and delivering bytes to the child are distinct events. Async write failures are surfaced by the original view. Inputs up to 1 MiB are accepted by the transport, with room for framing. A shell without bracketed-paste support rejects multiline insertion.
+
+The agent's file and screenshot actions insert paths in the prompt. A clipboard image is saved to a private temporary file owned by the view. Keep it available until the session closes. The clipboard setting for OSC 52 covers writes only and is off by default. Test paste on a split terminal to confirm it targets the focused pane, and verify that adding an attachment or inserting a saved prompt leaves the text ready for review.
+
 ## Diagnose from logs
 
 Each desktop and MCP process writes structured events under the app data directory's `logs` folder. Match the time and PID to the reproduction. Search for an action event and its result before assuming where the workflow failed.

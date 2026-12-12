@@ -120,6 +120,10 @@ impl<T: Transport> Terminal<T> {
     }
 
     /// How the far end ended, once it has.
+    pub(crate) fn take_input_error(&self) -> Option<Arc<crate::Error>> {
+        self.sink.take_input_error()
+    }
+
     pub fn exit_report(&self) -> Option<ExitReport> {
         self.sink.exit_report()
     }

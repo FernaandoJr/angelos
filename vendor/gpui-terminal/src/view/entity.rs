@@ -11,6 +11,15 @@ use super::TerminalStyle;
 use super::metrics::CellMetrics;
 use crate::{Result, Terminal, TerminalEvent, Transport};
 
+/// Input capabilities of a CLI prompt, supplied by the application.
+#[derive(Clone, Copy)]
+pub struct PromptInput {
+    pub newline: u8,
+    pub bracket_multiline_paste: bool,
+    pub accept_file_paths: bool,
+    pub accept_clipboard_images: bool,
+}
+
 /// Draws a [`Terminal`] and routes input to it.
 ///
 /// Create it with `cx.new(|cx| TerminalView::new(terminal, style, cx))`, put
@@ -31,12 +40,19 @@ pub struct TerminalView<T> {
     /// Scrolling that hasn't yet added up to a whole line (see `on_scroll`).
     pub(super) scroll_remainder: f32,
     pub(super) selecting: bool,
+    pub(super) drag_scroll: Option<Task<()>>,
+    pub(super) drag_scroll_edge: Option<(i32, usize)>,
     pub(super) pending_mouse_click: Option<Point<Pixels>>,
     pub(super) opening_link: bool,
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
-    pub(super) prompt_newline: Option<u8>,
+    #[cfg(windows)]
+    pub(super) preedit: Option<(gpui_kit::SharedString, std::ops::Range<usize>)>,
+    pub(super) input_error: Option<gpui_kit::SharedString>,
+    pub(super) prompt_input: Option<PromptInput>,
+    pub(super) attachment_pending: bool,
+    pub(super) attachments: Vec<tempfile::TempPath>,
     host_shortcut:               Option<fn(&gpui_kit::Keystroke) -> bool>,
 }
 
@@ -61,11 +77,18 @@ impl<T: Transport> TerminalView<T> {
                origin: Point::default(),
                scroll_remainder: 0.,
                selecting: false,
+               drag_scroll: None,
+               drag_scroll_edge: None,
                pending_mouse_click: None,
                opening_link: false,
                exit_reported: false,
                _pump: pump,
-               prompt_newline: None,
+               #[cfg(windows)]
+               preedit: None,
+               input_error: None,
+               prompt_input: None,
+               attachment_pending: false,
+               attachments: Vec::new(),
                host_shortcut: None,
                _keys: keys }
     }
@@ -78,8 +101,8 @@ impl<T: Transport> TerminalView<T> {
 
     /// Enable prompt editing for a command that accepts a dedicated newline
     /// byte and bracketed multi-line paste. Leave normal shell input alone.
-    pub fn with_prompt_editing(mut self, newline: u8) -> Self {
-        self.prompt_newline = Some(newline);
+    pub fn with_prompt_editing(mut self, capabilities: PromptInput) -> Self {
+        self.prompt_input = Some(capabilities);
         self
     }
 
@@ -131,7 +154,18 @@ impl<T: Transport> TerminalView<T> {
         if self.terminal.take_dirty() {
             cx.notify();
         }
+        if let Some(error) = self.terminal.take_input_error() {
+            self.input_error = Some(error.to_string().into());
+            cx.emit(TerminalEvent::TransportFailed(error));
+            cx.notify();
+        }
         for event in self.terminal.drain_events() {
+            if self.style.clipboard_writes
+                && let TerminalEvent::ClipboardStore(text) = &event
+                && text.len() <= 1024 * 1024
+            {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
+            }
             cx.emit(event);
         }
         if !self.exit_reported

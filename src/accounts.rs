@@ -38,6 +38,8 @@ pub struct WorkspaceState {
     pub(crate) project_defaults: crate::projects::ProjectPreferences,
     pub(crate) scan_workspaces: bool,
     pub(crate) open_in_apps: Vec<EditorApp>,
+    pub(crate) terminal_clipboard_writes: bool,
+    pub(crate) terminal_snippets: Vec<TerminalSnippet>,
     pub(crate) git_panel_open: Option<bool>,
     pub(crate) checkout_sessions: Vec<CheckoutSession>,
     pub(crate) active_checkouts: std::collections::HashMap<AccountId, uuid::Uuid>,
@@ -53,6 +55,14 @@ pub struct WorkspaceState {
     pub(crate) notify_approval_pending: bool,
     pub(crate) terminal_font_size: Option<u16>,
     pub(crate) start_without_unpinned_tabs: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct TerminalSnippet {
+    pub(crate) id: uuid::Uuid,
+    pub(crate) label: String,
+    pub(crate) text: String,
+    pub(crate) project: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -335,6 +345,13 @@ mod tests {
         let state = WorkspaceState {
             selected_project: Some(checkout.project),
             selected_checkout: Some(checkout.path.clone()),
+            terminal_clipboard_writes: true,
+            terminal_snippets: vec![TerminalSnippet {
+                id: uuid::Uuid::new_v4(),
+                label: "Review".into(),
+                text: "Read the diff".into(),
+                project: Some(checkout.project),
+            }],
             open_in_apps: vec![EditorApp {
                 name: "VS Code".into(),
                 command: "code".into(),
@@ -370,6 +387,12 @@ mod tests {
         let reloaded = read_accounts(root.path())?;
         assert_eq!(reloaded[1].id, accounts[1].id);
         let restored = load_workspace_from(root.path(), &reloaded)?;
+        assert!(restored.terminal_clipboard_writes);
+        assert_eq!(
+            restored.terminal_snippets[0].project,
+            Some(checkout.project)
+        );
+        assert_eq!(restored.terminal_snippets[0].text, "Read the diff");
         assert_eq!(restored.active, state.active);
         assert_eq!(restored.selected_project, state.selected_project);
         assert_eq!(restored.selected_checkout, state.selected_checkout);

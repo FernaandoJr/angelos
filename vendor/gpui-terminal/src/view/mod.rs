@@ -15,7 +15,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 
-pub use entity::TerminalView;
+pub use entity::{PromptInput, TerminalView};
 pub use style::{TerminalPalette, TerminalStyle};
 
 #[cfg(windows)]

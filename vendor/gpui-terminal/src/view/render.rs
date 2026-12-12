@@ -32,6 +32,17 @@ impl<T: Transport> Render for TerminalView<T> {
                          }).absolute()
                                          .size_full();
 
+        #[cfg(windows)]
+        let preedit = self.preedit.as_ref().zip(self.terminal.with_grid(|grid| grid.cursor_in_view()))
+            .filter(|_| self.focus.is_focused(_window))
+            .map(|((text, _), (column, row))| {
+                div().absolute().left(px(column as f32 * metrics.width)).top(px(row as f32 * metrics.height))
+                    .bg(rgb(colors.background)).text_color(rgb(colors.foreground)).underline()
+                    .child(text.clone())
+            });
+        #[cfg(not(windows))]
+        let preedit: Option<Div> = None;
+
         div().relative()
              .flex()
              .flex_col()
@@ -49,8 +60,19 @@ impl<T: Transport> Render for TerminalView<T> {
              .on_mouse_up(MouseButton::Left, cx.listener(Self::on_left_up))
              .on_mouse_move(cx.listener(Self::on_mouse_move))
              .on_scroll(cx.listener(Self::on_scroll))
+             .on_drop(cx.listener(|this, paths: &gpui_kit::ExternalPaths, window, cx| {
+                 if this.prompt_input.is_some_and(|profile| profile.accept_file_paths) {
+                     this.focus.focus(window, cx);
+                     this.paste_paths(paths.paths(), cx);
+                 }
+             }))
              .child(fit)
              .children(rows)
+             .children(preedit)
+             .children(self.input_error.iter().map(|error| {
+                 div().absolute().bottom_0().right_0().max_w_full().px_2().py_1()
+                     .bg(rgb(0x583039)).text_color(rgb(0xffffff)).child(error.clone())
+             }))
     }
 }
 

@@ -2,7 +2,7 @@ use gpui_icons::LucideIcon;
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    input::Input,
+    input::{Input, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -574,6 +574,94 @@ impl Workspace {
                     })
                 }),
         )
+    }
+
+    fn terminal_snippets(&self, cx: &Context<Self>) -> Div {
+        section("Comandos e prompts rápidos")
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(MUTED))
+                    .child("Insira um texto salvo pelo menu do terminal. Revise antes de enviar."),
+            )
+            .child(Input::new(&self.snippet_name))
+            .child(Textarea::new(&self.snippet_text))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .when(self.selected_project.is_some(), |row| {
+                        row.child(
+                            crate::ui::action_button("snippet-scope")
+                                .label(if self.snippet_project_only {
+                                    "Este projeto"
+                                } else {
+                                    "Global"
+                                })
+                                .small()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.snippet_project_only = !this.snippet_project_only;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        crate::ui::action_button("save-terminal-snippet")
+                            .label("Adicionar")
+                            .small()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let label = this.snippet_name.read(cx).value().trim().to_owned();
+                                let text = this.snippet_text.read(cx).value().to_string();
+                                if label.is_empty() || text.trim().is_empty() {
+                                    return;
+                                }
+                                this.layout.terminal_snippets.push(
+                                    crate::accounts::TerminalSnippet {
+                                        id: uuid::Uuid::new_v4(),
+                                        label,
+                                        text,
+                                        project: this
+                                            .selected_project
+                                            .filter(|_| this.snippet_project_only),
+                                    },
+                                );
+                                this.snippet_name
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.snippet_text
+                                    .update(cx, |input, cx| input.set_value("", window, cx));
+                                this.persist(cx);
+                            })),
+                    ),
+            )
+            .children(self.layout.terminal_snippets.iter().map(|item| {
+                let id = item.id;
+                let scope = item.project.map_or_else(
+                    || "Global".to_owned(),
+                    |project| {
+                        self.projects
+                            .iter()
+                            .find(|item| item.id == project)
+                            .map_or_else(
+                                || "Projeto indisponível".to_owned(),
+                                |item| item.name.clone(),
+                            )
+                    },
+                );
+                setting_row(item.label.clone(), scope).child(
+                    crate::ui::action_button((
+                        ElementId::from("remove-snippet"),
+                        SharedString::from(id.to_string()),
+                    ))
+                    .label("Remover")
+                    .small()
+                    .ghost()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.layout.terminal_snippets.retain(|item| item.id != id);
+                        this.persist(cx);
+                    })),
+                )
+            }))
     }
 
     fn open_in_settings(&self, cx: &Context<Self>) -> Div {
@@ -1176,6 +1264,13 @@ impl Workspace {
                             div().size(px(14.)).rounded_sm().bg(rgb(color))
                         })))
                 })
+                .child(setting_row("Clipboard do terminal (OSC 52)", "Permite que programas no terminal copiem texto para o sistema.")
+                    .child(choice("terminal-osc52", self.layout.terminal_clipboard_writes)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.layout.terminal_clipboard_writes = !this.layout.terminal_clipboard_writes;
+                            this.apply_terminal_preferences(cx);
+                        }))))
+                .child(self.terminal_snippets(cx))
                 .into_any_element(),
             SettingsPage::Shortcuts => section("Teclado")
                 .children(
@@ -1184,6 +1279,11 @@ impl Workspace {
                         ("Buscar agentes", "Ctrl + K"),
                         ("Alternar barra lateral", "Ctrl + B"),
                         ("Fechar aba", "Ctrl + Shift + W"),
+                        ("Buscar no terminal", "Ctrl + F"),
+                        ("Dividir terminal à direita", "Ctrl + Shift + D"),
+                        ("Dividir terminal abaixo", "Alt + Shift + D"),
+                        ("Alternar foco dos terminais", "Ctrl + Shift + J"),
+                        ("Expandir ou restaurar terminal", "Ctrl + Shift + M"),
                         ("Criar workspace", "Ctrl + N"),
                         ("Workspace anterior", "Ctrl + Shift + ↑"),
                         ("Próximo workspace", "Ctrl + Shift + ↓"),

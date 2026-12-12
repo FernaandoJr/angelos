@@ -1,6 +1,6 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Icon, Sizable, TitleBar,
+    Icon, Selectable, Sizable, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
@@ -10,8 +10,9 @@ use gpui_kit::*;
 
 use crate::accounts::{Account, AccountId};
 use crate::workspace::{
-    AgentState, CloseTab, CreateWorkspace, FindTerminal, Inspector, NextWorkspace,
-    PreviousWorkspace, SearchAgents, ShowAccounts, Tab, ToggleSidebar, Workspace,
+    AgentState, CloseTab, CreateWorkspace, ExpandTerminal, FindTerminal, FocusOtherTerminal,
+    Inspector, NextWorkspace, PreviousWorkspace, SearchAgents, ShowAccounts, SplitDirection,
+    SplitTerminalDown, SplitTerminalRight, Tab, ToggleSidebar, Workspace,
 };
 
 use crate::theme::{
@@ -61,15 +62,20 @@ impl Render for Workspace {
         let workspace = div()
             .key_context("Angelos")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &SplitTerminalRight, window, cx| {
+                this.open_split_terminal(SplitDirection::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitTerminalDown, window, cx| {
+                this.open_split_terminal(SplitDirection::Down, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusOtherTerminal, window, cx| {
+                this.change_split_focus(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ExpandTerminal, window, cx| {
+                this.toggle_expanded_terminal(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FindTerminal, window, cx| {
-                if this.active.is_some() {
-                    this.terminal_find_open = true;
-                    this.terminal_find
-                        .read(cx)
-                        .focus_handle(cx)
-                        .focus(window, cx);
-                    cx.notify();
-                }
+                this.open_terminal_search(window, cx)
             }))
             .on_action(cx.listener(|this, _: &CreateWorkspace, window, cx| {
                 this.create_from_selection(window, cx)
@@ -1133,27 +1139,20 @@ impl Workspace {
             Tab::Terminal(id) => self.terminals.iter().find(|row| row.0 == *id).map_or_else(
                 || div().into_any_element(),
                 |row| match &row.2 {
-                    Ok(terminal) => div().size_full().child(terminal.clone()).into_any_element(),
+                    Ok(terminal) => self.terminal_surface(terminal).into_any_element(),
                     Err(error) => message(error.clone()).into_any_element(),
                 },
             ),
             Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
         };
-        let main = match tab {
-            Tab::Terminal(id) => self
-                .terminals
-                .iter()
-                .find(|row| row.0 == *id)
-                .and_then(|row| row.2.as_ref().ok()),
-            Tab::Agent(id) => match self.agents.get(id) {
-                Some(AgentState::Ready { terminal, .. }) => Some(terminal),
-                _ => None,
-            },
-        };
+        let main = self.main_terminal(tab);
         let split = self
             .split_terminals
             .iter()
-            .find(|(owner, _, _)| owner == tab);
+            .find(|split| &split.owner == tab);
+        let vertical = split.is_some_and(|split| split.direction == SplitDirection::Down);
+        let expanded = split.and_then(|split| split.expanded);
+        let ratio = split.map_or(0.5, |split| split.ratio);
         div()
             .size_full()
             .flex()
@@ -1165,7 +1164,9 @@ impl Workspace {
                     .border_b_1()
                     .border_color(rgb(BORDER))
                     .px_2()
-                    .when_some(main, |bar, view| bar.child(self.terminal_search(view, cx)))
+                    .when(main.is_some() || split.is_some(), |bar| {
+                        bar.child(self.terminal_search(cx))
+                    })
                     .when(split.is_none(), |bar| {
                         bar.child(
                             icon_control(
@@ -1174,7 +1175,9 @@ impl Workspace {
                                 "Dividir terminal à direita",
                             )
                             .on_click(cx.listener(
-                                |this, _, window, cx| this.open_split_terminal(window, cx),
+                                |this, _, window, cx| {
+                                    this.open_split_terminal(SplitDirection::Right, window, cx)
+                                },
                             )),
                         )
                     }),
@@ -1185,44 +1188,70 @@ impl Workspace {
                     .min_h_0()
                     .flex_1()
                     .flex()
+                    .when(vertical, |row| row.flex_col())
                     .on_drag_move::<TerminalDivider>(cx.listener(
                         |this, event: &DragMoveEvent<TerminalDivider>, _, cx| {
-                            let width = event.bounds.size.width;
-                            if width > px(0.) {
-                                this.terminal_split_ratio =
-                                    ((event.event.position.x - event.bounds.origin.x) / width)
-                                        .clamp(0.23, 0.77);
+                            let Some(split) = this
+                                .split_terminals
+                                .iter_mut()
+                                .find(|split| this.active.as_ref() == Some(&split.owner))
+                            else {
+                                return;
+                            };
+                            let (offset, size) = match split.direction {
+                                SplitDirection::Right => (
+                                    event.event.position.x - event.bounds.origin.x,
+                                    event.bounds.size.width,
+                                ),
+                                SplitDirection::Down => (
+                                    event.event.position.y - event.bounds.origin.y,
+                                    event.bounds.size.height,
+                                ),
+                            };
+                            if size > px(0.) {
+                                split.ratio = (offset / size).clamp(0.23, 0.77);
                                 cx.notify();
                             }
                         },
                     ))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .when(split.is_some(), |pane| {
-                                pane.w(relative(self.terminal_split_ratio)).flex_shrink_0()
-                            })
-                            .when(split.is_none(), |pane| pane.flex_1())
-                            .child(content),
-                    )
-                    .when_some(split, |row, (_, view, _)| {
+                    .when(expanded != Some(true), |row| {
                         row.child(
                             div()
-                                .id("terminal-divider")
-                                .w(px(4.))
-                                .flex_shrink_0()
-                                .bg(rgb(BORDER))
-                                .hover(|style| style.bg(rgb(SELECTED)))
-                                .cursor_col_resize()
-                                .on_drag(TerminalDivider, |drag, _, _, cx| {
-                                    cx.new(|_| drag.clone())
-                                }),
+                                .min_w_0()
+                                .min_h_0()
+                                .overflow_hidden()
+                                .when(split.is_some() && expanded.is_none(), |pane| {
+                                    pane.flex_shrink_0()
+                                        .when(vertical, |pane| pane.h(relative(ratio)))
+                                        .when(!vertical, |pane| pane.w(relative(ratio)))
+                                })
+                                .when(split.is_none() || expanded.is_some(), |pane| pane.flex_1())
+                                .child(content),
                         )
+                    })
+                    .when_some(split.filter(|_| expanded != Some(false)), |row, split| {
+                        let view = &split.view;
+                        row.when(expanded.is_none(), |row| {
+                            row.child(
+                                div()
+                                    .id("terminal-divider")
+                                    .when(vertical, |divider| divider.h(px(4.)).cursor_row_resize())
+                                    .when(!vertical, |divider| {
+                                        divider.w(px(4.)).cursor_col_resize()
+                                    })
+                                    .flex_shrink_0()
+                                    .bg(rgb(BORDER))
+                                    .hover(|style| style.bg(rgb(SELECTED)))
+                                    .on_drag(TerminalDivider, |drag, _, _, cx| {
+                                        cx.new(|_| drag.clone())
+                                    }),
+                            )
+                        })
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .min_h_0()
                                 .overflow_hidden()
                                 .flex()
                                 .flex_col()
@@ -1240,21 +1269,14 @@ impl Workspace {
                                         ),
                                     ),
                                 )
-                                .child(div().flex_1().min_h_0().child(view.clone())),
+                                .child(div().flex_1().min_h_0().child(self.terminal_surface(view))),
                         )
                     }),
             )
             .into_any_element()
     }
 
-    fn terminal_search(
-        &self,
-        view: &Entity<crate::workspace::Terminal>,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let terminal = view.clone();
-        let find_next = view.clone();
-        let find_prev = view.clone();
+    fn terminal_search(&self, cx: &Context<Self>) -> impl IntoElement {
         div()
             .id("terminal-search")
             .flex()
@@ -1263,35 +1285,50 @@ impl Workspace {
             .gap_1()
             .child(
                 icon_control("find-terminal", LucideIcon::Search, "Buscar no terminal").on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.terminal_find_open = !this.terminal_find_open;
-                        this.terminal_match = None;
-                        if this.terminal_find_open {
-                            this.terminal_find
-                                .read(cx)
-                                .focus_handle(cx)
-                                .focus(window, cx);
+                    cx.listener(|this, _, window, cx| {
+                        if this.terminal_find_target.is_some() {
+                            this.close_terminal_search(window, cx);
                         } else {
-                            terminal.focus_handle(cx).focus(window, cx);
+                            this.open_terminal_search(window, cx);
                         }
-                        cx.notify();
                     }),
                 ),
             )
-            .when(self.terminal_find_open, |bar| {
-                bar.child(div().w(px(160.)).child(Input::new(&self.terminal_find)))
+            .when(self.terminal_find_target.is_some(), |bar| {
+                bar.child(div().w(px(150.)).child(Input::new(&self.terminal_find)))
+                    .child(
+                        action_button("terminal-search-case")
+                            .small()
+                            .ghost()
+                            .label("Aa")
+                            .tooltip("Diferenciar maiúsculas e minúsculas")
+                            .selected(self.terminal_find_case)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.terminal_find_case = !this.terminal_find_case;
+                                this.find_terminal_text(false, true, cx);
+                            })),
+                    )
+                    .child(
+                        action_button("terminal-search-regex")
+                            .small()
+                            .ghost()
+                            .label(".*")
+                            .tooltip("Expressão regular")
+                            .selected(self.terminal_find_regex)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.terminal_find_regex = !this.terminal_find_regex;
+                                this.find_terminal_text(false, true, cx);
+                            })),
+                    )
                     .child(
                         icon_control(
                             "previous-terminal-match",
                             LucideIcon::ChevronUp,
                             "Resultado anterior",
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let query = this.terminal_find.read(cx).value();
-                            this.terminal_match =
-                                find_prev.update(cx, |view, cx| view.find_text(&query, true, cx));
-                            cx.notify();
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.find_terminal_text(true, false, cx)),
+                        ),
                     )
                     .child(
                         icon_control(
@@ -1299,20 +1336,56 @@ impl Workspace {
                             LucideIcon::ChevronDown,
                             "Próximo resultado",
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let query = this.terminal_find.read(cx).value();
-                            this.terminal_match =
-                                find_next.update(cx, |view, cx| view.find_text(&query, false, cx));
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        div().text_xs().text_color(rgb(MUTED)).child(
-                            self.terminal_match
-                                .map(|(index, total)| format!("{index}/{total}"))
-                                .unwrap_or_default(),
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.find_terminal_text(false, false, cx)),
                         ),
                     )
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(
+                        self.terminal_find_error.clone().unwrap_or_else(|| {
+                            self.terminal_match
+                                .map(|(index, total)| format!("{index}/{total}"))
+                                .unwrap_or_else(|| "0 resultados".to_owned())
+                        }),
+                    ))
+            })
+    }
+
+    fn terminal_surface(&self, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
+        let snippets = self
+            .layout
+            .terminal_snippets
+            .iter()
+            .filter(|item| item.project.is_none() || item.project == self.selected_project)
+            .cloned()
+            .collect::<Vec<_>>();
+        let target = terminal.clone();
+        div()
+            .size_full()
+            .child(terminal.clone())
+            .context_menu(move |menu, _, _| {
+                let menu = snippets.iter().fold(menu, |menu, snippet| {
+                    let text = snippet.text.clone();
+                    let target = target.clone();
+                    menu.item(
+                        PopupMenuItem::new(format!("Inserir {}", snippet.label)).on_click(
+                            move |_, window, cx| {
+                                target.update(cx, |view, cx| {
+                                    view.focus_handle(cx).focus(window, cx);
+                                    view.insert_snippet(&text, cx);
+                                });
+                            },
+                        ),
+                    )
+                });
+                let reset = target.clone();
+                menu.item(PopupMenuItem::new("Restaurar modos de entrada").on_click(
+                    move |_, window, cx| {
+                        reset.update(cx, |view, cx| {
+                            view.focus_handle(cx).focus(window, cx);
+                            view.reset_input_modes(cx);
+                        });
+                    },
+                ))
             })
     }
 
@@ -1320,7 +1393,7 @@ impl Workspace {
         let status = self.agents.get(id);
         let content = match status {
             Some(AgentState::Ready { terminal, .. }) => {
-                div().size_full().child(terminal.clone()).into_any_element()
+                self.terminal_surface(terminal).into_any_element()
             }
             Some(AgentState::Failed(error)) => {
                 let retry_id = id.clone();

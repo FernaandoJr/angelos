@@ -17,6 +17,7 @@ use crate::consts::{ANSI_16, DEFAULT_BACKGROUND, DEFAULT_FOREGROUND};
 pub struct TerminalStyle {
     pub font_family: SharedString,
     pub font_size:   Pixels,
+    pub clipboard_writes: bool,
     pub palette:     TerminalPalette,
 }
 
@@ -26,6 +27,7 @@ impl TerminalStyle {
     pub fn new(font_family: impl Into<SharedString>, font_size: Pixels) -> Self {
         Self { font_family: font_family.into(),
                font_size,
+               clipboard_writes: false,
                palette: TerminalPalette::default() }
     }
 

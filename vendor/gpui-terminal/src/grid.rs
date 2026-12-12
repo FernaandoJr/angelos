@@ -185,24 +185,30 @@ impl Grid {
         self.term.grid()[self.point_at(column, row)].hyperlink().map(|link| link.uri().to_owned())
     }
 
-    pub(crate) fn find_text(&mut self, query: &str, backwards: bool) -> Option<(usize, usize)> {
+    pub(crate) fn find_text(&mut self, query: &str, backwards: bool, regex: bool,
+                            match_case: bool) -> std::result::Result<Option<(usize, usize)>, String> {
         use alacritty_terminal::term::search::{RegexIter, RegexSearch};
-        if query.is_empty() || query.len() > 512 {
-            return None;
+        if query.is_empty() {
+            return Ok(None);
         }
-        let mut literal = String::new();
+        if query.len() > 512 {
+            return Err("O termo da busca excede 512 bytes.".into());
+        }
+        let mut expression = String::new();
         for ch in query.chars() {
-            if r"\.^$|?*+()[]{}".contains(ch) {
-                literal.push('\\');
+            if !regex && r"\.^$|?*+()[]{}".contains(ch) {
+                expression.push('\\');
             }
-            literal.push(ch);
+            expression.push(ch);
         }
-        let mut pattern = RegexSearch::new(&literal).ok()?;
+        let flags = if match_case { "(?-i:" } else { "(?i:" };
+        let mut pattern = RegexSearch::new(&format!("{flags}{expression})"))
+            .map_err(|_| "Expressão regular inválida.".to_owned())?;
         let first = Point::new(self.term.topmost_line(), Column(0));
         let last = Point::new(self.term.bottommost_line(), self.term.last_column());
         let matches: Vec<_> = RegexIter::new(first, last, Direction::Right, &self.term, &mut pattern).collect();
         if matches.is_empty() {
-            return None;
+            return Ok(None);
         }
         let previous = self.term.selection.as_ref().and_then(|selection| selection.to_range(&self.term));
         let index = if backwards {
@@ -217,7 +223,7 @@ impl Grid {
         self.term.selection = Some(selection);
         self.term.scroll_to_point(*found.start());
         self.dirty = true;
-        Some((index + 1, matches.len()))
+        Ok(Some((index + 1, matches.len())))
     }
 
     /// The selected text, or `None` for no selection or an empty one.

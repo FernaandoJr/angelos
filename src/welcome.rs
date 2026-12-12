@@ -7,13 +7,14 @@ use crate::theme::{BORDER, CANVAS, CHROME, HOVER, MUTED, SELECTED, SURFACE, TEXT
 
 pub(crate) fn workspace_shortcut(key: &Keystroke) -> bool {
     let m = key.modifiers;
-    m.control
-        && !m.alt
-        && !m.platform
-        && matches!(
-            (m.shift, key.key.as_str()),
-            (false, "n" | "f") | (true, "up" | "down" | "w")
-        )
+    !m.platform
+        && ((m.control
+            && !m.alt
+            && matches!(
+                (m.shift, key.key.as_str()),
+                (false, "n" | "f") | (true, "up" | "down" | "w" | "d" | "j" | "m")
+            ))
+            || (!m.control && m.alt && m.shift && key.key == "d"))
 }
 
 fn shortcut(label: &'static str, direction: Option<LucideIcon>) -> Div {

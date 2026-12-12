@@ -2,7 +2,7 @@ use crate::diagnostics;
 use serde_json::json;
 use std::{env, io, path::PathBuf};
 
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use gpui_terminal::{PtyCommand, PtyTransport, TerminalBuilder, TerminalEvent, TerminalView};
 use uuid::Uuid;
@@ -14,6 +14,13 @@ use crate::{
     settings::SettingsPage,
     updates::{self, UpdateCheck},
     usage::{self, ProfileUsage},
+};
+
+const CODEX_PROMPT_INPUT: gpui_terminal::PromptInput = gpui_terminal::PromptInput {
+    newline: b'\n',
+    bracket_multiline_paste: true,
+    accept_file_paths: true,
+    accept_clipboard_images: true,
 };
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
@@ -34,6 +41,10 @@ actions!(
         ShowAccounts,
         CreateWorkspace,
         FindTerminal,
+        SplitTerminalRight,
+        SplitTerminalDown,
+        FocusOtherTerminal,
+        ExpandTerminal,
         PreviousWorkspace,
         NextWorkspace
     ]
@@ -43,6 +54,21 @@ actions!(
 pub(crate) enum Tab {
     Agent(AccountId),
     Terminal(Uuid),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplitDirection {
+    Right,
+    Down,
+}
+
+pub(crate) struct TerminalSplit {
+    pub(crate) owner: Tab,
+    pub(crate) view: Entity<Terminal>,
+    pub(crate) direction: SplitDirection,
+    pub(crate) ratio: f32,
+    pub(crate) expanded: Option<bool>,
+    _guard: Option<std::fs::File>,
 }
 
 pub(crate) enum AgentState {
@@ -136,11 +162,16 @@ pub(crate) struct Workspace {
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
+    pub(crate) snippet_name: Entity<InputState>,
+    pub(crate) snippet_text: Entity<TextareaState>,
+    pub(crate) snippet_project_only: bool,
     pub(crate) terminal_find: Entity<InputState>,
-    pub(crate) terminal_find_open: bool,
+    pub(crate) terminal_find_target: Option<Entity<Terminal>>,
+    pub(crate) terminal_find_case: bool,
+    pub(crate) terminal_find_regex: bool,
+    pub(crate) terminal_find_error: Option<String>,
     pub(crate) terminal_match: Option<(usize, usize)>,
-    pub(crate) terminal_split_ratio: f32,
-    pub(crate) split_terminals: Vec<(Tab, Entity<Terminal>, Option<std::fs::File>)>,
+    pub(crate) split_terminals: Vec<TerminalSplit>,
     pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, String>)>,
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
@@ -153,6 +184,10 @@ pub(crate) struct Workspace {
 impl Workspace {
     pub(crate) fn bind_keys(cx: &mut App) {
         cx.bind_keys([
+            KeyBinding::new("ctrl-shift-d", SplitTerminalRight, Some("Angelos")),
+            KeyBinding::new("alt-shift-d", SplitTerminalDown, Some("Angelos")),
+            KeyBinding::new("ctrl-shift-j", FocusOtherTerminal, Some("Angelos")),
+            KeyBinding::new("ctrl-shift-m", ExpandTerminal, Some("Angelos")),
             KeyBinding::new("ctrl-f", FindTerminal, Some("Angelos")),
             KeyBinding::new("ctrl-n", CreateWorkspace, Some("Angelos")),
             KeyBinding::new("ctrl-shift-up", PreviousWorkspace, Some("Angelos")),
@@ -311,11 +346,20 @@ impl Workspace {
                 tabs,
                 active,
                 agents: Default::default(),
+                snippet_name: cx.new(|cx| InputState::new(window, cx).placeholder("Nome")),
+                snippet_text: cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .placeholder("Comando ou prompt")
+                        .auto_grow(2, 6)
+                }),
+                snippet_project_only: false,
                 terminal_find: cx
                     .new(|cx| InputState::new(window, cx).placeholder("Buscar no terminal")),
-                terminal_find_open: false,
+                terminal_find_target: None,
+                terminal_find_case: false,
+                terminal_find_regex: false,
+                terminal_find_error: None,
                 terminal_match: None,
-                terminal_split_ratio: 0.5,
                 split_terminals: Vec::new(),
                 terminals: Vec::new(),
                 account_name,
@@ -325,6 +369,39 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
+            let search_owner = cx.weak_entity();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                if event.keystroke.key.as_str() != "escape" {
+                    return;
+                }
+                let handled = search_owner
+                    .update(cx, |this, cx| {
+                        if this.terminal_find_target.is_some()
+                            && this
+                                .terminal_find
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window)
+                        {
+                            this.close_terminal_search(window, cx);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if handled {
+                    cx.stop_propagation();
+                }
+            })
+            .detach();
+            let input = this.terminal_find.clone();
+            cx.subscribe(&input, |this, _, event, cx| match event {
+                InputEvent::Change => this.find_terminal_text(false, true, cx),
+                InputEvent::PressEnter { shift, .. } => this.find_terminal_text(*shift, false, cx),
+                _ => {}
+            })
+            .detach();
             Self::watch_usage(window, cx).detach();
             Self::watch_git_turns(window, cx).detach();
             this.schedule_workspace_scans(cx);
@@ -694,7 +771,7 @@ impl Workspace {
             return;
         }
         self.settings_page = None;
-        self.terminal_find_open = false;
+        self.terminal_find_target = None;
         self.terminal_match = None;
         self.active = Some(tab.clone());
         self.sync_active_checkout(window, cx);
@@ -865,7 +942,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
                     let state = match result {
-                        Ok(live) => match terminal(live.terminal(), this.layout.terminal_font_size, Some(b'\n'), cx) {
+                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), Some(CODEX_PROMPT_INPUT), cx) {
                             Ok(terminal) => {
                                 if this.settings_page.is_none() && this.active == Some(Tab::Agent(id.clone())) {
                                     terminal.focus_handle(cx).focus(window, cx);
@@ -938,7 +1015,7 @@ impl Workspace {
             return;
         };
         self.tabs.remove(index);
-        self.split_terminals.retain(|(owner, _, _)| owner != &tab);
+        self.split_terminals.retain(|split| split.owner != tab);
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
             self.terminal_checkout_guards.remove(&id);
@@ -974,21 +1051,22 @@ impl Workspace {
         self.terminals.push((
             id,
             name,
-            terminal(command, self.layout.terminal_font_size, None, cx),
+            terminal(command, self.terminal_view_style(cx), None, cx),
         ));
         self.tabs.push(Tab::Terminal(id));
         self.activate(Tab::Terminal(id), window, cx);
     }
 
-    pub(crate) fn open_split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_split_terminal(
+        &mut self,
+        direction: SplitDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.active.clone() else {
             return;
         };
-        if self
-            .split_terminals
-            .iter()
-            .any(|(owner, _, _)| owner == &tab)
-        {
+        if self.split_terminals.iter().any(|split| split.owner == tab) {
             return;
         }
         if self.archive_busy {
@@ -1018,15 +1096,140 @@ impl Workspace {
                 }
             }
         }
-        match terminal(command, self.layout.terminal_font_size, None, cx) {
+        match terminal(command, self.terminal_view_style(cx), None, cx) {
             Ok(view) => {
                 view.focus_handle(cx).focus(window, cx);
-                self.split_terminals.push((tab, view, guard));
+                self.split_terminals.push(TerminalSplit {
+                    owner: tab,
+                    view,
+                    direction,
+                    ratio: 0.5,
+                    expanded: None,
+                    _guard: guard,
+                });
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
         }
         cx.notify();
+    }
+
+    pub(crate) fn main_terminal(&self, tab: &Tab) -> Option<&Entity<Terminal>> {
+        match tab {
+            Tab::Agent(id) => match self.agents.get(id) {
+                Some(AgentState::Ready { terminal, .. }) => Some(terminal),
+                _ => None,
+            },
+            Tab::Terminal(id) => self
+                .terminals
+                .iter()
+                .find(|row| row.0 == *id)
+                .and_then(|row| row.2.as_ref().ok()),
+        }
+    }
+
+    pub(crate) fn open_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.as_ref() else {
+            return;
+        };
+        let focused_aux = self.split_terminals.iter().find(|split| {
+            &split.owner == tab
+                && (split.expanded == Some(true) || split.view.focus_handle(cx).is_focused(window))
+        });
+        let view = focused_aux
+            .map(|split| &split.view)
+            .or_else(|| self.main_terminal(tab));
+        if let Some(view) = view {
+            self.terminal_find_target = Some(view.clone());
+            self.find_terminal_text(false, true, cx);
+            self.terminal_find
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        }
+    }
+
+    pub(crate) fn close_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.terminal_find_target.take() {
+            let focus = view.focus_handle(cx);
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn find_terminal_text(
+        &mut self,
+        backwards: bool,
+        restart: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.terminal_find_target.as_ref() else {
+            return;
+        };
+        let query = self.terminal_find.read(cx).value();
+        let result = view.update(cx, |view, cx| {
+            view.find_text(
+                &query,
+                backwards,
+                self.terminal_find_regex,
+                self.terminal_find_case,
+                restart,
+                cx,
+            )
+        });
+        match result {
+            Ok(found) => {
+                self.terminal_match = found;
+                self.terminal_find_error = None;
+            }
+            Err(error) => {
+                self.terminal_match = None;
+                self.terminal_find_error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn change_split_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.as_ref() else {
+            return;
+        };
+        let Some(split) = self
+            .split_terminals
+            .iter_mut()
+            .find(|split| &split.owner == tab)
+        else {
+            return;
+        };
+        let main = split.view.focus_handle(cx).is_focused(window);
+        if split.expanded.is_some() {
+            split.expanded = Some(!main);
+        }
+        let auxiliary = split.view.clone();
+        let view = if main {
+            self.main_terminal(tab).cloned()
+        } else {
+            Some(auxiliary)
+        };
+        if let Some(view) = view {
+            view.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_expanded_terminal(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(split) = self
+            .split_terminals
+            .iter_mut()
+            .find(|split| self.active.as_ref() == Some(&split.owner))
+        {
+            split.expanded = if split.expanded.is_some() {
+                None
+            } else {
+                Some(split.view.focus_handle(cx).is_focused(window))
+            };
+            cx.notify();
+        }
     }
 
     pub(crate) fn close_split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1036,16 +1239,26 @@ impl Workspace {
         if let Some(index) = self
             .split_terminals
             .iter()
-            .position(|(owner, _, _)| owner == &tab)
+            .position(|split| split.owner == tab)
         {
             self.split_terminals.remove(index);
             self.activate(tab, window, cx);
         }
     }
 
+    fn terminal_view_style(&self, cx: &App) -> gpui_terminal::TerminalStyle {
+        let mut style = crate::theme::terminal_style(self.layout.terminal_font_size, cx);
+        style.clipboard_writes = self.layout.terminal_clipboard_writes;
+        style
+    }
+
     pub(crate) fn set_terminal_size(&mut self, size: Option<u16>, cx: &mut Context<Self>) {
         self.layout.terminal_font_size = size;
-        let style = crate::theme::terminal_style(size, cx);
+        self.apply_terminal_preferences(cx);
+    }
+
+    pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
+        let style = self.terminal_view_style(cx);
         for terminal in self
             .agents
             .values()
@@ -1053,7 +1266,7 @@ impl Workspace {
                 AgentState::Ready { terminal, .. } => Some(terminal),
                 _ => None,
             })
-            .chain(self.split_terminals.iter().map(|(_, terminal, _)| terminal))
+            .chain(self.split_terminals.iter().map(|split| &split.view))
             .chain(
                 self.terminals
                     .iter()
@@ -2772,18 +2985,18 @@ fn codex_terminal(home: &std::path::Path) -> PtyCommand {
 
 fn terminal(
     command: PtyCommand,
-    size: Option<u16>,
-    prompt_newline: Option<u8>,
+    style: gpui_terminal::TerminalStyle,
+    prompt_input: Option<gpui_terminal::PromptInput>,
     cx: &mut App,
 ) -> Result<Entity<Terminal>, String> {
     TerminalBuilder::new()
         .connect(|sink| PtyTransport::spawn(&command, sink))
         .map(|terminal| {
             cx.new(|cx| {
-                let view = TerminalView::new(terminal, crate::theme::terminal_style(size, cx), cx)
+                let view = TerminalView::new(terminal, style, cx)
                     .with_host_shortcuts(crate::welcome::workspace_shortcut);
-                match prompt_newline {
-                    Some(newline) => view.with_prompt_editing(newline),
+                match prompt_input {
+                    Some(capabilities) => view.with_prompt_editing(capabilities),
                     None => view,
                 }
             })

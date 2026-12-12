@@ -11,13 +11,16 @@ impl<T: Transport> InputHandler for NativeInput<T> {
         &mut self,
         _: bool,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> Option<UTF16Selection> {
-        None
+        let range = self.0.read_with(cx, |view, _| {
+            view.preedit.as_ref().map_or(0..0, |(_, selection)| selection.clone())
+        }).ok()?;
+        Some(UTF16Selection { range, reversed: false })
     }
 
-    fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
-        None
+    fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        self.0.read_with(cx, |view, _| view.preedit.as_ref().map(|(text, _)| 0..text.encode_utf16().count())).ok().flatten()
     }
 
     fn text_for_range(
@@ -38,28 +41,52 @@ impl<T: Transport> InputHandler for NativeInput<T> {
         cx: &mut App,
     ) {
         let modifiers = window.modifiers();
-        let _ = self.0.update(cx, |view, cx| view.insert_native_text(text, modifiers, cx));
+        let _ = self.0.update(cx, |view, cx| {
+            if view.preedit.take().is_some() {
+                cx.notify();
+            }
+            view.insert_native_text(text, modifiers, cx);
+        });
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
         _: Option<Range<usize>>,
-        _: &str,
-        _: Option<Range<usize>>,
+        text: &str,
+        selected_range: Option<Range<usize>>,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
+        let len = text.encode_utf16().count();
+        let selection = selected_range.unwrap_or(len..len);
+        let _ = self.0.update(cx, |view, cx| {
+            view.preedit = (!text.is_empty()).then(|| (SharedString::from(text.to_owned()), selection));
+            cx.notify();
+        });
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |view, cx| {
+            if view.preedit.take().is_some() {
+                cx.notify();
+            }
+        });
+    }
 
     fn bounds_for_range(
         &mut self,
         _: Range<usize>,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> Option<Bounds<Pixels>> {
-        None
+        self.0.read_with(cx, |view, _| {
+            let metrics = view.metrics?;
+            let (column, row) = view.terminal.with_grid(|grid| grid.cursor_in_view())?;
+            Some(Bounds {
+                origin: view.origin + point(px(column as f32 * metrics.width), px(row as f32 * metrics.height)),
+                size: size(px(metrics.width), px(metrics.height)),
+            })
+        }).ok().flatten()
     }
 
     fn character_index_for_point(

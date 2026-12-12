@@ -26,6 +26,7 @@ struct Shared {
     on_output: Option<OutputHook>,
     on_exit:   Option<ExitHook>,
     exit:      Mutex<Option<ExitReport>>,
+    input_error: Mutex<Option<Arc<crate::Error>>>,
     /// Bounded to one: a wake already queued covers every report after it,
     /// since the pump drains everything each time it runs.
     wake:      async_channel::Sender<()>,
@@ -39,6 +40,7 @@ impl TerminalSink {
                                          on_output,
                                          on_exit,
                                          exit: Mutex::new(None),
+                                         input_error: Mutex::new(None),
                                          wake }), }
     }
 
@@ -81,6 +83,15 @@ impl TerminalSink {
 
     pub(crate) fn exit_report(&self) -> Option<ExitReport> {
         *self.shared.exit.lock()
+    }
+
+    pub(crate) fn input_failed(&self, error: crate::Error) {
+        *self.shared.input_error.lock() = Some(Arc::new(error));
+        self.wake();
+    }
+
+    pub(crate) fn take_input_error(&self) -> Option<Arc<crate::Error>> {
+        self.shared.input_error.lock().take()
     }
 
     fn wake(&self) {

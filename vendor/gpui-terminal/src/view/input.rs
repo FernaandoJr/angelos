@@ -12,11 +12,15 @@ use crate::{
 };
 
 impl<T: Transport> TerminalView<T> {
-    /// Copies the selection to the system clipboard, trailing whitespace
-    /// trimmed from each line - the padding a grid row carries is not text
-    /// the user selected.
-    pub fn find_text(&mut self, query: &str, backwards: bool, cx: &mut Context<Self>) -> Option<(usize, usize)> {
-        let found = self.terminal.with_grid_mut(|grid| grid.find_text(query, backwards));
+    /// Finds and selects a match in the current terminal buffer.
+    pub fn find_text(&mut self, query: &str, backwards: bool, regex: bool, match_case: bool,
+                     restart: bool, cx: &mut Context<Self>) -> std::result::Result<Option<(usize, usize)>, String> {
+        let found = self.terminal.with_grid_mut(|grid| {
+            if restart {
+                grid.clear_selection();
+            }
+            grid.find_text(query, backwards, regex, match_case)
+        });
         cx.notify();
         found
     }
@@ -26,10 +30,6 @@ impl<T: Transport> TerminalView<T> {
         else {
             return;
         };
-        let text = text.lines()
-                       .map(str::trim_end)
-                       .collect::<Vec<_>>()
-                       .join("\n");
         cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
@@ -40,19 +40,121 @@ impl<T: Transport> TerminalView<T> {
     }
 
     fn try_paste_clipboard(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.exited() {
+        if self.exited() || self.attachment_pending {
             return false;
         }
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+        let Some(clipboard) = cx.read_from_clipboard() else {
             return false;
         };
+        if let Some(profile) = self.prompt_input {
+            if profile.accept_file_paths
+                && let Some(paths) = clipboard.entries().iter().find_map(|entry| match entry {
+                    gpui_kit::ClipboardEntry::ExternalPaths(paths) => Some(paths.paths()),
+                    _ => None,
+                })
+            {
+                self.paste_paths(paths, cx);
+                return true;
+            }
+            if profile.accept_clipboard_images
+                && let Some(image) = clipboard.entries().iter().find_map(|entry| match entry {
+                    gpui_kit::ClipboardEntry::Image(image) => Some(image),
+                    _ => None,
+                })
+            {
+                self.paste_image(image.clone(), cx);
+                return true;
+            }
+        }
+        clipboard.text().is_some_and(|text| self.paste_text(&text, cx))
+    }
+
+    /// Inserts a user-selected snippet without submitting it.
+    pub fn insert_snippet(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.exited() || self.attachment_pending {
+            return;
+        }
+        self.paste_text(text, cx);
+    }
+
+    /// Resets the local emulator's mouse and input modes. Keeps the process
+    /// and its scrollback intact.
+    pub fn reset_input_modes(&mut self, cx: &mut Context<Self>) {
+        self.terminal.with_grid_mut(|grid| {
+            grid.feed(b"\x1b[?1;1000;1002;1003;1004;1005;1006;1015;1016;2004l\x1b>");
+        });
+        self.selecting = false;
+        self.stop_selection_scroll();
+        self.pending_mouse_click = None;
+        self.input_error = None;
+        cx.notify();
+    }
+
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         let bracketed = self.terminal.with_grid(|grid| grid.bracketed_paste_mode())
-            || (self.prompt_newline.is_some() && text.contains(['\r', '\n']));
-        let Some(payload) = paste_payload(&text, bracketed) else {
+            || (self.prompt_input.is_some_and(|profile| profile.bracket_multiline_paste)
+                && text.contains(['\r', '\n']));
+        if !bracketed && text.contains(['\r', '\n']) {
+            self.input_error = Some("O programa não ativou a colagem multilinha protegida.".into());
+            cx.notify();
+            return true;
+        }
+        let Some(payload) = paste_payload(text, bracketed) else {
             return false;
         };
         self.send_input(payload.as_bytes(), cx);
         true
+    }
+
+    pub(super) fn paste_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        if self.attachment_pending || self.exited() {
+            return;
+        }
+        let mut quoted = Vec::with_capacity(paths.len());
+        for path in paths {
+            let Some(path) = path.to_str().filter(|path| !path.contains(char::is_control)) else {
+                self.input_error = Some("Não foi possível inserir o caminho do arquivo.".into());
+                cx.notify();
+                return;
+            };
+            quoted.push(format!(r#""{}""#, path.replace('"', r#"\""#)));
+        }
+        self.paste_text(&quoted.join(" "), cx);
+    }
+
+    fn paste_image(&mut self, image: gpui_kit::Image, cx: &mut Context<Self>) {
+        if self.attachment_pending {
+            return;
+        }
+        if image.bytes.len() > 16 * 1024 * 1024 || self.attachments.len() >= 16 {
+            self.input_error = Some("Limite de imagens da sessão atingido.".into());
+            cx.notify();
+            return;
+        }
+        self.attachment_pending = true;
+        self.input_error = Some("Preparando imagem…".into());
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let result = cx.background_executor().spawn(async move {
+                use std::io::Write;
+                let suffix = format!(".{}", image.format.extension());
+                let mut file = tempfile::Builder::new().prefix("angelos-image-").suffix(&suffix).tempfile()?;
+                file.write_all(&image.bytes)?;
+                Ok::<_, std::io::Error>(file.into_temp_path())
+            }).await;
+            let _ = view.update(cx, |view, cx| {
+                view.attachment_pending = false;
+                match result {
+                    Ok(path) if !view.exited() => {
+                        view.paste_paths(&[path.to_path_buf()], cx);
+                        view.attachments.push(path);
+                    }
+                    Ok(_) => {}
+                    Err(error) => view.input_error = Some(format!("Falha ao preparar imagem: {error}").into()),
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     /// Handles a keystroke typed while the view has focus. Whether it was the
@@ -78,15 +180,18 @@ impl<T: Transport> TerminalView<T> {
         if keystroke.modifiers.platform || self.exited() {
             return false;
         }
+        if self.attachment_pending {
+            return true;
+        }
         let modifiers = keystroke.modifiers;
-        if let Some(newline) = self.prompt_newline
+        if let Some(profile) = self.prompt_input
             && !modifiers.alt
         {
             if modifiers.shift && !modifiers.control
                 && (keystroke.key == "enter"
                     || (!cfg!(windows) && matches!(keystroke.key.as_str(), "space" | " ")))
             {
-                self.send_input(&[newline], cx);
+                self.send_input(&[profile.newline], cx);
                 return true;
             }
             let paste = (modifiers.control && !modifiers.shift && keystroke.key.eq_ignore_ascii_case("v"))
@@ -119,15 +224,15 @@ impl<T: Transport> TerminalView<T> {
     #[cfg(windows)]
     pub(super) fn insert_native_text(&mut self, text: &str, modifiers: gpui_kit::Modifiers,
                                      cx: &mut Context<Self>) {
-        if text.is_empty() || self.exited() {
+        if text.is_empty() || self.exited() || self.attachment_pending {
             return;
         }
         // Windows delivers printable space through WM_CHAR. Route it here
         // so that the keydown and text events cannot insert it twice.
         if text == " " && modifiers.shift && !modifiers.control && !modifiers.alt && !modifiers.platform
-            && let Some(newline) = self.prompt_newline
+            && let Some(profile) = self.prompt_input
         {
-            self.send_input(&[newline], cx);
+            self.send_input(&[profile.newline], cx);
         } else {
             self.send_input(text.as_bytes(), cx);
         }
@@ -136,7 +241,9 @@ impl<T: Transport> TerminalView<T> {
     fn send_input(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         self.return_to_live_screen(cx);
         let result = self.terminal.write(bytes);
+        self.input_error = result.as_ref().err().map(|error| error.to_string().into());
         self.report(result, cx);
+        cx.notify();
     }
 
     fn return_to_live_screen(&mut self, cx: &mut Context<Self>) {
@@ -148,6 +255,7 @@ impl<T: Transport> TerminalView<T> {
     pub(super) fn on_left_down(&mut self, event: &MouseDownEvent, window: &mut Window,
                                cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
+        self.stop_selection_scroll();
         self.opening_link = false;
         self.pending_mouse_click = None;
         if !event.modifiers.shift && (event.modifiers.control || event.modifiers.platform)
@@ -176,6 +284,7 @@ impl<T: Transport> TerminalView<T> {
 
     pub(super) fn on_left_up(&mut self, event: &MouseUpEvent, _window: &mut Window,
                              cx: &mut Context<Self>) {
+        self.stop_selection_scroll();
         if std::mem::take(&mut self.opening_link) {
             return;
         }
@@ -208,8 +317,46 @@ impl<T: Transport> TerminalView<T> {
         }
         if self.selecting {
             self.terminal.with_grid_mut(|grid| grid.update_selection(column, row));
+            let rows = self.terminal.size().rows;
+            match row {
+                0 if rows > 1 => self.start_selection_scroll(1, column, cx),
+                _ if rows > 1 && row == rows - 1 => self.start_selection_scroll(-1, column, cx),
+                _ => self.stop_selection_scroll(),
+            }
             cx.notify();
         }
+    }
+
+    fn stop_selection_scroll(&mut self) {
+        self.drag_scroll_edge = None;
+        self.drag_scroll = None;
+    }
+
+    fn start_selection_scroll(&mut self, direction: i32, column: usize, cx: &mut Context<Self>) {
+        self.drag_scroll_edge = Some((direction, column));
+        if self.drag_scroll.is_some() {
+            return;
+        }
+        self.drag_scroll = Some(cx.spawn(async move |view, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(55)).await;
+                if view.update(cx, |view, cx| {
+                    let Some((direction, column)) = view.drag_scroll_edge else { return false };
+                    if !view.selecting { return false; }
+                    let changed = view.terminal.with_grid_mut(|grid| {
+                        if !grid.scroll_display(direction) { return false; }
+                        let size = grid.size();
+                        let row = if direction > 0 { 0 } else { size.rows.saturating_sub(1) };
+                        grid.update_selection(column.min(size.columns.saturating_sub(1)), row);
+                        true
+                    });
+                    if changed { cx.notify(); }
+                    true
+                }).ok() != Some(true) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// A mouse-aware program gets one wheel report per scroll event, in the
