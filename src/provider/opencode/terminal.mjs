@@ -86,11 +86,14 @@ export default {
                         }
                         if (path === "/usage") {
                             const session = conversation();
-                            const record = await workspaceSession(session);
+                            if (!validSession(session)) return new Response(null, { status: 409 });
+                            const [record, response] = await Promise.all([
+                                workspaceSession(session),
+                                vendorRequest(`/session/${session}/message?limit=10`),
+                            ]);
                             if (!record || conversation() !== session) {
                                 return new Response(null, { status: 409 });
                             }
-                            const response = await vendorRequest(`/session/${session}/message?limit=10`);
                             if (!response.ok) return new Response(null, { status: 502 });
                             const messages = await response.json();
                             const last = messages.filter(({ info }) => info.role === "assistant" &&

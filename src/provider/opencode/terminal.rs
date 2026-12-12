@@ -145,6 +145,21 @@ impl Target {
             .map_err(io::Error::other)
     }
 
+    fn read_usage(&self) -> io::Result<UsageObservation> {
+        let first = self.request("/usage", None);
+        let timed_out = match &first {
+            Ok(response) => response.status() == StatusCode::GATEWAY_TIMEOUT,
+            Err(error) => error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<gpui_pre_reqwest::Error>())
+                .is_some_and(|error| error.is_timeout()),
+        };
+        if timed_out {
+            return decode(self.request("/usage", None)?);
+        }
+        decode(first?)
+    }
+
     fn current_conversation(&self) -> io::Result<String> {
         let result: Value = decode(self.request("/conversation", None)?)?;
         result
@@ -232,7 +247,7 @@ impl DelegationTarget for Target {
 impl UsageSource for super::OpenCode {
     fn refresh_open_session(&self, home: &Path, _manual: bool) -> io::Result<()> {
         let target = Target::connect(home)?;
-        let observation: UsageObservation = decode(target.request("/usage", None)?)?;
+        let observation = target.read_usage()?;
         if !server::valid_session(&observation.conversation) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -348,4 +363,64 @@ fn message_id() -> io::Result<String> {
         "msg_{prefix:012x}{}",
         &uuid::Uuid::new_v4().simple().to_string()[..14]
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn usage_retries_only_the_read_after_a_gateway_timeout() -> io::Result<()> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::{Ipv4Addr, TcpListener},
+    };
+
+    let fixture = tempfile::tempdir()?;
+    let active = fixture.path().join(ACTIVE);
+    let address = Address {
+        port_file: fixture.path().join("port"),
+        token: "fixture".into(),
+    };
+    fs::write(&active, serde_json::to_vec(&address)?)?;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let target = Target {
+        active,
+        address,
+        port: listener.local_addr()?.port(),
+        client: Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .map_err(io::Error::other)?,
+        conversation: String::new(),
+    };
+    let relay = thread::spawn(move || -> io::Result<()> {
+        for (status, body) in [
+            ("504 Gateway Timeout", ""),
+            (
+                "200 OK",
+                r#"{"conversation":"ses_fixture","total":{"input":5,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}"#,
+            ),
+        ] {
+            let (mut socket, _) = listener.accept()?;
+            socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let mut request = BufReader::new(&socket);
+            let mut line = String::new();
+            request.read_line(&mut line)?;
+            assert_eq!(line.trim_end(), "GET /usage HTTP/1.1");
+            while !line.trim().is_empty() {
+                line.clear();
+                request.read_line(&mut line)?;
+            }
+            write!(
+                socket,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )?;
+        }
+        Ok(())
+    });
+    let observation = target.read_usage()?;
+    assert_eq!(observation.conversation, "ses_fixture");
+    assert_eq!(observation.total.expect("usage counter").input, 5);
+    relay.join().expect("fixture relay")?;
+    Ok(())
 }

@@ -453,7 +453,9 @@ mod tests {
         }
         let reply = reply.join().expect("delegation thread")?;
         assert_eq!(reply.concat().trim(), expected);
-        if let Some(total) = fixture_total {
+        if fixture_total.is_some()
+            || std::env::var_os("ANGELOS_TEST_OPENCODE_VERIFY_USAGE").is_some()
+        {
             let id = OpenCode
                 .usage_conversation(&profile.home)
                 .expect("open usage conversation");
@@ -461,8 +463,12 @@ mod tests {
             let tokens = crate::usage::read(&profile.home, Some(&id))
                 .tokens
                 .expect("native usage");
-            assert_eq!(tokens.total.total_tokens, total);
-            assert_eq!(tokens.last.cached_input_tokens, 3);
+            if let Some(total) = fixture_total {
+                assert_eq!(tokens.total.total_tokens, total);
+                assert_eq!(tokens.last.cached_input_tokens, 3);
+            } else {
+                assert!(tokens.total.total_tokens > 0);
+            }
         }
         let deadline = Instant::now() + Duration::from_secs(5);
         while !String::from_utf8_lossy(&output).contains(expected) {
