@@ -390,6 +390,7 @@ fn get_usage(params: &Value) -> io::Result<String> {
                 });
             };
             let thread = source.usage_conversation(&agent.home);
+            let session_open = thread.is_some() || source.session_open(&agent.home);
             let mut snapshot = usage::read(&agent.home, thread.as_deref());
             let mut refresh_failed = false;
             if refresh
@@ -398,7 +399,7 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     .as_ref()
                     .is_none_or(|limits| limits.stale(usage::now()))
             {
-                let result = if thread.is_some() {
+                let result = if session_open {
                     source.refresh_open_session(&agent.home, true)
                 } else {
                     source.refresh_closed_profile(&agent.home, true)
@@ -411,7 +412,7 @@ fn get_usage(params: &Value) -> io::Result<String> {
                 "provider": agent.provider,
                 "usage_supported": true,
                 "is_self": agent.id == sender_id,
-                "session_open": thread.is_some(),
+                "session_open": session_open,
                 "thread_id": thread,
                 "limits": snapshot.limits.as_ref().map(|limits| limits.report(usage::now())),
                 "refresh_failed": refresh_failed,

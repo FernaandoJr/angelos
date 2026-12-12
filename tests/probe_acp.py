@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import tempfile
 import threading
@@ -12,21 +13,19 @@ import time
 
 
 def read_frames(stream, frames):
-    with stream:
-        while line := stream.readline(1024 * 1024 + 1):
-            if len(line) > 1024 * 1024 or not line.endswith(b"\n"):
-                frames.put(None)
-                return
-            try:
+    try:
+        with stream:
+            while line := stream.readline(1024 * 1024 + 1):
+                if len(line) > 1024 * 1024 or not line.endswith(b"\n"):
+                    raise ValueError("ACP emitted an incomplete or oversized frame")
                 frame = json.loads(line)
-            except (ValueError, UnicodeError):
-                frames.put(None)
-                return
-            if not isinstance(frame, dict):
-                frames.put(None)
-                return
-            frames.put(frame)
-    frames.put(None)
+                if not isinstance(frame, dict) or frame.get("jsonrpc") != "2.0":
+                    raise ValueError("ACP emitted an invalid JSON-RPC frame")
+                frames.put(frame)
+    except (OSError, ValueError) as error:
+        frames.put(error)
+    finally:
+        frames.put(None)
 
 
 def request(process, frames, request_id, method, params, on_notification=lambda _: None):
@@ -41,6 +40,8 @@ def request(process, frames, request_id, method, params, on_notification=lambda 
             raise RuntimeError(f"{method}: ACP request timed out") from error
         if response is None:
             raise RuntimeError(f"{method}: ACP connection closed")
+        if isinstance(response, Exception):
+            raise RuntimeError(f"{method}: ACP input could not be read") from response
         if response.get("id") == request_id and "method" not in response:
             return response
         if "id" in response and "method" in response:
@@ -89,7 +90,8 @@ def probe(argv, root, checkout, operation, config=None, environment=None):
             }))
             return operation(process, frames)
         finally:
-            process.kill()
+            if process.poll() is None:
+                process.kill()
             process.wait(timeout=5)
             reader.join(timeout=5)
 
@@ -124,7 +126,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="+")
     parser.add_argument("--verify-session-store", action="store_true")
+    parser.add_argument("--profile-env", action="append", default=[], metavar="NAME",
+                        help="Point a documented provider home override at each disposable profile.")
     args = parser.parse_args()
+    if any(not re.fullmatch(r"[A-Z][A-Z0-9_]*", key) for key in args.profile_env):
+        parser.error("--profile-env accepts uppercase environment variable names")
     executable, *arguments = args.command
     command = [str(Path(executable).resolve(strict=True)), *arguments]
     with tempfile.TemporaryDirectory(prefix="angelos-acp-") as directory:
@@ -134,16 +140,19 @@ if __name__ == "__main__":
         profiles = [root / label for label in ("profile-a", "profile-b")]
         for profile in profiles:
             profile.mkdir()
+        def run(profile, operation):
+            overrides = {key: str(profile) for key in args.profile_env}
+            return probe(command, profile, checkout, operation, environment=overrides)
         if args.verify_session_store:
             expected = [
-                probe(command, profile, checkout, lambda p, f: create_session(p, f, checkout))
+                run(profile, lambda p, f: create_session(p, f, checkout))
                 for profile in profiles
             ]
             if expected[0] == expected[1]:
                 raise RuntimeError("New sessions unexpectedly share an ID")
             for profile, session in zip(profiles, expected):
-                probe(command, profile, checkout, lambda p, f: check_saved_session(p, f, checkout, session))
+                run(profile, lambda p, f: check_saved_session(p, f, checkout, session))
             print("Session store survived restart and stayed isolated for both profiles")
         else:
             for profile in profiles:
-                probe(command, profile, checkout, lambda *_: None)
+                run(profile, lambda *_: None)

@@ -282,7 +282,9 @@ mod tests {
         let usage_binding: acp::session::Binding = serde_json::from_slice(&fs::read(checkpoint)?)?;
         let session = start(Some(&usage_binding.id))?;
         let mut doctor = profile_command(&program, &account.home);
-        doctor.current_dir(checkout.path()).args(["mcp", "doctor", "angelos", "--json"]);
+        doctor
+            .current_dir(checkout.path())
+            .args(["mcp", "doctor", "angelos", "--json"]);
         let health: serde_json::Value = serde_json::from_slice(&usage::command_output(doctor)?)?;
         assert_eq!(health["healthy_count"], 1, "{health}");
         drop(session);

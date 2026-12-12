@@ -79,12 +79,21 @@ Group accounts by the executable they use. In each supported section, show runti
 | Gemini CLI 0.73.0 | The native Windows Node runtime initialized ACP v1 using two disposable roots. | Linux Node process launched; ACP initialization did not complete within the probe timeout. | Validate a supported production auth route, native optional dependencies and session/usage behavior. |
 | Qwen Code 0.29.10 | Native Node CLI exposed ACP v1 and an API-key auth option; the one-shot initialization was successful. | Linux Node process launched; ACP initialization did not complete within the probe timeout. | Prove repeatable startup, supported subscription or API routes, session isolation and quota. |
 | Pi 1.10.0 | Installed package returned its version from the native Node runtime. | Pending. | Qualify its documented structured transport and auth routes. |
+| Kiro CLI 3.10.2 | The official x64 MSI is available. Runtime validation remains pending. | Vendor archive matched SHA-256 and ACP v1 initialized twice in fresh profiles. The logged-out handshake advertised Kiro sign-in and no session-load capability. | Check negotiated capabilities on an authenticated V3 session and verify the documented per-profile `KIRO_HOME` boundary. [Kiro settings](https://kiro.dev/docs/cli/reference/settings/) |
+| Cline 3.0.76 | The native executable returned its version and initialized ACP v1 in two fresh roots. It advertised session load and Cline, ClinePass, and Codex login methods. | Pending. | Verify ClinePass and other routes separately, native credential isolation, conversations and MCP. |
+| Mistral Vibe 3.2.3 | The native Vibe entry point returned its version. The separate `vibe-acp` entry point initialized ACP v1 twice and advertised browser sign-in, session load and additional session methods. | Pending. | Verify native login scope, quota and compatibility of the stored session between ACP and the TUI. |
+| Continue 1.5.47 | The installed CLI reported its version on the native Node runtime. | Pending. | Prove exact session IDs and profile authentication. |
+| Amp 0.0.1797091246-g5200af | The platform-specific executable reported its version. | Pending. | Verify native storage and authentication plus a structured, resumable session. |
+| Factory Droid 1.33.0 | Vendor artifact matched SHA-256. ACP v1 initialized twice and advertised device pairing, session load, resume, listing and model discovery. | Same results. | Verify profile and credential isolation, session IDs shared with the TUI, and account-level usage. [Droid CLI](https://docs.factory.com/droid-cli/overview) |
+| Aider | Installing with Python 3.14 caused pip to fall back to older dependencies and fail during build metadata resolution. | Pending. | Retry with a Python version supported by the official installer. Verify the native terminal path and what persistence Aider provides. |
 
 Repeat the credential-free startup probe with `python tests/probe_acp.py /absolute/path/to/agy acp`. For OpenCode, pass `--verify-session-store` before the executable to create, list, and load two independent conversations. The probes send no model prompts and cannot verify billing.
 
 Run the adapter-level opt-in test with `ANGELOS_TEST_OPENCODE` set to the native OpenCode 1.x executable and `cargo test --locked native_launch_creates_and_reuses -- --ignored`.
 
 With `ANGELOS_TEST_BINARY` also set to a built Angelos executable, run `cargo test --locked native_mcp_discovery -- --ignored` to verify native MCP registration. Use `python tests/probe_opencode_stream.py /absolute/path/to/opencode` to verify ordered ACP text updates and the selected model/fixture credential on both profiles without an external model account.
+
+For Grok, exact-ID replay in a new ACP process passed. A Windows probe that opened the TUI and sent work through a second ACP process did not prove delivery to the visible terminal. Direct load returned `-32600` in the first attempt. The shared-leader attempt timed out waiting for visible output. Keep incoming Grok delegation unavailable until it reliably reaches the open conversation and correlates its response. [Grok sessions](https://docs.grok.com/build/features/sessions)
 
 | Case | Required evidence |
 | --- | --- |

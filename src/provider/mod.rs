@@ -266,6 +266,10 @@ pub trait UsageSource: Send + Sync {
     /// Reads limits for a profile with no open session.
     fn refresh_closed_profile(&self, home: &Path, manual: bool) -> io::Result<()>;
     fn identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>>;
+    /// Providers may have a live session without exposing its token counters.
+    fn session_open(&self, home: &Path) -> bool {
+        self.usage_conversation(home).is_some()
+    }
     /// Conversation whose token usage should be reported, when a session is open.
     fn usage_conversation(&self, home: &Path) -> Option<String>;
 }

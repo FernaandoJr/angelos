@@ -44,6 +44,13 @@ impl UsageSource for GrokUsage {
     fn usage_conversation(&self, _home: &Path) -> Option<String> {
         None
     }
+
+    fn session_open(&self, home: &Path) -> bool {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(home.join("angelos-session.lock"))
+            .is_ok_and(|lock| matches!(lock.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    }
 }
 
 pub(super) fn refresh_signed_profile(program: &Path, home: &Path, manual: bool) -> io::Result<()> {
@@ -180,5 +187,19 @@ fn native_quota_keeps_fractional_usage_without_guessing_a_period() -> io::Result
     assert!(group["windows"][0]["duration_minutes"].is_null());
     assert!(group["windows"][0]["resets_at_unix_seconds"].is_u64());
     assert!(decode_usage(br#"{"status":"unavailable","usedPercent":0}"#).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn live_session_is_reported_without_a_token_snapshot() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let lock = std::fs::File::create(home.path().join("angelos-session.lock"))?;
+    assert!(!GrokUsage.session_open(home.path()));
+    lock.lock()?;
+    assert!(GrokUsage.session_open(home.path()));
+    assert_eq!(GrokUsage.usage_conversation(home.path()), None);
+    lock.unlock()?;
+    assert!(!GrokUsage.session_open(home.path()));
     Ok(())
 }

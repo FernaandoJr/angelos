@@ -45,20 +45,23 @@ pub(super) fn configure(
     list.current_dir(home).args(["mcp", "list", "--json"]);
     let servers: Vec<Server> = serde_json::from_slice(&command_output(list)?)?;
     if let Some(server) = servers.iter().find(|server| server.name == "angelos") {
-        let owned = previous.as_ref().is_some_and(|registration| {
+        let matches = |registration: &Registration| {
             server.command.as_deref() == Some(registration.executable.as_path())
                 && server
                     .args
                     .as_deref()
                     .is_some_and(|args| args == ["agent", "serve"])
-        });
+        };
+        // The CLI can finish writing config before the desktop writes its marker.
+        // Recover by recognizing the current executable and exact arguments.
+        let owned = matches(&desired) || previous.as_ref().is_some_and(matches);
         if !owned {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "O perfil já tem uma configuração MCP chamada angelos. Renomeie-a para conectar o MCP do aplicativo.",
             ));
         }
-        if previous.as_ref() == Some(&desired) {
+        if previous.as_ref() == Some(&desired) && matches(&desired) {
             return Ok(());
         }
     }
@@ -82,4 +85,25 @@ pub(super) fn configure(
         .args(["agent", "serve"]);
     command_output(add)?;
     accounts::write_atomic(&marker, &serde_json::to_vec(&desired)?)
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the native Grok Build and Angelos binaries"]
+fn native_mcp_recovers_a_missing_marker() -> io::Result<()> {
+    let binary = |key| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, key))
+    };
+    let program = binary("ANGELOS_TEST_GROK")?;
+    let executable = binary("ANGELOS_TEST_BINARY")?;
+    let home = tempfile::tempdir()?;
+    let data = home.path().join("app-data").join("angelos");
+    configure(&program, home.path(), &executable, &data)?;
+    let marker = home.path().join("angelos-grok-mcp.json");
+    fs::remove_file(&marker)?;
+    configure(&program, home.path(), &executable, &data)?;
+    assert!(marker.is_file());
+    Ok(())
 }
