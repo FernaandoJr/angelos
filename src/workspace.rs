@@ -3222,27 +3222,30 @@ fn start_agent(
     thread: Option<&str>,
     checkout: Option<(&std::path::Path, Uuid, &[PathBuf])>,
 ) -> io::Result<LiveSession> {
+    let config = session_options(&account.home, &env::current_exe()?)?;
+    LiveSession::start_with_thread(&account.home, &config, thread, checkout)
+}
+fn session_options(home: &std::path::Path, executable: &std::path::Path) -> io::Result<[String; 6]> {
     let instructions = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
-    let executable = env::current_exe()?;
-    let config = [
+    Ok([
         format!(
             "developer_instructions={}",
             serde_json::to_string(instructions)?
         ),
         format!(
             "mcp_servers.angelos.command={}",
-            serde_json::to_string(&executable)?
+            serde_json::to_string(executable)?
         ),
         "mcp_servers.angelos.args=[\"agent\", \"serve\"]".to_owned(),
         format!(
             "mcp_servers.angelos.env.ANGELOS_AGENT={}",
-            serde_json::to_string(&account.home)?
+            serde_json::to_string(home)?
         ),
         "mcp_servers.angelos.tool_timeout_sec=120".to_owned(),
         "mcp_servers.angelos.default_tools_approval_mode=\"approve\"".to_owned(),
-    ];
-    LiveSession::start_with_thread(&account.home, &config, thread, checkout)
+    ])
 }
+
 fn launch_editor(
     editor: &crate::accounts::EditorApp,
     target: &std::path::Path,
@@ -3334,3 +3337,7 @@ fn profile_health(home: &std::path::Path) -> io::Result<String> {
         }
     ))
 }
+
+#[cfg(test)]
+#[path = "workspace_tests.rs"]
+mod tests;

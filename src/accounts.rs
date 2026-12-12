@@ -233,8 +233,12 @@ pub fn set_pinned(account: &mut Account, pinned: bool) -> io::Result<()> {
 }
 
 pub fn new_account(name: &str) -> io::Result<Account> {
+    create_account(&root()?, name)
+}
+
+fn create_account(root: &Path, name: &str) -> io::Result<Account> {
     let name = valid_name(name)?;
-    if accounts()?
+    if read_accounts(root)?
         .iter()
         .any(|account| account.name.to_lowercase() == name.to_lowercase())
     {
@@ -243,7 +247,7 @@ pub fn new_account(name: &str) -> io::Result<Account> {
             "Já existe um agente com esse nome.",
         ));
     }
-    let home = root()?.join(
+    let home = root.join(
         name.to_lowercase()
             .as_bytes()
             .iter()
@@ -455,6 +459,103 @@ mod tests {
         assert_eq!(restored.local_profile_name, "Alex");
         assert_eq!(restored.local_profile_email, "alex@example.com");
         assert!(restored.start_without_unpinned_tabs);
+        Ok(())
+    }
+
+    #[test]
+    fn codex_command_isolates_the_profile() {
+        let home = Path::new("/profiles/work");
+        let command = codex(home);
+        assert_eq!(command.get_program(), crate::platform::CODEX);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["-c", SKILL_OVERRIDES]);
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            envs[std::ffi::OsStr::new("CODEX_HOME")].map(Path::new),
+            Some(home),
+        );
+        for removed in ["CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"] {
+            assert_eq!(envs[std::ffi::OsStr::new(removed)], None, "{removed}");
+        }
+    }
+
+    #[test]
+    fn legacy_account_files_load_with_defaults() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("legacy");
+        fs::create_dir(&home)?;
+        fs::write(
+            home.join("account.json"),
+            json_text(&serde_json::json!({"name": "Legacy", "home": home})),
+        )?;
+        let accounts = read_accounts(root.path())?;
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].id, "legacy");
+        assert_eq!(accounts[0].name, "Legacy");
+        assert_eq!(accounts[0].home, home);
+        assert!(!accounts[0].pinned);
+        assert!(matches!(accounts[0].provider(), Provider::Codex));
+        Ok(())
+    }
+
+    fn json_text(value: &serde_json::Value) -> String {
+        value.to_string()
+    }
+
+    #[test]
+    fn new_accounts_get_unique_hex_homes_and_reject_duplicate_names() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let account = create_account(root.path(), "  Ana  ")?;
+        assert_eq!(account.name, "Ana");
+        assert_eq!(account.id, "616e61");
+        assert_eq!(account.home, root.path().join("616e61"));
+        assert!(!account.pinned);
+        let stored: serde_json::Value =
+            serde_json::from_slice(&fs::read(account.home.join("account.json"))?)?;
+        assert_eq!(stored["name"], "Ana");
+        assert_eq!(stored["pinned"], false);
+        assert_eq!(
+            create_account(root.path(), "ANA").err().map(|e| e.kind()),
+            Some(io::ErrorKind::AlreadyExists)
+        );
+        for invalid in ["", "   ", "a|b"] {
+            assert_eq!(
+                create_account(root.path(), invalid).err().map(|e| e.kind()),
+                Some(io::ErrorKind::InvalidInput)
+            );
+        }
+        assert_eq!(read_accounts(root.path())?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn existing_checkout_bindings_survive_a_restart() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        legacy_account(root.path(), "first", "First", true)?;
+        let checkout = uuid::Uuid::new_v4();
+        let project = uuid::Uuid::new_v4();
+        fs::write(
+            root.path().join("workspace.json"),
+            serde_json::json!({
+                "active": "first",
+                "tabs": ["first"],
+                "active_checkouts": {"first": checkout},
+                "checkout_sessions": [{
+                    "id": checkout, "project": project, "account": "first",
+                    "path": "/work/repo"
+                }]
+            })
+            .to_string(),
+        )?;
+        let accounts = read_accounts(root.path())?;
+        let state = load_workspace_from(root.path(), &accounts)?;
+        assert_eq!(state.active.as_deref(), Some("first"));
+        assert_eq!(state.active_checkouts["first"], checkout);
+        let binding = &state.checkout_sessions[0];
+        assert_eq!(
+            (binding.id, binding.project, binding.account.as_str()),
+            (checkout, project, "first")
+        );
+        assert_eq!(binding.path, PathBuf::from("/work/repo"));
         Ok(())
     }
 
