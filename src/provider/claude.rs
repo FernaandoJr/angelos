@@ -231,7 +231,7 @@ fn terminal_command(
         command = command.env_remove(name);
     }
     if let Some(cwd) = cwd {
-        command = command.cwd(cwd);
+        command = command.cwd(crate::platform::terminal_directory(cwd));
     }
     match conversation {
         Some((id, true)) => command.arg("--resume").arg(id),
