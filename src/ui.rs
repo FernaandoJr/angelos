@@ -10,7 +10,8 @@ use gpui_kit::*;
 
 use crate::accounts::{Account, AccountId};
 use crate::workspace::{
-    AgentState, CloseTab, Inspector, SearchAgents, ShowAccounts, Tab, ToggleSidebar, Workspace,
+    AgentState, CloseTab, CreateWorkspace, Inspector, NextWorkspace, PreviousWorkspace,
+    SearchAgents, ShowAccounts, Tab, ToggleSidebar, Workspace,
 };
 
 use crate::theme::{
@@ -47,6 +48,15 @@ impl Render for Workspace {
         let workspace = div()
             .key_context("Angelos")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &CreateWorkspace, window, cx| {
+                this.create_from_selection(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousWorkspace, window, cx| {
+                this.move_workspace(false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &NextWorkspace, window, cx| {
+                this.move_workspace(true, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 if let Some(tab) = this.active.clone() {
                     this.close(tab, window, cx);
@@ -1172,7 +1182,9 @@ impl Workspace {
                         )
                         .child(self.projects_view(Some(project), cx)),
                 )
-                .child(div().flex_1().min_h_0().child(self.active_content(cx)))
+                .when(self.active.is_some(), |body| {
+                    body.child(div().flex_1().min_h_0().child(self.active_content(cx)))
+                })
                 .into_any_element();
         }
         self.active_content(cx)
@@ -1180,7 +1192,7 @@ impl Workspace {
 
     fn active_content(&self, cx: &Context<Self>) -> AnyElement {
         let Some(tab) = &self.active else {
-            return message("Selecione um agente para abrir a conversa.").into_any_element();
+            return self.welcome(cx).into_any_element();
         };
         match tab {
             Tab::Terminal(id) => self.terminals.iter().find(|row| row.0 == *id).map_or_else(

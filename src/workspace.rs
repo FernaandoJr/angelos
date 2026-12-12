@@ -27,7 +27,15 @@ struct CheckoutTerminal {
 
 actions!(
     angelos,
-    [CloseTab, SearchAgents, ToggleSidebar, ShowAccounts]
+    [
+        CloseTab,
+        SearchAgents,
+        ToggleSidebar,
+        ShowAccounts,
+        CreateWorkspace,
+        PreviousWorkspace,
+        NextWorkspace
+    ]
 );
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,6 +145,9 @@ pub(crate) struct Workspace {
 impl Workspace {
     pub(crate) fn bind_keys(cx: &mut App) {
         cx.bind_keys([
+            KeyBinding::new("ctrl-n", CreateWorkspace, Some("Angelos")),
+            KeyBinding::new("ctrl-shift-up", PreviousWorkspace, Some("Angelos")),
+            KeyBinding::new("ctrl-shift-down", NextWorkspace, Some("Angelos")),
             KeyBinding::new("ctrl-shift-w", CloseTab, Some("Angelos")),
             KeyBinding::new("ctrl-k", SearchAgents, Some("Angelos")),
             KeyBinding::new("ctrl-b", ToggleSidebar, Some("Angelos")),
@@ -2049,6 +2060,15 @@ impl Workspace {
     }
 
     pub(crate) fn register_project(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.pick_repository(false, window, cx);
+    }
+
+    pub(crate) fn pick_repository(
+        &mut self,
+        create: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -2078,7 +2098,11 @@ impl Workspace {
                         this.projects = projects;
                         this.schedule_workspace_scans(cx);
                         this.error = None;
-                        this.select_project(project, window, cx);
+                        if create {
+                            this.begin_project_worktree(project, window, cx);
+                        } else {
+                            this.select_project(project, window, cx);
+                        }
                     }
                     Err(error) => this.error = Some(error),
                 }
@@ -2692,7 +2716,10 @@ fn terminal(
     TerminalBuilder::new()
         .connect(|sink| PtyTransport::spawn(&command, sink))
         .map(|terminal| {
-            cx.new(|cx| TerminalView::new(terminal, crate::theme::terminal_style(size, cx), cx))
+            cx.new(|cx| {
+                TerminalView::new(terminal, crate::theme::terminal_style(size, cx), cx)
+                    .with_host_shortcuts(crate::welcome::workspace_shortcut)
+            })
         })
         .map_err(|error| format!("Falha ao abrir terminal: {error}"))
 }

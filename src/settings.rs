@@ -463,6 +463,7 @@ impl Workspace {
                                             let lock_fields = review.is_some() || self.worktree_creating;
                                             row.child(
                                                 div().flex().flex_col().gap_2()
+                                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("Criar workspace · {}", project.name)))
                                                 .child(Input::new(&self.worktree_name).disabled(lock_fields))
                                                 .child(div()
                                                     .flex()
@@ -1097,6 +1098,9 @@ impl Workspace {
                         ("Buscar agentes", "Ctrl + K"),
                         ("Alternar barra lateral", "Ctrl + B"),
                         ("Fechar aba", "Ctrl + Shift + W"),
+                        ("Criar workspace", "Ctrl + N"),
+                        ("Workspace anterior", "Ctrl + Shift + ↑"),
+                        ("Próximo workspace", "Ctrl + Shift + ↓"),
                     ]
                     .into_iter()
                     .map(|(label, binding)| {

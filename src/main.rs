@@ -14,6 +14,7 @@ mod ui;
 mod updates;
 mod usage;
 mod usage_ui;
+mod welcome;
 mod workspace;
 
 use std::{env, io, path::PathBuf};
