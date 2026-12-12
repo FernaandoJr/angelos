@@ -1,10 +1,17 @@
 //! A cell's colours: inverse, the cursor and the selection.
 
-use super::cell_colors;
+use super::{cell_colors, glyph_fit_scale};
 use crate::TerminalPalette;
 
 const FG: u32 = 0x111111;
 const BG: u32 = 0xEEEEEE;
+
+#[test]
+fn a_one_cell_glyph_keeps_its_font_size() {
+    assert_eq!(glyph_fit_scale(8.5, 8.5), None);
+    assert_eq!(glyph_fit_scale(8.51, 8.5), None);
+    assert_eq!(glyph_fit_scale(10., 8.5), Some(0.8));
+}
 
 fn swapping() -> TerminalPalette {
     TerminalPalette::default()

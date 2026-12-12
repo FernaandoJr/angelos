@@ -279,12 +279,9 @@ fn render_span(span: Span, cell_width: f32, style: &super::TerminalStyle, window
             background_color: None, underline: None, strikethrough: None,
         };
         let shaped = window.text_system().shape_line(text, style.font_size, &[run], None);
-        let available = (width.as_f32() - 0.5).max(1.);
-        let advance = shaped.width.as_f32();
-        if advance > available {
-            element = element.text_size(px(style.font_size.as_f32() * available / advance));
+        if let Some(scale) = glyph_fit_scale(shaped.width.as_f32(), width.as_f32()) {
+            element = element.text_size(px(style.font_size.as_f32() * scale));
         }
-
     }
     if span.flags.contains(Flags::BOLD) {
         element = element.font_weight(FontWeight::BOLD);
@@ -301,6 +298,14 @@ fn render_span(span: Span, cell_width: f32, style: &super::TerminalStyle, window
         element = element.line_through();
     }
     element
+}
+
+fn glyph_fit_scale(advance: f32, cell_width: f32) -> Option<f32> {
+    // Accented letters often occupy exactly one cell. Subtracting the padding
+    // before checking overflow shrinks these letters and changes their baseline.
+    // Allow for rounding between the font metrics and the shaped advance.
+    (advance - cell_width > 1. / 64.)
+        .then(|| (cell_width - 0.5).max(1.) / advance)
 }
 
 #[cfg(test)]
