@@ -72,12 +72,16 @@ Group accounts by the executable they use. In each supported section, show runti
 
 | CLI | Windows x64 | Ubuntu x64 under WSL | Remaining evidence |
 | --- | --- | --- | --- |
-| OpenCode 1.19.6 | ACP v1 initializes and keeps separate session stores. The Angelos adapter reopens the recorded session and rejects an ID from another profile. | Same results. An isolated Angelos desktop opened OpenCode in its own PTY using the recorded ID. | Subscription sign-in, billing isolation, model streaming, outbound MCP and any shared live transport. The preview uses the CLI's `/connect` flow. |
+| OpenCode 1.19.6 | ACP v1 initializes and keeps separate session stores. The Angelos adapter reopens the recorded session and rejects an ID from another profile. The native CLI discovers the Angelos MCP server. Two prompts stream using distinct models and fixture keys against a loopback server. | Same results. An isolated Angelos desktop opened OpenCode in its own PTY using the recorded ID. | Subscription sign-in, independent billing, MCP delegation from a real model and any shared live transport. The preview uses the CLI's `/connect` flow. |
 | Antigravity 1.5.30 | ACP v1 initialize with disposable profile data. Advertised OAuth personal, Gemini API key and Agent Platform auth. | Same results. | Session behavior after authentication, OS keyring scope, account billing and MCP transport. |
+| Grok Build 2.0.15 | Official release SHA-256 matched and Windows executable signature was valid. ACP v1 initialized and declared Grok sign-in. | Official release SHA-256 matched. ACP v1 initialized; `session/new` returned the ACP authentication-required error in a fresh profile. | Native browser sign-in with separate profiles, quota and session verification. |
+| GitHub Copilot CLI 1.0.125 | ACP v1 initialized and declared Copilot login, session load and session listing. | Same results. | OS keychain isolation, native subscription billing, session persistence and MCP after sign-in. |
 
 Repeat the credential-free startup probe with `python tests/probe_acp.py /absolute/path/to/agy acp`. For OpenCode, pass `--verify-session-store` before the executable to create, list, and load two independent conversations. The probes send no model prompts and cannot verify billing.
 
 Run the adapter-level opt-in test with `ANGELOS_TEST_OPENCODE` set to the native OpenCode 1.x executable and `cargo test --locked native_launch_creates_and_reuses -- --ignored`.
+
+With `ANGELOS_TEST_BINARY` also set to a built Angelos executable, run `cargo test --locked native_mcp_discovery -- --ignored` to verify native MCP registration. Use `python tests/probe_opencode_stream.py /absolute/path/to/opencode` to verify ordered ACP text updates and the selected model/fixture credential on both profiles without an external model account.
 
 | Case | Required evidence |
 | --- | --- |

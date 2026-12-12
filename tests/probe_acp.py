@@ -29,7 +29,7 @@ def read_frames(stream, frames):
     frames.put(None)
 
 
-def request(process, frames, request_id, method, params):
+def request(process, frames, request_id, method, params, on_notification=lambda _: None):
     packet = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
     process.stdin.write(json.dumps(packet).encode() + b"\n")
     process.stdin.flush()
@@ -45,9 +45,10 @@ def request(process, frames, request_id, method, params):
             return response
         if "id" in response and "method" in response:
             raise RuntimeError(f"{method}: unexpected callback {response['method']}")
+        on_notification(response)
 
 
-def probe(argv, root, checkout, operation):
+def probe(argv, root, checkout, operation, config=None):
     directories = {
         "HOME": root,
         "USERPROFILE": root,
@@ -64,6 +65,8 @@ def probe(argv, root, checkout, operation):
     env = {key: value for key, value in os.environ.items() if key.upper() in system_keys}
     env.update({key: str(value) for key, value in directories.items()})
     env.update(OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1")
+    if config is not None:
+        env["OPENCODE_CONFIG_CONTENT"] = json.dumps(config)
     with subprocess.Popen(
         argv, cwd=checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,

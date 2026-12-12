@@ -152,11 +152,13 @@ impl ProviderAdapter for OpenCode {
             crate::accounts::write_atomic(&binding, &serde_json::to_vec(&saved)?)?;
             saved.id
         };
+        let mcp = mcp_configuration(request.executable, home, &crate::platform::data_dir()?)?;
         Ok(Box::new(OpenCodeSession {
             terminal: profile_terminal(program, home)
                 .cwd(cwd)
                 .arg("--session")
-                .arg(conversation),
+                .arg(conversation)
+                .env("OPENCODE_CONFIG_CONTENT", mcp),
             _profile: lock,
             checkout: None,
         }))
@@ -249,6 +251,34 @@ fn profile_terminal(program: &Path, home: &Path) -> PtyCommand {
     command
 }
 
+fn mcp_configuration(executable: &Path, profile: &Path, data: &Path) -> io::Result<String> {
+    let data_root = data.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Raiz de dados do Angelos inválida.",
+        )
+    })?;
+    let platform_key = if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else {
+        "XDG_DATA_HOME"
+    };
+    Ok(json!({
+        "mcp": {
+            "angelos": {
+                "type": "local",
+                "command": [executable, Path::new("agent"), Path::new("serve")],
+                "environment": {
+                    "ANGELOS_AGENT": profile,
+                    (platform_key): data_root,
+                },
+                "timeout": 120_000
+            }
+        }
+    })
+    .to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +305,70 @@ mod tests {
         ] {
             assert!(!shared_variable(std::ffi::OsStr::new(name)));
         }
+    }
+
+    #[test]
+    fn mcp_receives_the_agent_identity_and_the_desktop_data_root() -> io::Result<()> {
+        let exe = Path::new("/install directory/Angelos");
+        let desktop = Path::new("/app-data/angelos");
+        let profile = Path::new("/app-data/angelos/accounts/example");
+        let config: serde_json::Value =
+            serde_json::from_str(&mcp_configuration(exe, profile, desktop)?)?;
+        let server = &config["mcp"]["angelos"];
+        assert_eq!(
+            server["command"],
+            json!([exe, Path::new("agent"), Path::new("serve")])
+        );
+        assert_eq!(server["environment"]["ANGELOS_AGENT"], json!(profile));
+        let key = if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "XDG_DATA_HOME"
+        };
+        assert_eq!(server["environment"][key], json!(desktop.parent().unwrap()));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the native OpenCode and Angelos binaries"]
+    fn native_mcp_discovery_connects_to_the_angelos_binary() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let binary = |name| -> io::Result<PathBuf> {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name))
+        };
+        let program = binary("ANGELOS_TEST_OPENCODE")?;
+        let executable = binary("ANGELOS_TEST_BINARY")?;
+        let data = fixture
+            .path()
+            .join(if cfg!(windows) { "Angelos" } else { "angelos" });
+        let profile = crate::accounts::create_account(
+            &Registry::builtin(),
+            &data.join("accounts"),
+            &ID,
+            "OpenCode MCP probe",
+        )?;
+        let output = profile_command(&program, &profile.home)
+            .current_dir(fixture.path())
+            .args(["--pure", "mcp", "list"])
+            .env("OPENCODE_DISABLE_MODELS_FETCH", "1")
+            .env(
+                "OPENCODE_CONFIG_CONTENT",
+                mcp_configuration(&executable, &profile.home, &data)?,
+            )
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        let transcript = format!("{stdout}\n{stderr}").to_lowercase();
+        assert!(
+            transcript
+                .lines()
+                .any(|line| line.contains("angelos") && line.contains("connected")),
+            "{transcript}"
+        );
+        Ok(())
     }
 
     #[test]
