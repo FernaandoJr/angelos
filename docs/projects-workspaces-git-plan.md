@@ -97,6 +97,15 @@ Working implementation stays on `dev`, with focused Conventional Commits in Engl
 - The locked Cargo test suite passed on Windows and Ubuntu. Both tag-triggered packaging scripts run the suite before producing release artifacts.
 - On Ubuntu, a desktop smoke test opened a linked worktree from the sidebar, verified the integrated shell's working directory, and staged a file through the right Git panel. The primary checkout's index stayed unchanged.
 - On Windows, two authenticated Codex profiles opened sessions in different checkouts of a temporary repository. The sender called the Angelos MCP tool, and the receiver completed the delegated turn in its open conversation. Both original thread IDs, checkout paths, and replies were present after restarting Angelos.
+- In an isolated Linux desktop, a click on the file's plus icon staged the expected file. Saving the external worktree visibility override removed the external card from the sidebar while both checkouts remained registered with Git.
+- Temporary repositories cover concurrent creation and archiving, replacement checkouts at the same branch and commit, late locks, ignored files, detached HEAD, real merge conflicts, and stale stage requests. A Windows fixture stages and unstages a Unicode file beyond 260 characters, then archives and restores the checkout. The Windows checkout root itself still needs to fit the Git helper limit.
+- The MCP integration test starts the Angelos executable with temporary profiles and a local WebSocket fixture. It verifies branch discovery, rejection of stale thread IDs, delivery to the open thread, and retrieval of both immediate and queued replies.
+
+## Operating details
+
+The hourly archive scan is off by default. When enabled it runs on startup and after project configuration changes. It only counts eligible workspaces. Opening the count starts a fresh review, and each confirmed removal checks Git and runtime activity again. An active session conservatively blocks cleanup across its project.
+
+Use the project menu for recovery. An absent managed checkout can be recreated from the reviewed branch tip when Git has released the original registration. If Git still registers a moved or disconnected checkout, reconnect it or resolve its registration before retrying. Uncommitted files from a missing folder cannot be recovered from the branch.
 
 ## Decisions proposed for this phase
 
