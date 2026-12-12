@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 import time
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 
 from probe_acp import profile_environment
 from probe_opencode_stream import LocalBackend
@@ -73,6 +74,13 @@ def main():
                     return response.read()
 
             session = json.loads(request("/session", {}))["id"]
+            other_session = json.loads(request("/session", {}))["id"]
+            try:
+                with urlopen(url + f"/session/{session}/message", timeout=5):
+                    raise RuntimeError("OpenCode allowed unauthenticated conversation access")
+            except HTTPError as error:
+                if error.code != 401:
+                    raise
             master, slave = pty.openpty()
             try:
                 termios.tcsetwinsize(slave, (40, 120))
@@ -103,6 +111,8 @@ def main():
                     if info["sessionID"] != session or info["parentID"] != message_id:
                         raise RuntimeError("OpenCode did not correlate the reply with the submitted message")
                     wait_for(master, b"resposta de teste")
+                    if json.loads(request(f"/session/{other_session}/message")) != []:
+                        raise RuntimeError("The other conversation received messages")
                     if not backend.received:
                         raise RuntimeError("The model fixture did not receive a prompt")
                     print("The attached OpenCode TUI displayed the external turn's model reply")
