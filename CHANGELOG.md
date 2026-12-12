@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.0.3
+
+Angelos now organizes repositories, worktrees, and agent conversations into projects. The right-hand Git panel follows the selected workspace.
 
 ### Added
 
@@ -19,12 +21,30 @@
 
 ### Improved
 
+- Create workspaces, clone repositories, edit project preferences, and review archive or restore actions in centered dialogs.
+- Open and collapse Git with the control on the right edge. The panel targets the selected workspace or the project's primary checkout.
+- The welcome screen links to project and workspace creation and shows workspace navigation shortcuts.
+- Project operations log their stage, elapsed time, and outcome to help diagnose failures.
+
 - The Git panel checks for external edits every ten seconds while open. It shows line counts, binary files, ongoing Git operations, and diverging branches. Write actions recheck the displayed snapshot before running.
 - MCP discovery includes the open thread and Git context when available. Both immediate and queued delegations accept an expected thread ID and reject a changed destination.
 - Git commands on Windows enable long file paths per process. If the checkout root itself exceeds the Git helper limit, Angelos asks for a shorter folder before creating a branch.
 
 - Codex conversations retain separate checkpoints for each account and checkout. The history picker filters results to the active checkout, and delegation verifies the target checkout before sending.
 - The desktop opens a single window per user session, including when launches specify different data directories.
+
+### Fixed
+
+- If a clone finishes before project registration fails, retrying can register the completed repository without overwriting or duplicating it.
+
+### Downloads
+
+- **Windows x64 installer** (`Angelos-0.0.3-Setup.exe`)
+- **Windows x64 portable ZIP** (`Angelos-0.0.3-Windows-x64.zip`)
+- **Linux x64 portable archive** (`Angelos-0.0.3-Linux-x64.tar.gz`), built on Ubuntu 24.04
+- **SHA-256 checksums** (`SHA256SUMS.txt`)
+
+[Compare v0.0.2...v0.0.3](https://github.com/FernaandoJr/angelos/compare/v0.0.2...v0.0.3)
 
 ## v0.0.2
 
