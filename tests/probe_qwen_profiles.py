@@ -3,6 +3,7 @@
 import argparse
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -10,27 +11,32 @@ from threading import Thread
 from uuid import uuid4
 
 from probe_acp import profile_environment
-from probe_opencode_stream import LocalBackend
+from probe_copilot_profiles import CopilotBackend
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("node", type=Path)
     parser.add_argument("cli", type=Path)
+    parser.add_argument("--angelos", type=Path)
     args = parser.parse_args()
     command = [str(path.resolve(strict=True)) for path in (args.node, args.cli)]
     with (tempfile.TemporaryDirectory(prefix="angelos-qwen-") as temp,
-          ThreadingHTTPServer(("127.0.0.1", 0), LocalBackend) as server):
+          ThreadingHTTPServer(("127.0.0.1", 0), CopilotBackend) as server):
         root = Path(temp).resolve()
         checkout = root / "workspace with spaces"
         checkout.mkdir()
         server.received = []
+        server.mcp_profile = None
+        data = root / ("Angelos" if os.name == "nt" else "angelos")
+        accounts = data / "accounts"
+        accounts.mkdir(parents=True)
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             profiles = {}
             for label in ("profile-a", "profile-b"):
-                profile = root / label
+                profile = accounts / label
                 profile.mkdir()
                 session = str(uuid4())
                 model = f"model-{label}"
@@ -58,6 +64,26 @@ def main():
                 if result.returncode == 0 or server.received:
                     raise RuntimeError("Qwen did not reject the other profile's session before a model call")
             print("Qwen Code streamed and resumed both isolated profiles, and rejected foreign conversation IDs")
+            if args.angelos:
+                for profile, (_, launch, env, route) in profiles.items():
+                    (profile / "account.json").write_text(json.dumps({
+                        "name": profile.name, "home": str(profile), "provider": "qwen-code",
+                    }), encoding="utf-8")
+                    server.mcp_profile = profile.name
+                    server.mcp_result = False
+                    platform_key = "LOCALAPPDATA" if os.name == "nt" else "XDG_DATA_HOME"
+                    config = json.dumps({"mcpServers": {"angelos": {
+                        "command": str(args.angelos.resolve(strict=True)), "args": ["agent", "serve"],
+                        "env": {"ANGELOS_AGENT": str(profile), platform_key: str(root)},
+                        "includeTools": ["get_usage"], "trust": True,
+                    }}})
+                    session = str(uuid4())
+                    options = [arg for arg in launch if arg != "--safe-mode"]
+                    check_turn(server, options + ["--bare", "--mcp-config", config,
+                                                  "--session-id", session], checkout, env, session, route)
+                    if not server.mcp_result:
+                        raise RuntimeError(f"Qwen did not receive MCP usage for {profile.name}")
+                print("Qwen called the Angelos MCP and identified the calling profile")
         finally:
             server.shutdown()
             worker.join()
