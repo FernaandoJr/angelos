@@ -4,7 +4,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::{Input, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
-    select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectState},
+    select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectItem, SelectState},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
@@ -115,8 +115,40 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
-const DEFAULT_TERMINAL_FONT: &str = "Padrão do Angelos";
-type TerminalFontOptions = SearchableVec<SelectGroup<SharedString>>;
+#[derive(Clone)]
+pub(crate) struct TerminalFontOption(Option<SharedString>);
+
+impl TerminalFontOption {
+    fn preview_label(&self) -> Div {
+        div()
+            .min_w_0()
+            .truncate()
+            .when_some(self.0.clone(), |label, family| label.font_family(family))
+            .child(self.title())
+    }
+}
+
+impl SelectItem for TerminalFontOption {
+    type Value = Option<SharedString>;
+
+    fn title(&self) -> SharedString {
+        self.0.clone().unwrap_or_else(|| "Padrão do Angelos".into())
+    }
+
+    fn value(&self) -> &Self::Value {
+        &self.0
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.preview_label()
+    }
+
+    fn display_title(&self) -> Option<AnyElement> {
+        Some(self.preview_label().into_any_element())
+    }
+}
+
+type TerminalFontOptions = SearchableVec<SelectGroup<TerminalFontOption>>;
 pub(crate) type TerminalFontPicker = SelectState<TerminalFontOptions>;
 
 impl Workspace {
@@ -135,15 +167,18 @@ impl Workspace {
         let (mono, other): (Vec<_>, Vec<_>) = fonts
             .into_iter()
             .partition(|name| crate::theme::is_monospace(name, cx));
-        let mut groups = vec![SelectGroup::new("Fonte padrão").item(DEFAULT_TERMINAL_FONT.into())];
+        let mut groups = vec![SelectGroup::new("Fonte padrão").item(TerminalFontOption(None))];
         for (title, names) in [("Monoespaçadas", mono), ("Outras fontes", other)] {
             if !names.is_empty() {
-                groups.push(SelectGroup::new(title).items(names.into_iter().map(SharedString::from)));
+                groups.push(
+                    SelectGroup::new(title)
+                        .items(names.into_iter().map(|name| TerminalFontOption(Some(name.into())))),
+                );
             }
         }
         let selected = self.layout.terminal_font_family.as_ref().and_then(|family| {
             groups.iter().enumerate().find_map(|(section, group)| {
-                group.items.iter().position(|name| name.as_str() == family)
+                group.items.iter().position(|item| item.0.as_deref() == Some(family.as_str()))
                     .map(|row| IndexPath::default().section(section).row(row))
             })
         });
@@ -160,8 +195,7 @@ impl Workspace {
             let SelectEvent::Confirm(Some(name)) = event else {
                 return;
             };
-            this.layout.terminal_font_family = (name.as_str() != DEFAULT_TERMINAL_FONT)
-                .then(|| name.to_string());
+            this.layout.terminal_font_family = name.as_ref().map(ToString::to_string);
             this.apply_terminal_preferences(cx);
         })
         .detach();
