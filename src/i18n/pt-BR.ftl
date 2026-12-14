@@ -572,3 +572,7 @@ invalidStartupDirectories = Informe até dois diretórios Codex distintos.
 usagePercentageDetail = { $mode } { $percentage }
 accountUsageTooltip = { $provider } · { $account } · { $detail }
 accountEmailAndPlan = { $email } / { $plan }
+
+gitDivergence = ↑ { $ahead }  ↓ { $behind }
+gitLinesAdded = +{ $count }
+gitLinesRemoved = −{ $count }

@@ -1047,7 +1047,7 @@ impl Workspace {
                                 .children(changes.branch.divergence.map(|(ahead, behind)| {
                                     div()
                                         .text_color(rgb(MUTED))
-                                        .child(format!("↑ {ahead}  ↓ {behind}"))
+                                        .child(crate::i18n::message!(language, "gitDivergence", ahead = ahead, behind = behind))
                                 }))
                                 .child(
                                     crate::ui::action_button("refresh-worktree")
@@ -1178,8 +1178,8 @@ impl Workspace {
                                 .when_some(file.stats, |row, stats| match stats {
                                     crate::git::LineStats::Binary => row.child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "binaryFile"))),
                                     crate::git::LineStats::Text(added, removed) => row
-                                        .when(added > 0, |row| row.child(div().text_xs().text_color(rgb(crate::theme::SUCCESS)).child(format!("+{added}"))))
-                                        .when(removed > 0, |row| row.child(div().text_xs().text_color(rgb(ERROR)).child(format!("-{removed}")))),
+                                        .when(added > 0, |row| row.child(div().text_xs().text_color(rgb(crate::theme::SUCCESS)).child(crate::i18n::message!(language, "gitLinesAdded", count = added))))
+                                        .when(removed > 0, |row| row.child(div().text_xs().text_color(rgb(ERROR)).child(crate::i18n::message!(language, "gitLinesRemoved", count = removed)))),
                                 })
                                 .when(file.untracked, |row| {
                                     row.child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "newFile")))

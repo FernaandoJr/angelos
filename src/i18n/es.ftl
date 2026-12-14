@@ -572,3 +572,7 @@ invalidStartupDirectories = Indica hasta dos carpetas de Codex distintas.
 usagePercentageDetail = { $mode } { $percentage }
 accountUsageTooltip = { $provider } · { $account } · { $detail }
 accountEmailAndPlan = { $email } / { $plan }
+
+gitDivergence = ↑ { $ahead }  ↓ { $behind }
+gitLinesAdded = +{ $count }
+gitLinesRemoved = −{ $count }

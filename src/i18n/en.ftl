@@ -572,3 +572,7 @@ invalidStartupDirectories = Specify up to two distinct Codex directories.
 usagePercentageDetail = { $mode } { $percentage }
 accountUsageTooltip = { $provider } · { $account } · { $detail }
 accountEmailAndPlan = { $email } / { $plan }
+
+gitDivergence = ↑ { $ahead }  ↓ { $behind }
+gitLinesAdded = +{ $count }
+gitLinesRemoved = −{ $count }
