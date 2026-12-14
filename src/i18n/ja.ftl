@@ -615,8 +615,8 @@ terminalPreviewSuccess = テスト結果: 合格
 
 permissions = 権限
 permissionsSearch = codex 権限 yolo 承認 サンドボックス フルアクセス
-codexPermissionMode = Codex の権限モード
-codexPermissionModeHelp = Codex セッションを開くときや開き直すときに適用します。
-codexPermissionAsk = 承認を求める
-codexPermissionYolo = フルアクセス (YOLO)
-codexPermissionYoloHelp = YOLO モードでは、Codex は承認を求めず、プロセスに許可されたファイルとネットワークにアクセスしてコマンドを実行します。
+agentPermissionMode = エージェントの権限モード
+agentPermissionModeHelp = セッションを開くときや開き直すときに適用されます。プロバイダー独自の承認ルールが適用される場合があります。
+agentPermissionAsk = 承認を求める
+agentPermissionYolo = 承認リクエストを減らす (YOLO)
+agentPermissionYoloHelp = YOLO では、プロバイダーのルールに従い、エージェントが確認なしでコマンドを実行できます。

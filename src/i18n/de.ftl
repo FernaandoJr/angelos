@@ -627,8 +627,8 @@ terminalPreviewSuccess = Testergebnis: bestanden
 
 permissions = Berechtigungen
 permissionsSearch = codex berechtigungen yolo genehmigung sandbox vollzugriff
-codexPermissionMode = Codex-Berechtigungsmodus
-codexPermissionModeHelp = Gilt beim Öffnen oder erneuten Öffnen einer Codex-Sitzung.
-codexPermissionAsk = Genehmigung anfordern
-codexPermissionYolo = Vollzugriff (YOLO)
-codexPermissionYoloHelp = Im YOLO-Modus führt Codex Befehle ohne Genehmigung aus und nutzt den Datei- und Netzwerkzugriff des Prozesses.
+agentPermissionMode = Berechtigungsmodus für Agenten
+agentPermissionModeHelp = Gilt für Sitzungen, die Sie öffnen oder erneut öffnen. Anbieter können eigene Genehmigungsregeln durchsetzen.
+agentPermissionAsk = Genehmigung anfordern
+agentPermissionYolo = Weniger Genehmigungen (YOLO)
+agentPermissionYoloHelp = YOLO erlaubt Agenten je nach Anbieter, Befehle ohne Rückfrage auszuführen.

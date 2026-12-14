@@ -615,8 +615,8 @@ terminalPreviewSuccess = 测试结果：通过
 
 permissions = 权限
 permissionsSearch = codex 权限 yolo 审批 沙盒 完全访问
-codexPermissionMode = Codex 权限模式
-codexPermissionModeHelp = 打开或重新打开 Codex 会话时生效。
-codexPermissionAsk = 请求批准
-codexPermissionYolo = 完全访问 (YOLO)
-codexPermissionYoloHelp = 在 YOLO 模式下，Codex 无需批准即可执行命令，并使用进程可用的文件和网络访问权限。
+agentPermissionMode = 智能体权限模式
+agentPermissionModeHelp = 适用于打开或重新打开的会话。服务提供商可以执行各自的审批规则。
+agentPermissionAsk = 请求批准
+agentPermissionYolo = 减少审批请求 (YOLO)
+agentPermissionYoloHelp = 在提供商规则允许的范围内，YOLO 模式可让代理无需确认即可运行命令。

@@ -627,8 +627,8 @@ terminalPreviewSuccess = Résultat du test : réussi
 
 permissions = Autorisations
 permissionsSearch = codex autorisations yolo approbation bac à sable accès complet
-codexPermissionMode = Mode d’autorisation de Codex
-codexPermissionModeHelp = S’applique à l’ouverture ou à la réouverture d’une session Codex.
-codexPermissionAsk = Demander une approbation
-codexPermissionYolo = Accès complet (YOLO)
-codexPermissionYoloHelp = En mode YOLO, Codex exécute des commandes sans approbation, avec les accès du processus aux fichiers et au réseau.
+agentPermissionMode = Mode d’autorisation des agents
+agentPermissionModeHelp = S’applique aux sessions ouvertes ou rouvertes. Les fournisseurs peuvent appliquer leurs propres règles d’approbation.
+agentPermissionAsk = Demander une approbation
+agentPermissionYolo = Réduire les demandes d’approbation (YOLO)
+agentPermissionYoloHelp = YOLO permet aux agents d'exécuter des commandes sans confirmation, selon les règles du fournisseur.

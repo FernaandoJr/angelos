@@ -148,6 +148,12 @@ impl ProviderAdapter for ClaudeAdapter {
             Some((&conversation.to_string(), resume)),
             Some(&host),
         );
+        let command = command
+            .arg("--permission-mode")
+            .arg(match request.permission_mode {
+                crate::accounts::AgentPermissionMode::Ask => "default",
+                crate::accounts::AgentPermissionMode::Yolo => "bypassPermissions",
+            });
         Ok(Box::new(ClaudeSession {
             command,
             host,

@@ -615,8 +615,8 @@ terminalPreviewSuccess = Hasil tes: lulus
 
 permissions = Izin
 permissionsSearch = codex izin yolo persetujuan sandbox akses penuh
-codexPermissionMode = Mode izin Codex
-codexPermissionModeHelp = Berlaku saat membuka atau membuka kembali sesi Codex.
-codexPermissionAsk = Minta persetujuan
-codexPermissionYolo = Akses penuh (YOLO)
-codexPermissionYoloHelp = Dalam mode YOLO, Codex menjalankan perintah tanpa persetujuan dengan akses berkas dan jaringan yang dimiliki proses.
+agentPermissionMode = Mode izin agen
+agentPermissionModeHelp = Berlaku untuk sesi yang Anda buka atau buka kembali. Penyedia dapat menerapkan aturan persetujuan sendiri.
+agentPermissionAsk = Minta persetujuan
+agentPermissionYolo = Kurangi permintaan persetujuan (YOLO)
+agentPermissionYoloHelp = YOLO memungkinkan agen menjalankan perintah tanpa konfirmasi, sesuai aturan penyedia.

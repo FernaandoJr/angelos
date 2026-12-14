@@ -1422,13 +1422,13 @@ impl Workspace {
             SettingsPage::Permissions => section(translate(language, "permissions", None))
                 .child(
                     setting_row(
-                        translate(language, "codexPermissionMode", None),
-                        translate(language, "codexPermissionModeHelp", None),
+                        translate(language, "agentPermissionMode", None),
+                        translate(language, "agentPermissionModeHelp", None),
                     )
                     .child(div().flex().flex_wrap().gap_1().children(
                         [
-                            ("codexPermissionAsk", AgentPermissionMode::Ask),
-                            ("codexPermissionYolo", AgentPermissionMode::Yolo),
+                            ("agentPermissionAsk", AgentPermissionMode::Ask),
+                            ("agentPermissionYolo", AgentPermissionMode::Yolo),
                         ]
                         .into_iter()
                         .map(|(label, mode)| {
@@ -1454,7 +1454,7 @@ impl Workspace {
                     div()
                         .text_xs()
                         .text_color(rgb(MUTED))
-                        .child(translate(language, "codexPermissionYoloHelp", None)),
+                        .child(translate(language, "agentPermissionYoloHelp", None)),
                 )
                 .into_any_element(),
             SettingsPage::History => self.history_view(cx).into_any_element(),

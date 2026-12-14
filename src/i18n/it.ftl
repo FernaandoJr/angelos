@@ -627,8 +627,8 @@ terminalPreviewSuccess = Risultato del test: superato
 
 permissions = Permessi
 permissionsSearch = codex permessi yolo approvazione sandbox accesso completo
-codexPermissionMode = Modalità dei permessi di Codex
-codexPermissionModeHelp = Si applica all’apertura o alla riapertura di una sessione Codex.
-codexPermissionAsk = Richiedi approvazione
-codexPermissionYolo = Accesso completo (YOLO)
-codexPermissionYoloHelp = In modalità YOLO, Codex esegue i comandi senza approvazione, con l’accesso del processo ai file e alla rete.
+agentPermissionMode = Modalità dei permessi degli agenti
+agentPermissionModeHelp = Si applica alle sessioni aperte o riaperte. I provider possono applicare le proprie regole di approvazione.
+agentPermissionAsk = Richiedi approvazione
+agentPermissionYolo = Riduci le richieste di approvazione (YOLO)
+agentPermissionYoloHelp = YOLO consente agli agenti di eseguire comandi senza conferma, secondo le regole del provider.

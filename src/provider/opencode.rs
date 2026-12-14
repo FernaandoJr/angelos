@@ -93,6 +93,11 @@ fn start_managed_session(
     let mut command = profile_command(program, home);
     let mcp = mcp_configuration(request.executable, home, data)?;
     command.env("OPENCODE_CONFIG_CONTENT", mcp);
+    let permissions = match request.permission_mode {
+        crate::accounts::AgentPermissionMode::Ask => r#"{"*":"ask"}"#,
+        crate::accounts::AgentPermissionMode::Yolo => r#"{"*":"allow"}"#,
+    };
+    command.env("OPENCODE_PERMISSION", permissions);
     acp::session::open_bound(request, |cwd, saved| {
         let server = server::Server::start(command, cwd)?;
         let (id, directory) = server.session(cwd, saved)?;

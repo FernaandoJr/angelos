@@ -635,8 +635,8 @@ terminalPreviewSuccess = Результат теста: пройден
 
 permissions = Разрешения
 permissionsSearch = codex разрешения yolo подтверждение песочница полный доступ
-codexPermissionMode = Режим разрешений Codex
-codexPermissionModeHelp = Применяется при открытии или повторном открытии сеанса Codex.
-codexPermissionAsk = Запрашивать подтверждение
-codexPermissionYolo = Полный доступ (YOLO)
-codexPermissionYoloHelp = В режиме YOLO Codex выполняет команды без подтверждения с доступом к файлам и сети, доступным процессу.
+agentPermissionMode = Режим разрешений агентов
+agentPermissionModeHelp = Применяется к новым и повторно открытым сеансам. Провайдеры могут применять собственные правила подтверждения.
+agentPermissionAsk = Запрашивать подтверждение
+agentPermissionYolo = Меньше запросов на подтверждение (YOLO)
+agentPermissionYoloHelp = Режим YOLO позволяет агентам выполнять команды без подтверждения в рамках правил поставщика.

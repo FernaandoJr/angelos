@@ -143,6 +143,10 @@ impl ProviderAdapter for Copilot {
             .interactive_terminal(home, program)
             .arg("--additional-mcp-config")
             .arg(configuration);
+        let terminal = match request.permission_mode {
+            crate::accounts::AgentPermissionMode::Ask => terminal,
+            crate::accounts::AgentPermissionMode::Yolo => terminal.arg("--allow-all"),
+        };
         acp::session::open_terminal(request, terminal, |_, saved| {
             let id = match saved {
                 Some(id) => Uuid::parse_str(id).map_err(|_| {
@@ -243,10 +247,11 @@ mod tests {
         let first = accounts::create_account(&registry, root.path(), &ID, "Copilot A")?;
         let second = accounts::create_account(&registry, root.path(), &ID, "Copilot B")?;
         let checkout_id = Uuid::new_v4();
-        let start = |account, conversation| {
+        use crate::accounts::AgentPermissionMode::{Ask, Yolo};
+        let start = |account, conversation, permission_mode| {
             Copilot.start_session(
                 SessionRequest {
-                    permission_mode: Default::default(),
+                    permission_mode,
                     account,
                     conversation,
                     checkout: Some(CheckoutRequest {
@@ -263,14 +268,16 @@ mod tests {
             let file = home.join(format!("angelos-github-copilot-{checkout_id}.json"));
             Ok(serde_json::from_slice::<acp::session::Binding>(&fs::read(file)?)?.id)
         };
-        let open = start(&first, None)?;
-        assert!(start(&first, None).is_err());
+        let open = start(&first, None, Ask)?;
+        assert!(!format!("{:?}", open.terminal()).contains(r#""--allow-all""#));
+        assert!(start(&first, None, Yolo).is_err());
         drop(open);
-        drop(start(&second, None)?);
+        drop(start(&second, None, Ask)?);
         let saved = binding(&first.home)?;
         assert_ne!(saved, binding(&second.home)?);
-        assert!(start(&second, Some(&saved)).is_err());
-        drop(start(&first, Some(&saved))?);
+        assert!(start(&second, Some(&saved), Yolo).is_err());
+        let reopened = start(&first, Some(&saved), Yolo)?;
+        assert!(format!("{:?}", reopened.terminal()).contains(r#""--allow-all""#));
         assert_eq!(saved, binding(&first.home)?);
         Ok(())
     }

@@ -77,7 +77,11 @@ impl ProviderAdapter for Antigravity {
         let executable = request.executable;
         let mut command = profile_command(program, home);
         command.arg("acp");
-        let terminal = self.interactive_terminal(home, program);
+        let terminal = self.interactive_terminal(home, program).arg("--mode=default");
+        let terminal = match request.permission_mode {
+            crate::accounts::AgentPermissionMode::Ask => terminal,
+            crate::accounts::AgentPermissionMode::Yolo => terminal.arg("--dangerously-skip-permissions"),
+        };
         acp::session::open(request, command, terminal, "--conversation", |init| {
             if init.agent_capabilities.load_session
                 && init
