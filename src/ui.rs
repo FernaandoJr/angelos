@@ -1894,9 +1894,10 @@ impl Workspace {
                                     let label = self.agent(id)
                                         .and_then(|account| crate::provider::registry().resolve(&account.provider).ok())
                                         .map_or("Agente", |adapter| adapter.name());
-                                    crate::chat::render(timeline, label).into_any_element()
+                                    crate::chat::render(Language::resolve(self.layout.language), timeline, label).into_any_element()
                                 }
                                 Inspector::Activity => crate::chat::render_activity(
+                                    Language::resolve(self.layout.language),
                                     timeline,
                                     self.agent(id).map_or("", |account| account.name.as_str()),
                                 )
