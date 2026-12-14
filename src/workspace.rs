@@ -275,6 +275,7 @@ impl Workspace {
                 Some(UiError::context("accountsLoadFailed", error)),
             ),
         };
+        crate::theme::install(layout.appearance, cx);
         let account_name = cx.new(|cx| InputState::new(window, cx));
         let rename_account_name = cx.new(|cx| InputState::new(window, cx));
         let git_commit_message = cx.new(|cx| InputState::new(window, cx));
@@ -1654,6 +1655,7 @@ impl Workspace {
         let mut style = crate::theme::terminal_style(
             self.layout.terminal_font_family.as_deref(),
             self.terminal_zoom(cx),
+            !self.layout.terminal_independent_palette,
             cx,
         );
         style.link_click = match self.layout.terminal_link_click {

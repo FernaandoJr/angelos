@@ -27,15 +27,13 @@ use crate::workspace::{
     SplitTerminalDown, SplitTerminalRight, Tab, ToggleSidebar, Workspace,
 };
 
-use crate::theme::{
-    BORDER, CANVAS, CHROME, ERROR, HOVER, MUTED, SELECTED, SUCCESS, SURFACE, TEXT, spacing,
-};
+use crate::theme::{spacing, colors};
 
 const RAIL_WIDTH: Rems = rems(2.5);
 const PROFILE_MENU_INSET: Rems = rems(0.75);
 const MENU_ICON_COLUMN: Rems = rems(1.);
 
-fn navigation_rail(id: &'static str) -> Stateful<Div> {
+fn navigation_rail(cx: &App, id: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .w(RAIL_WIDTH)
@@ -44,8 +42,8 @@ fn navigation_rail(id: &'static str) -> Stateful<Div> {
         .flex_col()
         .items_center()
         .p(spacing::CONTROL_INSET)
-        .bg(rgb(CHROME))
-        .border_color(rgb(BORDER))
+        .bg(rgb(colors(cx).chrome))
+        .border_color(rgb(colors(cx).border))
 }
 
 fn rail_button(id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
@@ -91,9 +89,9 @@ impl Render for Workspace {
                 .flex()
                 .flex_col()
                 .size_full()
-                .bg(rgb(CHROME))
-                .text_color(rgb(TEXT))
-                .child(self.title_bar())
+                .bg(rgb(colors(cx).chrome))
+                .text_color(rgb(colors(cx).text))
+                .child(self.title_bar(cx, ))
                 .child(
                     div().flex().flex_1().min_h_0().child(self.app_rail(compact, cx)).child(
                         div().flex().flex_col().flex_1().min_w_0().min_h_0()
@@ -149,8 +147,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.settings(window, cx)))
             .flex()
             .size_full()
-            .bg(rgb(CANVAS))
-            .text_color(rgb(TEXT))
+            .bg(rgb(colors(cx).canvas))
+            .text_color(rgb(colors(cx).text))
             .on_drag_move::<SidebarDrag>(cx.listener(
                 |this, event: &DragMoveEvent<SidebarDrag>, window, cx| {
                     let scale = f32::from(this.ui_zoom()) / 100.;
@@ -186,7 +184,7 @@ impl Render for Workspace {
                             div()
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_sm()
-                                .text_color(rgb(ERROR))
+                                .text_color(rgb(colors(cx).error))
                                 .child(error.localized(Language::resolve(self.layout.language)))
                         },
                     ))
@@ -206,9 +204,9 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(CHROME))
-            .text_color(rgb(TEXT))
-            .child(self.title_bar())
+            .bg(rgb(colors(cx).chrome))
+            .text_color(rgb(colors(cx).text))
+            .child(self.title_bar(cx, ))
             .child(div().flex_1().min_h_0().child(workspace))
             .child(self.status_bar(cx))
             .into_any_element()
@@ -225,11 +223,11 @@ impl Workspace {
             .justify_between()
             .p(spacing::CONTROL_INSET)
             .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(CHROME))
+            .border_color(rgb(colors(cx).border))
+            .bg(rgb(colors(cx).chrome))
             .child(div().h_full().children((!self.layout.hide_usage_bar).then(|| self.usage_bar(cx))))
             .child(
-                div().flex_shrink_0().text_xs().text_color(rgb(MUTED))
+                div().flex_shrink_0().text_xs().text_color(rgb(colors(cx).muted))
                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
             )
     }
@@ -249,9 +247,9 @@ impl Workspace {
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(rgb(CHROME))
+            .bg(rgb(colors(cx).chrome))
             .border_l_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors(cx).border))
             .child(
                 div()
                     .min_h(crate::theme::ui_rem(36.))
@@ -260,7 +258,7 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors(cx).border))
                     .child(
                         div()
                             .flex()
@@ -299,11 +297,11 @@ impl Workspace {
             )
     }
 
-    fn title_bar(&self) -> TitleBar {
+    fn title_bar(&self, cx: &App) -> TitleBar {
         TitleBar::new()
             .flex_shrink_0()
-            .bg(rgb(CHROME))
-            .border_color(rgb(BORDER))
+            .bg(rgb(colors(cx).chrome))
+            .border_color(rgb(colors(cx).border))
             .child(
                 div()
                     .flex()
@@ -320,8 +318,9 @@ impl Workspace {
             )
     }
 
-    pub(crate) fn local_profile_avatar(&self, size: Rems) -> Div {
+    pub(crate) fn local_profile_avatar(&self, cx: &App, size: Rems) -> Div {
         profile_avatar(
+            cx,
             &self.layout.local_profile_name,
             self.local_profile_photo.clone(),
             size,
@@ -345,7 +344,7 @@ impl Workspace {
             .items_center()
             .justify_center()
             .accessibility_label(crate::i18n::message!(language, "profile"))
-            .child(self.local_profile_avatar(rems(1.5)))
+            .child(self.local_profile_avatar(cx, rems(1.5)))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, _| {
                 let name = name.clone();
                 let email = email.clone();
@@ -353,7 +352,7 @@ impl Workspace {
                 let mut menu = menu
                     .max_w(rems(17.).to_pixels(window.rem_size()))
                     .item(
-                        PopupMenuItem::element(move |_, _| {
+                        PopupMenuItem::element(move |_, cx| {
                             div()
                                 .flex()
                                 .items_center()
@@ -361,7 +360,7 @@ impl Workspace {
                                 // The header starts in the icon column reserved by PopupMenu.
                                 .ml(-MENU_ICON_COLUMN)
                                 .py_1()
-                                .child(profile_avatar(&name, photo.clone(), rems(1.75)))
+                                .child(profile_avatar(cx, &name, photo.clone(), rems(1.75)))
                                 .child(
                                     div()
                                         .min_w_0()
@@ -377,7 +376,7 @@ impl Workspace {
                                         )
                                         .when(!email.is_empty(), |header| {
                                             header.child(
-                                                div().truncate().text_xs().text_color(rgb(MUTED))
+                                                div().truncate().text_xs().text_color(rgb(colors(cx).muted))
                                                     .child(email.clone()),
                                             )
                                         }),
@@ -447,7 +446,7 @@ impl Workspace {
                             }),
                     )
             });
-        navigation_rail("app-rail")
+        navigation_rail(cx, "app-rail")
             .justify_between()
             .border_r_1()
             .child(
@@ -484,7 +483,7 @@ impl Workspace {
 
     fn git_rail(&self, cx: &Context<Self>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        navigation_rail("git-rail")
+        navigation_rail(cx, "git-rail")
             .border_l_1()
             .child(
                 rail_button("rail-git", LucideIcon::GitBranch, crate::i18n::message!(language, "sourceControl"))
@@ -559,9 +558,9 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(rgb(CHROME))
+            .bg(rgb(colors(cx).chrome))
             .border_r_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors(cx).border))
             .child(div().p(spacing::SIDEBAR_INSET).child(Input::new(&self.search).aria_label(crate::i18n::message!(language, "searchAgents"))))
             .child(
                 div()
@@ -576,7 +575,7 @@ impl Workspace {
                             .items_center()
                             .justify_between()
                             .p(spacing::SIDEBAR_INSET)
-                            .child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "projects")))
+                            .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(crate::i18n::message!(language, "projects")))
                             .child(add_project),
                     )
                     .children(
@@ -589,7 +588,7 @@ impl Workspace {
                         div()
                             .p(spacing::SIDEBAR_INSET)
                             .text_xs()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors(cx).muted))
                             .child(crate::i18n::message!(language, "agents")),
                     )
                     .children(
@@ -862,7 +861,7 @@ impl Workspace {
                                 div()
                                     .px_2()
                                     .text_xs()
-                                    .text_color(rgb(ERROR))
+                                    .text_color(rgb(colors(cx).error))
                                     .child(crate::i18n::message!(language, "repositoryUnavailable"))
                                     .into_any_element(),
                             ],
@@ -870,7 +869,7 @@ impl Workspace {
                                 div()
                                     .px_2()
                                     .text_xs()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors(cx).muted))
                                     .child(crate::i18n::message!(language, "loadingWorkspaces"))
                                     .into_any_element(),
                             ],
@@ -957,7 +956,7 @@ impl Workspace {
             .p(spacing::SIDEBAR_INSET)
             .rounded_md()
             .when(available && !active, |row| {
-                row.hover(|row| row.bg(rgb(HOVER)))
+                row.hover(|row| row.bg(rgb(colors(cx).hover)))
             })
             .child(
                 div()
@@ -989,10 +988,10 @@ impl Workspace {
                                         .flex_shrink_0()
                                         .rounded_sm()
                                         .px_1()
-                                        .bg(rgb(CHROME))
+                                        .bg(rgb(colors(cx).chrome))
                                         .text_size(crate::theme::ui_rem(10.))
                                         .line_height(rems(1.))
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors(cx).muted))
                                         .child(badge),
                                 )
                             }),
@@ -1005,7 +1004,7 @@ impl Workspace {
                             .items_center()
                             .text_xs()
                             .line_height(rems(1.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors(cx).muted))
                             .child(
                                 Icon::default()
                                     .path(LucideIcon::GitBranch.asset_path())
@@ -1162,8 +1161,8 @@ impl Workspace {
             .mb_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(if active { MUTED } else { BORDER }))
-            .bg(rgb(if active { SELECTED } else { SURFACE }))
+            .border_color(rgb(if active { colors(cx).muted } else { colors(cx).border }))
+            .bg(rgb(if active { colors(cx).selected } else { colors(cx).surface }))
             .child(header)
             .when(available, |card| {
                 card.children(sessions.into_iter().map(|(session, account)| {
@@ -1184,9 +1183,9 @@ impl Workspace {
                         .items_center()
                         .gap_2()
                         .text_xs()
-                        .text_color(rgb(MUTED))
-                        .hover(|row| row.bg(rgb(HOVER)))
-                        .child(agent_title(account, status))
+                        .text_color(rgb(colors(cx).muted))
+                        .hover(|row| row.bg(rgb(colors(cx).hover)))
+                        .child(agent_title(cx, account, status))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_checkout_agent(
                                 id,
@@ -1232,7 +1231,7 @@ impl Workspace {
             .text_sm()
             .rounded_md()
             .selected(selected)
-            .child(agent_title(account, self.agent_turn_status(&id)).w_full())
+            .child(agent_title(cx, account, self.agent_turn_status(&id)).w_full())
             .tooltip(move |window, cx| Tooltip::new(status_tooltip.clone()).build(window, cx))
             .on_click(
                 cx.listener(move |this, _, window, cx| this.open_agent(id.clone(), window, cx)),
@@ -1382,9 +1381,9 @@ impl Workspace {
             .items_center()
             .gap_1()
             .px_2()
-            .bg(rgb(CHROME))
+            .bg(rgb(colors(cx).chrome))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors(cx).border))
             .children(self.tabs.iter().filter_map(|tab| {
                 let (id, name, account) = match tab {
                     Tab::Agent(id) => {
@@ -1411,7 +1410,7 @@ impl Workspace {
                 let run = TextRun {
                     len: name.len(),
                     font: font.clone(),
-                    color: rgb(TEXT).into(),
+                    color: rgb(colors(cx).text).into(),
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -1424,6 +1423,7 @@ impl Workspace {
                 let title = div().min_w_0().max_w(TITLE_WIDTH).truncate().child(name.clone());
                 let label = match account {
                     Some(account) => provider_title(
+                        cx,
                         &account.provider,
                         self.agent_turn_status(&account.id),
                         title,
@@ -1477,7 +1477,7 @@ impl Workspace {
                         .text_sm()
                         .line_height(rems(1.25))
                         .selected(selected)
-                        .when(selected, |item| item.bg(rgb(SELECTED)))
+                        .when(selected, |item| item.bg(rgb(colors(cx).selected)))
                         .child(content)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.activate(select.clone(), window, cx)
@@ -1500,8 +1500,8 @@ impl Workspace {
             Tab::Terminal(id) => self.terminals.iter().find(|row| row.0 == *id).map_or_else(
                 || div().into_any_element(),
                 |row| match &row.2 {
-                    Ok(terminal) => self.terminal_surface(terminal).into_any_element(),
-                    Err(error) => message(error.localized(language)).into_any_element(),
+                    Ok(terminal) => self.terminal_surface(cx, terminal).into_any_element(),
+                    Err(error) => message(cx, error.localized(language)).into_any_element(),
                 },
             ),
             Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
@@ -1523,7 +1523,7 @@ impl Workspace {
                     .flex()
                     .justify_end()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors(cx).border))
                     .p(spacing::CONTROL_INSET)
                     .when(main.is_some() || split.is_some(), |bar| {
                         bar.child(self.terminal_search(cx))
@@ -1603,8 +1603,8 @@ impl Workspace {
                                         divider.w(crate::theme::ui_rem(4.)).cursor_col_resize()
                                     })
                                     .flex_shrink_0()
-                                    .bg(rgb(BORDER))
-                                    .hover(|style| style.bg(rgb(SELECTED)))
+                                    .bg(rgb(colors(cx).border))
+                                    .hover(|style| style.bg(rgb(colors(cx).selected)))
                                     .on_drag(TerminalDivider, |drag, _, _, cx| {
                                         cx.new(|_| drag.clone())
                                     }),
@@ -1632,7 +1632,7 @@ impl Workspace {
                                         ),
                                     ),
                                 )
-                                .child(div().flex_1().min_h_0().child(self.terminal_surface(view))),
+                                .child(div().flex_1().min_h_0().child(self.terminal_surface(cx, view))),
                         )
                     }),
             )
@@ -1708,7 +1708,7 @@ impl Workspace {
                         cx.listener(|this, _, _, cx| this.find_terminal_text(false, false, cx)),
                     ),
                 )
-                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(
                     self.terminal_find_error.map(|error| match error {
                         gpui_terminal::FindError::QueryTooLong { limit } => {
                             crate::i18n::message!(language, "terminalQueryTooLong", limit = limit)
@@ -1725,7 +1725,7 @@ impl Workspace {
             })
     }
 
-    fn terminal_surface(&self, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
+    fn terminal_surface(&self, cx: &App, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
         let snippets = self
             .layout
@@ -1738,7 +1738,7 @@ impl Workspace {
         div()
             .size_full()
             .p(crate::theme::ui_rem(8.))
-            .bg(rgb(CANVAS))
+            .bg(rgb(terminal.read(cx).style().palette.background))
             .child(terminal.clone())
             .context_menu(move |menu, _, _| {
                 let menu = snippets.iter().fold(menu, |menu, snippet| {
@@ -1772,12 +1772,12 @@ impl Workspace {
         let status = self.agents.get(id);
         let content = match status {
             Some(AgentState::Ready { terminal, .. }) => {
-                self.terminal_surface(terminal).into_any_element()
+                self.terminal_surface(cx, terminal).into_any_element()
             }
             Some(AgentState::Failed(error)) => {
                 let retry_id = id.clone();
                 let recovery_id = id.clone();
-                message(error.localized(language))
+                message(cx, error.localized(language))
                     .child(control("retry", crate::i18n::message!(language, "tryAgain")).on_click(cx.listener(
                         move |this, _, window, cx| this.start_agent(&retry_id, window, cx),
                     )))
@@ -1794,7 +1794,7 @@ impl Workspace {
                             .and_then(|details| details.conversations.as_ref())
                             .map(|result| match result {
                                 Ok(conversations) if conversations.is_empty() => {
-                                    message(crate::i18n::message!(language, "noLocalConversations")).into_any_element()
+                                    message(cx, crate::i18n::message!(language, "noLocalConversations")).into_any_element()
                                 }
                                 Ok(conversations) => div()
                                     .id("recovery-list")
@@ -1824,12 +1824,12 @@ impl Workspace {
                                         )
                                     }))
                                     .into_any_element(),
-                                Err(error) => message(error.localized(language)).into_any_element(),
+                                Err(error) => message(cx, error.localized(language)).into_any_element(),
                             }),
                     )
                     .into_any_element()
             }
-            _ => message(crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
+            _ => message(cx, crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
         };
         div().size_full().flex().flex_col().child(
             div()
@@ -1867,9 +1867,9 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(rgb(CHROME))
+            .bg(rgb(colors(cx).chrome))
             .border_l_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(colors(cx).border))
             .child(
                 div()
                     .flex()
@@ -1893,6 +1893,7 @@ impl Workspace {
             )
             .when(pane == Inspector::History, |panel| {
                 panel.child(crate::usage_ui::conversation_tokens(
+                    cx,
                     crate::i18n::Language::resolve(self.layout.language),
                     self.usage.get(id).and_then(|value| value.tokens.as_ref()),
                 ))
@@ -1910,11 +1911,11 @@ impl Workspace {
                     .children(
                         details
                             .and_then(|details| details.error.as_ref())
-                            .map(|error| message(error.localized(language))),
+                            .map(|error| message(cx, error.localized(language))),
                     )
                     .when(
                         timeline.is_none() && details.is_none_or(|details| details.error.is_none()),
-                        |panel| panel.child(message(crate::i18n::message!(language, "loading"))),
+                        |panel| panel.child(message(cx, crate::i18n::message!(language, "loading"))),
                     )
                     .when_some(timeline, |panel, timeline| {
                         panel
@@ -1930,9 +1931,10 @@ impl Workspace {
                                     let label = self.agent(id)
                                         .and_then(|account| crate::provider::registry().resolve(&account.provider).ok())
                                         .map_or_else(|| crate::i18n::message!(language, "genericAgent"), |adapter| adapter.name().to_owned());
-                                    crate::chat::render(language, timeline, label.into()).into_any_element()
+                                    crate::chat::render(cx, language, timeline, label.into()).into_any_element()
                                 }
                                 Inspector::Activity => crate::chat::render_activity(
+                                    cx,
                                     Language::resolve(self.layout.language),
                                     timeline,
                                     self.agent(id).map_or("", |account| account.name.as_str()),
@@ -1964,7 +1966,7 @@ impl Workspace {
                         .map(|adapter| self.provider_section(adapter.as_ref(), cx)),
                 )
                 .when(!orphans.is_empty(), |view| {
-                    view.child(self.unavailable_provider_accounts(&orphans))
+                    view.child(self.unavailable_provider_accounts(cx, &orphans))
                 })
                 .when(!planned.is_empty(), |view| view.child(
                     div()
@@ -2015,14 +2017,15 @@ impl Workspace {
             .p(spacing::PANEL_INSET)
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE))
+            .border_color(rgb(colors(cx).border))
+            .bg(rgb(colors(cx).surface))
+            .shadow(crate::theme::Shadow::Sm.layers(cx))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(provider_icon(&provider))
+                    .child(provider_icon(cx, &provider))
                     .child(
                         div()
                             .text_xl()
@@ -2046,7 +2049,7 @@ impl Workspace {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors(cx).muted))
                     .child(crate::i18n::translate(language, adapter.description_key(), None)),
             )
             .when(missing || installing, |section| {
@@ -2077,10 +2080,10 @@ impl Workspace {
                 div().flex().flex_col().gap_1().children(Capability::ALL.chunks(3).map(|row| {
                     div().flex().gap_4().children(row.iter().map(|&capability| {
                         let (icon, color, text) = match adapter.support(capability) {
-                            Support::Supported => (LucideIcon::Check, SUCCESS, crate::i18n::translate(language, capability.label_key(), None)),
+                            Support::Supported => (LucideIcon::Check, colors(cx).success, crate::i18n::translate(language, capability.label_key(), None)),
                             Support::Unsupported(reason) => (
                                 LucideIcon::Minus,
-                                MUTED,
+                                colors(cx).muted,
                                 message!(
                                     language, "providerCapabilityExplanation",
                                     capability = crate::i18n::translate(language, capability.label_key(), None),
@@ -2100,7 +2103,7 @@ impl Workspace {
                                     .size(crate::theme::ui_rem(12.))
                                     .text_color(rgb(color)),
                             ))
-                            .child(div().flex_1().min_w_0().text_color(rgb(MUTED)).child(text))
+                            .child(div().flex_1().min_w_0().text_color(rgb(colors(cx).muted)).child(text))
                     }))
                     .children((row.len()..3).map(|_| div().flex_1().min_w_0()))
                 })),
@@ -2143,7 +2146,7 @@ impl Workspace {
                         card.child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors(cx).muted))
                                 .child(message!(language, "noAccounts")),
                         )
                     })
@@ -2153,7 +2156,7 @@ impl Workspace {
             )
     }
 
-    fn unavailable_provider_accounts(&self, accounts: &[&Account]) -> Div {
+    fn unavailable_provider_accounts(&self, cx: &App, accounts: &[&Account]) -> Div {
         let language = Language::resolve(self.layout.language);
         div()
             .flex()
@@ -2171,9 +2174,9 @@ impl Workspace {
                     .p_2()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors(cx).border))
                     .child(message!(language, "accountAndProvider", account = account.name.as_str(), provider = account.provider.to_string()))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(reason.localized(language)))
+                    .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(reason.localized(language)))
             }))
     }
 
@@ -2185,12 +2188,13 @@ impl Workspace {
                 (language, div().flex().flex_col().gap_2()
                     .child(this.account_name_form(cx))
                     .children(this.error.iter().map(|error| {
-                        div().text_sm().text_color(rgb(ERROR)).child(error.localized(language))
+                        div().text_sm().text_color(rgb(colors(cx).error)).child(error.localized(language))
                     })))
             });
             let Ok((language, body)) = body else { return dialog };
             let close = owner.clone();
             dialog.centered()
+                .bg(rgb(colors(cx).surface))
                 .w(px(400.).min(window.viewport_size().width * 0.9))
                 .title(message!(language, "addAccount"))
                 .close_button(false)
@@ -2253,9 +2257,9 @@ impl Workspace {
             let first = index == 0;
             let last = index + 1 == accounts.len();
             let status = self.browser_logins.get(&account.id).map(|status| match status {
-                None => (message!(language, "waitingForSignIn"), MUTED),
-                Some(true) => (message!(language, "connected"), SUCCESS),
-                Some(false) => (message!(language, "signInIncomplete"), ERROR),
+                None => (message!(language, "waitingForSignIn"), colors(cx).muted),
+                Some(true) => (message!(language, "connected"), colors(cx).success),
+                Some(false) => (message!(language, "signInIncomplete"), colors(cx).error),
             });
             let id = account.id.clone();
             let email = self.usage.get(&id)
@@ -2270,7 +2274,7 @@ impl Workspace {
                         .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD)
                             .child(account.name.clone()))
                         .when_some(email, |labels, email| {
-                            labels.child(div().truncate().text_xs().text_color(rgb(MUTED))
+                            labels.child(div().truncate().text_xs().text_color(rgb(colors(cx).muted))
                                 .child(email.to_owned()))
                         }),
                 )
@@ -2307,9 +2311,9 @@ impl Workspace {
                     .tooltip(message!(language, "deleteAccount"))
                     .custom(
                         ButtonCustomVariant::new(cx)
-                            .foreground(rgb(ERROR).into())
-                            .hover(rgba(0xf8717126).into())
-                            .active(rgba(0xf8717140).into()),
+                            .foreground(rgb(colors(cx).error).into())
+                            .hover(Hsla::from(rgb(colors(cx).error)).opacity(0.15))
+                            .active(Hsla::from(rgb(colors(cx).error)).opacity(0.25)),
                     )
                     .flex_shrink_0()
                     .on_click(cx.listener({
@@ -2335,7 +2339,7 @@ impl Workspace {
                     .when(first, |item| item.rounded_t_md())
                     .when(last, |item| item.rounded_b_md())
                     .title_style(title_style)
-                    .hover(|style| style.bg(rgb(HOVER)));
+                    .hover(|style| style.bg(rgb(colors(cx).hover)));
                 if open { item.child(self.provider_account_form(account, cx)) } else { item }
             })
         })
@@ -2391,6 +2395,7 @@ impl Workspace {
             let id = id.clone();
             let owner = owner.clone();
             dialog.centered()
+                .bg(rgb(colors(cx).surface))
                 .w(px(440.).min(window.viewport_size().width * 0.9))
                 .title(message!(language, "deleteAccount"))
                 .overlay(true)
@@ -2400,7 +2405,7 @@ impl Workspace {
                 .on_ok(|_, _, _| false)
                 .child(div().flex().flex_col().gap_3()
                     .children(message.map(|message| div().text_sm().child(message)))
-                    .children(error.map(|error| div().text_sm().text_color(rgb(ERROR)).child(error)))
+                    .children(error.map(|error| div().text_sm().text_color(rgb(colors(cx).error)).child(error)))
                     .child(div().flex().justify_end().gap_2()
                         .child(control("cancel-account-deletion", message!(language, "cancel"))
                             .disabled(deleting)
@@ -2500,6 +2505,7 @@ impl Workspace {
                             this.persist(cx);
                         })))
                     .child(info_tooltip(
+                        cx,
                         "usage-window-help",
                         message!(language, "automaticWindowHelp"),
                     )),
@@ -2527,6 +2533,7 @@ impl Workspace {
                             }
                         })))
                     .child(info_tooltip(
+                        cx,
                         "usage-window-target-help",
                         message!(language, "targetTimeHelp"),
                     ))),
@@ -2561,7 +2568,7 @@ impl Workspace {
         div().flex().flex_col().gap_2()
             .child(form)
             .children(self.usage_schedule_error.as_ref().map(|error| {
-                div().text_sm().text_color(rgb(ERROR)).child(error.localized(language))
+                div().text_sm().text_color(rgb(colors(cx).error)).child(error.localized(language))
             }))
     }
 }
@@ -2569,7 +2576,7 @@ impl Workspace {
 fn profile_menu_action(label: impl Into<SharedString>, icon: LucideIcon, enabled: bool, external: bool) -> PopupMenuItem {
     let label = label.into();
     let accessibility_label = label.clone();
-    PopupMenuItem::element(move |_, _| {
+    PopupMenuItem::element(move |_, cx| {
         div()
             .flex()
             .flex_1()
@@ -2581,7 +2588,7 @@ fn profile_menu_action(label: impl Into<SharedString>, icon: LucideIcon, enabled
             .child(div().flex_1().child(label.clone()))
             .when(external, |row| {
                 row.child(Icon::default().path(LucideIcon::ExternalLink.asset_path())
-                    .text_color(rgb(MUTED)).xsmall())
+                    .text_color(rgb(colors(cx).muted)).xsmall())
             })
     })
     .accessibility_label(accessibility_label)
@@ -2589,7 +2596,7 @@ fn profile_menu_action(label: impl Into<SharedString>, icon: LucideIcon, enabled
     .disabled(!enabled)
 }
 
-fn profile_avatar(name: &str, photo: Option<std::sync::Arc<Image>>, size: Rems) -> Div {
+fn profile_avatar(cx: &App, name: &str, photo: Option<std::sync::Arc<Image>>, size: Rems) -> Div {
     let avatar = div()
         .size(size)
         .flex_shrink_0()
@@ -2598,8 +2605,8 @@ fn profile_avatar(name: &str, photo: Option<std::sync::Arc<Image>>, size: Rems) 
         .justify_center()
         .rounded_full()
         .overflow_hidden()
-        .bg(rgb(SELECTED))
-        .text_color(rgb(TEXT));
+        .bg(rgb(colors(cx).selected))
+        .text_color(rgb(colors(cx).text));
     match photo {
         Some(photo) => avatar.child(
             img(photo).size_full().rounded_full().object_fit(ObjectFit::Cover),
@@ -2611,11 +2618,12 @@ fn profile_avatar(name: &str, photo: Option<std::sync::Arc<Image>>, size: Rems) 
     }
 }
 
-pub(crate) fn provider_icon(provider: &ProviderId) -> Div {
-    provider_mark(Some(provider), crate::theme::ui_rem(18.), LucideIcon::Bot)
+pub(crate) fn provider_icon(cx: &App, provider: &ProviderId) -> Div {
+    provider_mark(cx, Some(provider), crate::theme::ui_rem(18.), LucideIcon::Bot)
 }
 
 pub(crate) fn provider_mark(
+    cx: &App,
     provider: Option<&ProviderId>,
     size: Rems,
     fallback: LucideIcon,
@@ -2624,8 +2632,10 @@ pub(crate) fn provider_mark(
         .and_then(|provider| crate::provider::registry().resolve(provider).ok())
         .map(|adapter| adapter.icon());
     let mark = match icon {
-        Some(icon) if icon.bytes.is_some() => crate::assets::provider_logo(icon.path, size)
-            .into_any_element(),
+        Some(icon) if icon.bytes.is_some() => {
+            let light = crate::theme::appearance(cx) == crate::theme::Appearance::Light;
+            crate::assets::provider_logo(icon.path, size, light).into_any_element()
+        },
         icon => Icon::default()
             .path(icon.map_or(fallback.asset_path(), |icon| icon.path))
             .size(size)
@@ -2640,27 +2650,28 @@ pub(crate) fn provider_mark(
         .child(mark)
 }
 
-fn agent_title(account: &Account, status: TurnStatus) -> Div {
+fn agent_title(cx: &App, account: &Account, status: TurnStatus) -> Div {
     provider_title(
+        cx,
         &account.provider,
         status,
         div().min_w_0().truncate().child(account.name.clone()),
     )
 }
 
-fn provider_title(provider: &ProviderId, status: TurnStatus, title: impl IntoElement) -> Div {
+fn provider_title(cx: &App, provider: &ProviderId, status: TurnStatus, title: impl IntoElement) -> Div {
     let indicator = match status {
         TurnStatus::Working => Some(
             Spinner::new()
                 .icon(Icon::default().path(LucideIcon::LoaderCircle.asset_path()))
-                .color(rgb(crate::theme::WARNING).into())
+                .color(rgb(colors(cx).warning).into())
                 .xsmall()
                 .into_any_element(),
         ),
         TurnStatus::Completed => Some(
             Icon::default()
                 .path(LucideIcon::CircleCheck.asset_path())
-                .text_color(rgb(SUCCESS))
+                .text_color(rgb(colors(cx).success))
                 .xsmall()
                 .into_any_element(),
         ),
@@ -2673,7 +2684,7 @@ fn provider_title(provider: &ProviderId, status: TurnStatus, title: impl IntoEle
         .min_w_0()
         .gap_1p5()
         .children(indicator.map(|icon| div().flex().items_center().flex_shrink_0().child(icon)))
-        .child(provider_icon(provider))
+        .child(provider_icon(cx, provider))
         .child(title)
 }
 
@@ -2681,14 +2692,14 @@ fn control(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     action_button(id).label(label).ghost().small()
 }
 
-fn message(text: impl Into<SharedString>) -> Div {
+fn message(cx: &App, text: impl Into<SharedString>) -> Div {
     div()
         .p_6()
         .flex()
         .flex_col()
         .items_start()
         .gap_3()
-        .text_color(rgb(MUTED))
+        .text_color(rgb(colors(cx).muted))
         .child(text.into())
 }
 
@@ -2704,7 +2715,7 @@ pub(crate) fn icon_control(
         .small()
 }
 
-pub(crate) fn info_tooltip(id: &'static str, explanation: impl Into<SharedString>) -> Stateful<Div> {
+pub(crate) fn info_tooltip(cx: &App, id: &'static str, explanation: impl Into<SharedString>) -> Stateful<Div> {
     let explanation = explanation.into();
     div()
         .id(id)
@@ -2717,7 +2728,7 @@ pub(crate) fn info_tooltip(id: &'static str, explanation: impl Into<SharedString
             Icon::default()
                 .path(LucideIcon::Info.asset_path())
                 .size(crate::theme::ui_rem(12.))
-                .text_color(rgb(MUTED)),
+                .text_color(rgb(colors(cx).muted)),
         )
         .tooltip(move |window, cx| {
             let explanation = explanation.clone();

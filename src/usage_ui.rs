@@ -11,7 +11,7 @@ use gpui_kit::*;
 use crate::{
     accounts::{Account, UsageDisplay},
     provider::{self, Capability, ProviderId},
-    theme::{BORDER, ERROR, MUTED, SELECTED, SUCCESS, TEXT, WARNING, spacing},
+    theme::{spacing, colors},
     usage::{LimitWindow, TokenUsage},
     workspace::{Tab, Workspace},
 };
@@ -82,12 +82,12 @@ impl Workspace {
                     .items_center()
                     .gap_1()
                     .text_size(crate::theme::ui_rem(11.))
-                    .child(div().text_color(rgb(MUTED)).child(display.label(language)))
-                    .child(usage_icon(account.map(|account| &account.provider)))
+                    .child(div().text_color(rgb(colors(cx).muted)).child(display.label(language)))
+                    .child(usage_icon(cx, account.map(|account| &account.provider)))
                     .child(
                         div()
                             .text_color(rgb(tightest
-                                .map_or(MUTED, |window| usage_color(window.used_percent, false))))
+                                .map_or(colors(cx).muted, |window| usage_color(cx, window.used_percent, false))))
                             .child(percentage),
                     ),
             );
@@ -102,12 +102,13 @@ impl Workspace {
                 Popover::new("agent-usage")
                     .anchor(Anchor::BottomLeft)
                     .offset(px(8.))
+                    .shadow(crate::theme::Shadow::Md.layers(cx))
                     .trigger(title)
                     .content(move |_, window, cx| {
                         let popover = cx.entity().downgrade();
-                        weak.read_with(cx, |workspace, _| {
+                        weak.read_with(cx, |workspace, cx| {
                             workspace
-                                .usage_roster(window.viewport_size().width, weak.clone(), popover)
+                                .usage_roster(cx, window.viewport_size().width, weak.clone(), popover)
                                 .into_any_element()
                         })
                         .unwrap_or_else(|_| div().into_any_element())
@@ -139,6 +140,7 @@ impl Workspace {
 
     fn usage_roster(
         &self,
+        cx: &App,
         width: Pixels,
         workspace: WeakEntity<Self>,
         popover: WeakEntity<PopoverState>,
@@ -158,7 +160,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(usage_icon(None))
+                    .child(usage_icon(cx, None))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -182,7 +184,7 @@ impl Workspace {
                                         Icon::default()
                                             .path(LucideIcon::ArrowUpDown.asset_path())
                                             .size(crate::theme::ui_rem(12.))
-                                            .text_color(rgb(MUTED)),
+                                            .text_color(rgb(colors(cx).muted)),
                                     ),
                             )
                             .accessibility_label(message!(language, "toggleUsageDisplay"))
@@ -208,7 +210,7 @@ impl Workspace {
                 div()
                     .p(spacing::CONTROL_INSET)
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors(cx).muted))
                     .child(message!(language, "accounts")),
             )
             .child(
@@ -221,6 +223,7 @@ impl Workspace {
                     .gap(spacing::CONTROL_INSET)
                     .children(self.accounts.iter().map(|account| {
                         self.usage_row(
+                            cx,
                             account,
                             selected.is_some_and(|current| current.id == account.id),
                             &workspace,
@@ -232,7 +235,7 @@ impl Workspace {
                             div()
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_sm()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors(cx).muted))
                                 .child(message!(language, "noAgentsConfigured")),
                         )
                     }),
@@ -240,7 +243,7 @@ impl Workspace {
             .child(
                 div()
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors(cx).border))
                     .pt(spacing::CONTROL_INSET)
                     .child(
                         crate::ui::action_button("usage-manage-accounts")
@@ -270,6 +273,7 @@ impl Workspace {
 
     fn usage_row(
         &self,
+        cx: &App,
         account: &Account,
         selected: bool,
         workspace: &WeakEntity<Self>,
@@ -323,7 +327,7 @@ impl Workspace {
             .h_auto()
             .p(spacing::CONTROL_INSET)
             .selected(selected)
-            .when(selected, |row| row.bg(rgb(SELECTED)))
+            .when(selected, |row| row.bg(rgb(colors(cx).selected)))
             .accessibility_label(account.name.clone())
             .tooltip(tooltip)
             .child(
@@ -344,7 +348,7 @@ impl Workspace {
                                 slot.child(
                                     Icon::default()
                                         .path(LucideIcon::Check.asset_path())
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors(cx).muted))
                                         .xsmall(),
                                 )
                             }),
@@ -370,13 +374,14 @@ impl Workspace {
                                         .w_full()
                                         .truncate()
                                         .text_xs()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors(cx).muted))
                                         .child(caption),
                                 )
                             }),
                     )
                     .when(supported && tokens_without_limits.is_none(), |row| {
                         row.child(usage_window(
+                            cx,
                             language,
                             short,
                             self.usage_now,
@@ -385,6 +390,7 @@ impl Workspace {
                             short_idle,
                         ))
                         .child(usage_window(
+                            cx,
                             language,
                             windows.get(1).copied(),
                             self.usage_now,
@@ -394,7 +400,7 @@ impl Workspace {
                         ))
                     })
                     .when_some(tokens_without_limits, |row, tokens| {
-                        row.child(div().text_xs().text_color(rgb(MUTED)).child(message!(
+                        row.child(div().text_xs().text_color(rgb(colors(cx).muted)).child(message!(
                             language,
                             "tokenCount",
                             count = tokens.total.total_tokens
@@ -404,7 +410,7 @@ impl Workspace {
                         row.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors(cx).muted))
                                 .child(message!(language, "usageUnavailable")),
                         )
                     }),
@@ -433,19 +439,19 @@ impl UsageDisplay {
     }
 }
 
-fn usage_icon(id: Option<&ProviderId>) -> impl IntoElement {
-    crate::ui::provider_mark(id, crate::theme::ui_rem(14.), LucideIcon::Gauge)
+fn usage_icon(cx: &App, id: Option<&ProviderId>) -> impl IntoElement {
+    crate::ui::provider_mark(cx, id, crate::theme::ui_rem(14.), LucideIcon::Gauge)
 }
 
-fn usage_color(used: i32, stale: bool) -> u32 {
+fn usage_color(cx: &App, used: i32, stale: bool) -> u32 {
     if stale {
-        MUTED
+        colors(cx).muted
     } else if used >= 90 {
-        ERROR
+        colors(cx).error
     } else if used >= 70 {
-        WARNING
+        colors(cx).warning
     } else {
-        TEXT
+        colors(cx).text
     }
 }
 
@@ -464,6 +470,7 @@ fn plan_label(language: Language, plan: &str) -> String {
 }
 
 fn usage_window(
+    cx: &App,
     language: Language,
     window: Option<&LimitWindow>,
     now: u64,
@@ -478,12 +485,13 @@ fn usage_window(
         .flex_col()
         .items_end();
     let Some(window) = window else {
-        return column.text_xs().text_color(rgb(MUTED)).child("—");
+        return column.text_xs().text_color(rgb(colors(cx).muted)).child("—");
     };
     let percentage = display.percent(window.used_percent);
-    let color = match usage_color(window.used_percent, stale) {
-        TEXT => SUCCESS,
-        color => color,
+    let color = if !stale && window.used_percent < 70 {
+        colors(cx).success
+    } else {
+        usage_color(cx, window.used_percent, stale)
     };
     column
         .child(
@@ -496,7 +504,7 @@ fn usage_window(
                         .w(rems(1.75))
                         .h(rems(0.25))
                         .rounded_full()
-                        .bg(rgb(BORDER))
+                        .bg(rgb(colors(cx).border))
                         .child(
                             div()
                                 .w(relative(percentage as f32 / 100.))
@@ -525,7 +533,7 @@ fn usage_window(
             column.child(
                 div()
                     .text_size(rems(0.625))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors(cx).muted))
                     .child(caption),
             )
         })
@@ -561,6 +569,7 @@ fn short_duration(language: Language, seconds: u64) -> String {
 }
 
 pub(crate) fn conversation_tokens(
+    cx: &App,
     language: Language,
     value: Option<&TokenUsage>,
 ) -> impl IntoElement {
@@ -571,7 +580,7 @@ pub(crate) fn conversation_tokens(
         .p_2()
         .text_xs()
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(colors(cx).border))
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
@@ -586,20 +595,20 @@ pub(crate) fn conversation_tokens(
                     total = total.total_tokens,
                     last = usage.last.total_tokens
                 ))
-                .child(div().text_color(rgb(MUTED)).child(message!(
+                .child(div().text_color(rgb(colors(cx).muted)).child(message!(
                     language,
                     "inputTokenTotals",
                     input = total.input_tokens,
                     cached = total.cached_input_tokens
                 )))
-                .child(div().text_color(rgb(MUTED)).child(message!(
+                .child(div().text_color(rgb(colors(cx).muted)).child(message!(
                     language,
                     "outputTokenTotals",
                     output = total.output_tokens,
                     reasoning = total.reasoning_output_tokens
                 )))
                 .when_some(usage.model_context_window, |panel, size| {
-                    panel.child(div().text_color(rgb(MUTED)).child(message!(
+                    panel.child(div().text_color(rgb(colors(cx).muted)).child(message!(
                         language,
                         "contextWindowSize",
                         size = size
@@ -609,7 +618,7 @@ pub(crate) fn conversation_tokens(
         .when(value.is_none(), |panel| {
             panel.child(
                 div()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors(cx).muted))
                     .child(message!(language, "waitingForProfileUsage")),
             )
         })

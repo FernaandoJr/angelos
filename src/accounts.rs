@@ -54,6 +54,8 @@ pub struct WorkspaceState {
     #[serde(deserialize_with = "crate::i18n::deserialize_language_preference")]
     pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) agent_permission_mode: AgentPermissionMode,
+    pub(crate) appearance: crate::theme::Appearance,
+    pub(crate) terminal_independent_palette: bool,
     pub(crate) automatic_usage_windows: std::collections::HashMap<AccountId, u64>,
     pub(crate) usage_window_targets: std::collections::HashMap<AccountId, u16>,
     pub(crate) local_profile_name: String,
@@ -479,6 +481,8 @@ mod tests {
         write_atomic(&layout, b"{}")?;
         let legacy = load_workspace_from(root.path(), &[])?;
         assert_eq!(legacy.agent_permission_mode, AgentPermissionMode::Ask);
+        assert_eq!(legacy.appearance, crate::theme::Appearance::Dark);
+        assert!(!legacy.terminal_independent_palette);
 
         write_atomic(&layout, &serde_json::to_vec(&fresh)?)?;
         let restored = load_workspace_from(root.path(), &[])?;
@@ -502,6 +506,8 @@ mod tests {
         let state = WorkspaceState {
             language: Some(crate::i18n::Language::French),
             agent_permission_mode: AgentPermissionMode::Ask,
+            appearance: crate::theme::Appearance::HighContrast,
+            terminal_independent_palette: true,
             automatic_usage_windows: Default::default(),
             usage_window_targets: Default::default(),
             local_profile_name: "Alex".into(),
@@ -555,6 +561,8 @@ mod tests {
         assert_eq!(reloaded[1].id, accounts[1].id);
         let restored = load_workspace_from(root.path(), &reloaded)?;
         assert!(restored.terminal_clipboard_writes);
+        assert_eq!(restored.appearance, crate::theme::Appearance::HighContrast);
+        assert!(restored.terminal_independent_palette);
         assert_eq!(restored.terminal_link_click, TerminalLinkClick::Modifier);
         assert_eq!(
             restored.terminal_snippets[0].project,

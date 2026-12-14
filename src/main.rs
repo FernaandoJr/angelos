@@ -89,7 +89,6 @@ fn run_desktop(
         .with_restart_arguments(homes.iter().map(|path| path.as_os_str().to_owned()).collect())
         .run(move |cx| {
             gpui_kit::init(cx);
-            theme::install(cx);
             Workspace::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1060.), px(710.)), cx);
             let options = WindowOptions {

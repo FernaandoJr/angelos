@@ -220,7 +220,7 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                                                    selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
                                                    colors);
         let hovered = hover.as_ref().is_some_and(|range| range.contains(&column));
-        let foreground = if hovered { 0x91bcff } else { foreground };
+        let foreground = if hovered && Some((column, row)) != cursor { colors.ansi[12] } else { foreground };
         let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
         // Proportional glyphs need their own spans so each starts on a grid column.
         let ascii = (!proportional_font || cell.c == ' ')

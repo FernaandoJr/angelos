@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Desktop themes.** Choose Light, Dark, or High Contrast in Settings > Appearance. Changes apply immediately and persist across launches. Terminals can follow the desktop theme or keep the independent dark palette.
+
 ## v0.2.0
 
 Angelos is now available in ten languages. Use the flag above your profile in the left sidebar to switch languages while you work.

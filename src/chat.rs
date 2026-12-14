@@ -2,7 +2,7 @@ use crate::i18n::{Language, message};
 use gpui_kit::{prelude::FluentBuilder, *};
 use serde::Deserialize;
 
-use crate::theme::{MESSAGE, MUTED, SURFACE, TEXT};
+use crate::theme::colors;
 
 #[derive(Deserialize)]
 pub(crate) struct Turn {
@@ -113,7 +113,7 @@ impl Timeline {
     }
 }
 
-fn message(label: impl Into<SharedString>, text: String, from_user: bool) -> Div {
+fn message(cx: &App, label: impl Into<SharedString>, text: String, from_user: bool) -> Div {
     let copy = text.clone();
     div()
         .flex()
@@ -121,7 +121,7 @@ fn message(label: impl Into<SharedString>, text: String, from_user: bool) -> Div
         .gap_1()
         .p(crate::theme::spacing::PAGE_INSET)
         .rounded_md()
-        .when(from_user, |card| card.bg(rgb(MESSAGE)))
+        .when(from_user, |card| card.bg(rgb(colors(cx).message)))
         .child(
             div()
                 .flex()
@@ -130,7 +130,7 @@ fn message(label: impl Into<SharedString>, text: String, from_user: bool) -> Div
                 .child(
                     div()
                         .text_size(crate::theme::ui_rem(12.))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors(cx).muted))
                         .child(label.into()),
                 )
                 .child(
@@ -147,21 +147,21 @@ fn message(label: impl Into<SharedString>, text: String, from_user: bool) -> Div
         .child(
             div()
                 .text_size(crate::theme::ui_rem(14.))
-                .text_color(rgb(TEXT))
+                .text_color(rgb(colors(cx).text))
                 .child(text),
         )
 }
 
-fn activity(text: impl Into<SharedString>) -> Div {
+fn activity(cx: &App, text: impl Into<SharedString>) -> Div {
     div()
         .px_4()
         .py_1()
         .text_size(crate::theme::ui_rem(12.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(colors(cx).muted))
         .child(text.into())
 }
 
-fn render_item(language: Language, item: &Item, agent_label: &SharedString) -> Option<Div> {
+fn render_item(cx: &App, language: Language, item: &Item, agent_label: &SharedString) -> Option<Div> {
     match item {
         Item::UserMessage { content } => {
             let text = content
@@ -173,17 +173,17 @@ fn render_item(language: Language, item: &Item, agent_label: &SharedString) -> O
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            Some(message(message!(language, "chatRequest"), text, true))
+            Some(message(cx, message!(language, "chatRequest"), text, true))
         }
-        Item::AgentMessage { text } => Some(message(agent_label.clone(), text.clone(), false)),
-        Item::CommandExecution { command } => Some(activity(message!(language, "chatTerminalCommand", command = command.as_str()))),
-        Item::FileChange => Some(activity(message!(language, "chatFilesChanged"))),
-        Item::McpToolCall { server, tool } => Some(activity(format!("{server} · {tool}"))),
+        Item::AgentMessage { text } => Some(message(cx, agent_label.clone(), text.clone(), false)),
+        Item::CommandExecution { command } => Some(activity(cx, message!(language, "chatTerminalCommand", command = command.as_str()))),
+        Item::FileChange => Some(activity(cx, message!(language, "chatFilesChanged"))),
+        Item::McpToolCall { server, tool } => Some(activity(cx, format!("{server} · {tool}"))),
         Item::Other => None,
     }
 }
 
-pub fn render(language: Language, timeline: &Timeline, agent_label: SharedString) -> impl IntoElement {
+pub fn render(cx: &App, language: Language, timeline: &Timeline, agent_label: SharedString) -> impl IntoElement {
     div()
         .w_full()
         .max_w(crate::theme::ui_rem(820.))
@@ -193,7 +193,7 @@ pub fn render(language: Language, timeline: &Timeline, agent_label: SharedString
         .flex_col()
         .gap_4()
         .when(timeline.turns.is_empty(), |body| {
-            body.child(activity(message!(language, "chatEmpty")))
+            body.child(activity(cx, message!(language, "chatEmpty")))
         })
         .children(timeline.turns.iter().map(|turn| {
             let status = match turn.status {
@@ -208,13 +208,13 @@ pub fn render(language: Language, timeline: &Timeline, agent_label: SharedString
                 .flex_col()
                 .gap_2()
                 .children(turn.items.iter().enumerate().filter_map(|(index, item)| {
-                    render_item(language, item, &agent_label).map(|item| item.id(("chat-item", index)))
+                    render_item(cx, language, item, &agent_label).map(|item| item.id(("chat-item", index)))
                 }))
-                .children(status.map(activity))
+                .children(status.map(|status| activity(cx, status)))
                 .children(
                     turn.error
                         .as_ref()
-                        .map(|error| activity(error.message.clone())),
+                        .map(|error| activity(cx, error.message.clone())),
                 )
         }))
 }
@@ -234,7 +234,7 @@ fn delegation(turn: &Turn) -> Option<(&str, &str)> {
     (!sender.is_empty() && !sender.contains('\n')).then_some((sender, body))
 }
 
-pub fn render_activity(language: Language, timeline: &Timeline, destination: &str) -> impl IntoElement {
+pub fn render_activity(cx: &App, language: Language, timeline: &Timeline, destination: &str) -> impl IntoElement {
     let mut calls = timeline
         .turns
         .iter()
@@ -247,7 +247,7 @@ pub fn render_activity(language: Language, timeline: &Timeline, destination: &st
         .flex_col()
         .gap_2()
         .when(calls.peek().is_none(), |panel| {
-            panel.child(activity(message!(language, "chatNoDelegations")))
+            panel.child(activity(cx, message!(language, "chatNoDelegations")))
         })
         .children(calls.map(|(turn, sender, body)| {
             let status = match turn.status {
@@ -269,11 +269,11 @@ pub fn render_activity(language: Language, timeline: &Timeline, destination: &st
             };
             div()
                 .rounded_md()
-                .bg(rgb(SURFACE))
+                .bg(rgb(colors(cx).surface))
                 .py_2()
-                .child(activity(format!("{sender} → {destination}")))
-                .child(activity(format!("{status} · {}", activity_excerpt(body))))
-                .children(result.map(|text| activity(activity_excerpt(text))))
+                .child(activity(cx, format!("{sender} → {destination}")))
+                .child(activity(cx, format!("{status} · {}", activity_excerpt(body))))
+                .children(result.map(|text| activity(cx, activity_excerpt(text))))
         }))
 }
 
