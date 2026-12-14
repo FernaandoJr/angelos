@@ -497,3 +497,6 @@ conversationOutsideProfile = La conversazione non appartiene a questo profilo e 
 conversationFolderChanged = La cartella della conversazione è cambiata. Angelos ha conservato la cronologia.
 invalidCliSession = La CLI ha restituito una sessione non valida.
 cliVersionCheckFailed = La CLI è stata trovata, ma non ha risposto al controllo della versione.
+
+installerTempFileFailed = Impossibile creare un file temporaneo per il programma di installazione. { $detail }
+installerExitFailed = Il programma di installazione è terminato con { $detail }.

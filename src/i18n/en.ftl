@@ -497,3 +497,6 @@ conversationOutsideProfile = The conversation does not belong to this profile an
 conversationFolderChanged = The conversation directory changed. Angelos preserved the history.
 invalidCliSession = The CLI returned an invalid session.
 cliVersionCheckFailed = The CLI was found, but did not respond to the version check.
+
+installerTempFileFailed = Could not create a temporary installer file. { $detail }
+installerExitFailed = The installer exited with { $detail }.

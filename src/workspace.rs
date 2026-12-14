@@ -3004,7 +3004,7 @@ impl Workspace {
             let result = cx
                 .background_spawn(async move {
                     if adapter.locate().is_err() {
-                        installer.run().map_err(UiError::External)?;
+                        installer.run()?;
                     }
                     let cli = adapter.detect().map_err(UiError::Provider)?;
                     if cli.version.is_none() {
