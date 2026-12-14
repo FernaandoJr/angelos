@@ -596,3 +596,5 @@ terminalImageLimit = Limite de imagens da sessão atingido.
 terminalPreparingImage = Preparando imagem…
 terminalImageFailed = Não foi possível preparar a imagem.
 terminalInputFailed = Não foi possível enviar a entrada ao terminal.
+chatTerminalCommand = Terminal · { $command }
+terminalPreviewSuccess = Resultado do teste: aprovado

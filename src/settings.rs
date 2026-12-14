@@ -1605,7 +1605,7 @@ impl Workspace {
                         .font_family(style.font_family).text_size(style.font_size)
                         .bg(rgb(palette.background)).text_color(rgb(palette.foreground))
                         .child(div().child("$ cargo test  |  0123456789"))
-                        .child(div().text_color(rgb(palette.ansi[2])).child("test result: ok"))
+                        .child(div().text_color(rgb(palette.ansi[2])).child(crate::i18n::message!(language, "terminalPreviewSuccess")))
                         .child(div().mt_2().flex().gap_1().children(palette.ansi.into_iter().map(|color| {
                             div().size(px(14.)).rounded_sm().bg(rgb(color))
                         })))

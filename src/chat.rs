@@ -176,7 +176,7 @@ fn render_item(language: Language, item: &Item, agent_label: &SharedString) -> O
             Some(message(message!(language, "chatRequest"), text, true))
         }
         Item::AgentMessage { text } => Some(message(agent_label.clone(), text.clone(), false)),
-        Item::CommandExecution { command } => Some(activity(format!("Terminal · {command}"))),
+        Item::CommandExecution { command } => Some(activity(message!(language, "chatTerminalCommand", command = command.as_str()))),
         Item::FileChange => Some(activity(message!(language, "chatFilesChanged"))),
         Item::McpToolCall { server, tool } => Some(activity(format!("{server} · {tool}"))),
         Item::Other => None,
