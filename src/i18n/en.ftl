@@ -562,3 +562,6 @@ closeProjectDialog = Close
 claudeConversationFolderUnverified = Could not verify the Claude conversation folder. The history was preserved.
 claudeActivityFolderInvalid = Invalid Claude activity folder.
 claudeNoOlderActivity = There is no earlier Claude Code activity.
+
+localAppDataUnavailable = LOCALAPPDATA is unavailable.
+homeDirectoryUnavailable = The home directory is unavailable.
