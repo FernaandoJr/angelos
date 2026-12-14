@@ -9,17 +9,36 @@ pub(crate) enum Appearance {
     #[default]
     Dark,
     HighContrast,
+    System,
 }
 
 impl gpui_kit::Global for Appearance {}
 
 impl Appearance {
-    pub(crate) const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::HighContrast];
+    pub(crate) const ALL: [Self; 4] = [Self::Light, Self::Dark, Self::HighContrast, Self::System];
+
+    pub(crate) fn resolve(self, system: gpui_kit::WindowAppearance) -> Self {
+        use gpui_kit::WindowAppearance;
+        match (self, system) {
+            (Self::System, WindowAppearance::Light | WindowAppearance::VibrantLight) => Self::Light,
+            (Self::System, _) => Self::Dark,
+            (choice, _) => choice,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Light => "appThemeLight",
+            Self::Dark => "appThemeDark",
+            Self::HighContrast => "appThemeHighContrast",
+            Self::System => "systemDefault",
+        }
+    }
 
     pub(crate) const fn colors(self) -> &'static Colors {
         match self {
             Self::Light => &LIGHT,
-            Self::Dark => &DARK,
+            Self::Dark | Self::System => &DARK,
             Self::HighContrast => &HIGH_CONTRAST,
         }
     }
@@ -190,7 +209,7 @@ pub(crate) fn install(appearance: Appearance, cx: &mut App) {
     cx.set_global(appearance);
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
-        Appearance::Dark | Appearance::HighContrast => ThemeMode::Dark,
+        Appearance::Dark | Appearance::HighContrast | Appearance::System => ThemeMode::Dark,
     };
     Theme::change(mode, None, cx);
     let theme = Theme::global_mut(cx);
@@ -297,7 +316,7 @@ fn terminal_palette(appearance: Option<Appearance>) -> TerminalPalette {
     ];
     let (foreground, background, selection, ansi) = match appearance {
         None => (0xf1f3f7, 0x000000, 0x344c72, dark_ansi),
-        Some(Appearance::Dark) => (DARK.text, DARK.canvas, DARK.selected, dark_ansi),
+        Some(Appearance::Dark | Appearance::System) => (DARK.text, DARK.canvas, DARK.selected, dark_ansi),
         Some(Appearance::Light) => (
             LIGHT.text,
             LIGHT.canvas,
@@ -350,8 +369,17 @@ mod tests {
     }
 
     #[test]
+    fn system_uses_the_window_appearance_and_explicit_modes_take_precedence() {
+        use gpui_kit::WindowAppearance;
+        assert_eq!(Appearance::System.resolve(WindowAppearance::Light), Appearance::Light);
+        assert_eq!(Appearance::System.resolve(WindowAppearance::Dark), Appearance::Dark);
+        assert_eq!(Appearance::HighContrast.resolve(WindowAppearance::Light), Appearance::HighContrast);
+        assert_eq!(serde_json::to_string(&Appearance::System).unwrap(), r#""system""#);
+    }
+
+    #[test]
     fn built_in_themes_keep_text_selection_focus_and_terminal_links_legible() {
-        for appearance in Appearance::ALL {
+        for appearance in [Appearance::Light, Appearance::Dark, Appearance::HighContrast] {
             let colors = appearance.colors();
             for bg in [
                 colors.canvas,

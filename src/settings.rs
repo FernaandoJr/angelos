@@ -1417,6 +1417,14 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn set_appearance(&mut self, appearance: Appearance, window: &Window, cx: &mut Context<Self>) {
+        if self.layout.appearance != appearance {
+            self.layout.appearance = appearance;
+            theme::install(appearance.resolve(window.appearance()), cx);
+            self.apply_terminal_preferences(cx);
+        }
+    }
+
     fn appearance_picker(&self, cx: &Context<Self>, language: Language) -> Div {
         div()
             .flex()
@@ -1425,11 +1433,7 @@ impl Workspace {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appTheme", None)))
             .child(div().flex().flex_wrap().gap_2().children(
                 Appearance::ALL.into_iter().map(|appearance| {
-                    let label = match appearance {
-                        Appearance::Light => "appThemeLight",
-                        Appearance::Dark => "appThemeDark",
-                        Appearance::HighContrast => "appThemeHighContrast",
-                    };
+                    let label = appearance.label();
                     let selected = self.layout.appearance == appearance;
                     crate::ui::action_button(label)
                         .ghost()
@@ -1440,12 +1444,8 @@ impl Workspace {
                             .child(theme_preview(appearance))
                             .child(div().text_sm().child(translate(language, label, None))))
                         .accessibility_label(translate(language, label, None))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.layout.appearance != appearance {
-                                this.layout.appearance = appearance;
-                                theme::install(appearance, cx);
-                                this.apply_terminal_preferences(cx);
-                            }
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.set_appearance(appearance, window, cx);
                         }))
                 }),
             ))
@@ -1836,6 +1836,15 @@ impl Workspace {
 }
 
 fn theme_preview(appearance: Appearance) -> Div {
+    if appearance == Appearance::System {
+        return div()
+            .w_24()
+            .h_12()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::default().path(LucideIcon::Monitor.asset_path()));
+    }
     let colors = appearance.colors();
     div()
         .w_24()

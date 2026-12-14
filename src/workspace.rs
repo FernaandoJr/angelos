@@ -275,7 +275,7 @@ impl Workspace {
                 Some(UiError::context("accountsLoadFailed", error)),
             ),
         };
-        crate::theme::install(layout.appearance, cx);
+        crate::theme::install(layout.appearance.resolve(window.appearance()), cx);
         let account_name = cx.new(|cx| InputState::new(window, cx));
         let rename_account_name = cx.new(|cx| InputState::new(window, cx));
         let git_commit_message = cx.new(|cx| InputState::new(window, cx));
@@ -353,6 +353,15 @@ impl Workspace {
             .selected_project
             .filter(|id| projects.iter().any(|project| project.id == *id));
         let entity = cx.new(|cx| {
+            cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
+                if this.layout.appearance == crate::theme::Appearance::System {
+                    let resolved = this.layout.appearance.resolve(window.appearance());
+                    if resolved != crate::theme::appearance(cx) {
+                        crate::theme::install(resolved, cx);
+                        this.apply_terminal_preferences(cx);
+                    }
+                }
+            }).detach();
             cx.observe(&history_search, |_, _, cx| cx.notify()).detach();
             cx.observe(&settings_search, |_, _, cx| cx.notify())
                 .detach();
