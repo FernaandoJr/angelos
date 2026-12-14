@@ -1909,7 +1909,7 @@ impl Workspace {
         });
         let root = root.map(PathBuf::from);
         if root.as_ref().is_some_and(|path| !path.is_absolute()) {
-            self.error = Some(UiError::Message { key: "absoluteWorktreeFolder", argument: None });
+            self.error = Some(UiError::message("absoluteWorktreeFolder"));
             cx.notify();
             return;
         }
@@ -2024,7 +2024,7 @@ impl Workspace {
         let base = (!self.use_existing_branch).then_some(base);
         if branch.is_empty() || base.as_ref().is_some_and(String::is_empty) {
             self.error =
-                Some(UiError::Message { key: "missingWorktreeBranch", argument: None });
+                Some(UiError::message("missingWorktreeBranch"));
             cx.notify();
             return;
         }
@@ -2362,7 +2362,7 @@ impl Workspace {
                     )
                 }))
         {
-            self.error = Some(UiError::Message { key: "archiveRequiresClosedSessions", argument: None });
+            self.error = Some(UiError::message("archiveRequiresClosedSessions"));
             cx.notify();
             return;
         }
@@ -2614,7 +2614,7 @@ impl Workspace {
                 self.open_agent(account, window, cx);
             } else {
                 self.error = Some(
-                    UiError::Message { key: "closeAgentBeforeCheckout", argument: None },
+                    UiError::message("closeAgentBeforeCheckout"),
                 );
                 cx.notify();
             }
@@ -2759,7 +2759,7 @@ impl Workspace {
             .each_ref()
             .map(|input| input.read(cx).value().trim().to_owned());
         if source.is_empty() || name.is_empty() {
-            self.error = Some(UiError::Message { key: "cloneRequiresUrlAndFolder", argument: None });
+            self.error = Some(UiError::message("cloneRequiresUrlAndFolder"));
             cx.notify();
             return;
         }
@@ -3027,7 +3027,7 @@ impl Workspace {
                     }
                     let cli = adapter.detect().map_err(UiError::Provider)?;
                     if cli.version.is_none() {
-                        return Err(UiError::Message { key: "cliVersionCheckFailed", argument: None });
+                        return Err(UiError::message("cliVersionCheckFailed"));
                     }
                     Ok((cli.path, cli.version))
                 })
@@ -3460,7 +3460,7 @@ impl Workspace {
         let checkout = self.active_checkout_path(&id);
         match self.agents.get(&id) {
             Some(AgentState::Starting { .. }) => {
-                self.error = Some(UiError::Message { key: "waitForAgentSession", argument: None });
+                self.error = Some(UiError::message("waitForAgentSession"));
                 cx.notify();
             }
             Some(AgentState::Ready { .. }) => {

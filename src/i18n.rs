@@ -73,7 +73,11 @@ where
     D: serde::Deserializer<'de>,
 {
     let code = Option::<String>::deserialize(deserializer)?;
-    Ok(code.and_then(|code| Language::ALL.into_iter().find(|language| language.code() == code)))
+    Ok(code.and_then(|code| {
+        Language::ALL
+            .into_iter()
+            .find(|language| language.code() == code)
+    }))
 }
 
 const CATALOGS: [&str; 5] = [
@@ -150,34 +154,43 @@ pub(crate) fn translate(language: Language, key: &str, args: Option<&FluentArgs<
 pub(crate) enum UiError {
     Message {
         key: &'static str,
-        argument: Option<(&'static str, String)>,
+        arguments: Vec<(&'static str, String)>,
     },
     Provider(crate::provider::Unavailable),
     External(String),
 }
 
 impl UiError {
-    pub(crate) fn with_arg(key: &'static str, name: &'static str, value: String) -> Self {
+    pub(crate) fn message(key: &'static str) -> Self {
         Self::Message {
             key,
-            argument: Some((name, value)),
+            arguments: Vec::new(),
+        }
+    }
+
+    pub(crate) fn with_arg(key: &'static str, name: &'static str, value: String) -> Self {
+        Self::with_args(key, [(name, value)])
+    }
+
+    pub(crate) fn with_args(
+        key: &'static str,
+        arguments: impl Into<Vec<(&'static str, String)>>,
+    ) -> Self {
+        Self::Message {
+            key,
+            arguments: arguments.into(),
         }
     }
 
     pub(crate) fn localized(&self, language: Language) -> String {
         match self {
-            Self::Message {
-                key,
-                argument: Some((name, value)),
-            } => {
+            Self::Message { key, arguments } => {
                 let mut args = FluentArgs::new();
-                args.set(*name, value.as_str());
+                for (name, value) in arguments {
+                    args.set(*name, value.as_str());
+                }
                 translate(language, key, Some(&args))
             }
-            Self::Message {
-                key,
-                argument: None,
-            } => translate(language, key, None),
             Self::Provider(error) => error.localized(language),
             Self::External(detail) => detail.clone(),
         }
@@ -206,13 +219,7 @@ impl From<std::io::Error> for UiError {
 }
 
 pub(crate) fn io_message(kind: std::io::ErrorKind, key: &'static str) -> std::io::Error {
-    std::io::Error::new(
-        kind,
-        UiError::Message {
-            key,
-            argument: None,
-        },
-    )
+    std::io::Error::new(kind, UiError::message(key))
 }
 
 #[cfg(test)]

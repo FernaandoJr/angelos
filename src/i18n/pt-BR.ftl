@@ -576,3 +576,8 @@ accountEmailAndPlan = { $email } / { $plan }
 gitDivergence = ↑ { $ahead }  ↓ { $behind }
 gitLinesAdded = +{ $count }
 gitLinesRemoved = −{ $count }
+
+acpFrameTooLarge = Mensagem ACP muito grande.
+acpInvalidFrame = Quadro ACP incompleto ou grande demais.
+invalidJsonRpcVersion = Versão JSON-RPC inválida.
+acpRequestFailed = A operação ACP { $method } falhou (código { $code }).
