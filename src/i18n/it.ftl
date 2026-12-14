@@ -506,6 +506,7 @@ cliManagedLogin = Accesso gestito dalla CLI
 profileSignedIn = Accesso effettuato
 profileSignedOut = Accesso non effettuato
 profileCliVersionUnavailable = Impossibile determinare la versione della CLI di { $provider }.
+profileCliDataUnavailable = La CLI di { $provider } non ha fornito dati per questo profilo.
 profileVersionAndStatus = { $version } · { $status }
 activityUnavailable = Attività non disponibile.
 

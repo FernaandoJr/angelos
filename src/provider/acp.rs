@@ -142,10 +142,7 @@ impl Client {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Tempo limite do ACP.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::TimedOut, "cliTimedOut"));
             }
             let message = self
                 .frames
@@ -154,7 +151,7 @@ impl Client {
                 .recv_timeout(remaining)
                 .map_err(|error| match error {
                     RecvTimeoutError::Timeout => {
-                        io::Error::new(io::ErrorKind::TimedOut, "Tempo limite do ACP.")
+                        crate::i18n::io_message(io::ErrorKind::TimedOut, "cliTimedOut")
                     }
                     RecvTimeoutError::Disconnected => {
                         crate::i18n::io_message(io::ErrorKind::UnexpectedEof, "acpSessionEnded")
