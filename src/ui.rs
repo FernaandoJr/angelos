@@ -282,7 +282,7 @@ impl Workspace {
                         icon_control(
                             "close-git-sidebar",
                             LucideIcon::PanelRightClose,
-                            "Recolher painel Git",
+                            crate::i18n::message!(language, "collapseGitPanel"),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.close_git_sidebar(cx);
@@ -1906,8 +1906,8 @@ impl Workspace {
                                 Inspector::History => {
                                     let label = self.agent(id)
                                         .and_then(|account| crate::provider::registry().resolve(&account.provider).ok())
-                                        .map_or("Agente", |adapter| adapter.name());
-                                    crate::chat::render(Language::resolve(self.layout.language), timeline, label).into_any_element()
+                                        .map_or_else(|| crate::i18n::message!(language, "genericAgent"), |adapter| adapter.name().to_owned());
+                                    crate::chat::render(language, timeline, label.into()).into_any_element()
                                 }
                                 Inspector::Activity => crate::chat::render_activity(
                                     Language::resolve(self.layout.language),

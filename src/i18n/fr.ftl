@@ -388,3 +388,15 @@ closeSettings = Fermer les paramètres
 localHistory = Historique local
 readingConversations = Lecture des conversations…
 noConversations = Aucune conversation trouvée.
+
+absoluteWorktreeFolder = Saisissez un chemin absolu pour le dossier des worktrees.
+missingWorktreeBranch = Saisissez une branche et, pour une nouvelle branche, sa référence de base.
+archiveRequiresClosedSessions = Terminez les sessions des agents et fermez les terminaux avant d’archiver.
+closeAgentBeforeCheckout = Terminez la session active de l’agent avant d’ouvrir une autre copie de travail.
+cloneRequiresUrlAndFolder = Saisissez l’URL et le nom du dossier.
+selectGitRepository = Sélectionner un dépôt Git
+waitForAgentSession = Attendez le démarrage de la session.
+accountDeletionFailed = Impossible de supprimer le compte. { $detail }
+agentSessionEnded = La session de { $name } est terminée.
+terminalOpenFailed = Impossible d’ouvrir le terminal. { $detail }
+collapseGitPanel = Réduire le panneau Git

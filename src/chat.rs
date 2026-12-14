@@ -161,7 +161,7 @@ fn activity(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn render_item(language: Language, item: &Item, agent_label: &'static str) -> Option<Div> {
+fn render_item(language: Language, item: &Item, agent_label: &SharedString) -> Option<Div> {
     match item {
         Item::UserMessage { content } => {
             let text = content
@@ -175,7 +175,7 @@ fn render_item(language: Language, item: &Item, agent_label: &'static str) -> Op
                 .join("\n");
             Some(message(message!(language, "chatRequest"), text, true))
         }
-        Item::AgentMessage { text } => Some(message(agent_label, text.clone(), false)),
+        Item::AgentMessage { text } => Some(message(agent_label.clone(), text.clone(), false)),
         Item::CommandExecution { command } => Some(activity(format!("Terminal · {command}"))),
         Item::FileChange => Some(activity(message!(language, "chatFilesChanged"))),
         Item::McpToolCall { server, tool } => Some(activity(format!("{server} · {tool}"))),
@@ -183,7 +183,7 @@ fn render_item(language: Language, item: &Item, agent_label: &'static str) -> Op
     }
 }
 
-pub fn render(language: Language, timeline: &Timeline, agent_label: &'static str) -> impl IntoElement {
+pub fn render(language: Language, timeline: &Timeline, agent_label: SharedString) -> impl IntoElement {
     div()
         .w_full()
         .max_w(crate::theme::ui_rem(820.))
@@ -208,7 +208,7 @@ pub fn render(language: Language, timeline: &Timeline, agent_label: &'static str
                 .flex_col()
                 .gap_2()
                 .children(turn.items.iter().enumerate().filter_map(|(index, item)| {
-                    render_item(language, item, agent_label).map(|item| item.id(("chat-item", index)))
+                    render_item(language, item, &agent_label).map(|item| item.id(("chat-item", index)))
                 }))
                 .children(status.map(activity))
                 .children(

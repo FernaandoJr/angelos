@@ -1232,7 +1232,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
                     let state = match result {
-                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), live.prompt_input(), cx) {
+                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), live.prompt_input(), crate::i18n::Language::resolve(this.layout.language), cx) {
                             Ok(terminal) => {
                                 if this.settings_page.is_none() && this.active == Some(Tab::Agent(id.clone())) {
                                     terminal.focus_handle(cx).focus(window, cx);
@@ -1275,7 +1275,7 @@ impl Workspace {
         };
         let name = self
             .agent(id)
-            .map_or_else(|| "agente".to_owned(), |account| provider::display_name(&account.provider));
+            .map_or_else(|| crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "genericAgent"), |account| provider::display_name(&account.provider));
         let id = id.clone();
         let task = cx.spawn_in(window, {
             let id = id.clone();
@@ -1284,7 +1284,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, _, cx| {
                     this.agents.insert(
                         id,
-                        AgentState::Failed(format!("A sessão do {name} foi encerrada.")),
+                        AgentState::Failed(crate::i18n::message!(crate::i18n::Language::resolve(this.layout.language), "agentSessionEnded", name = name)),
                     );
                     cx.notify();
                 });
@@ -1346,7 +1346,7 @@ impl Workspace {
         self.terminals.push((
             id,
             name,
-            terminal(command, self.terminal_view_style(cx), None, cx),
+            terminal(command, self.terminal_view_style(cx), None, crate::i18n::Language::resolve(self.layout.language), cx),
         ));
         self.tabs.push(Tab::Terminal(id));
         self.activate(Tab::Terminal(id), window, cx);
@@ -1391,7 +1391,7 @@ impl Workspace {
                 }
             }
         }
-        match terminal(command, self.terminal_view_style(cx), None, cx) {
+        match terminal(command, self.terminal_view_style(cx), None, crate::i18n::Language::resolve(self.layout.language), cx) {
             Ok(view) => {
                 view.focus_handle(cx).focus(window, cx);
                 self.split_terminals.push(TerminalSplit {
@@ -1884,7 +1884,7 @@ impl Workspace {
         });
         let root = root.map(PathBuf::from);
         if root.as_ref().is_some_and(|path| !path.is_absolute()) {
-            self.error = Some("Informe um caminho absoluto para a pasta de worktrees.".into());
+            self.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "absoluteWorktreeFolder"));
             cx.notify();
             return;
         }
@@ -1999,7 +1999,7 @@ impl Workspace {
         let base = (!self.use_existing_branch).then_some(base);
         if branch.is_empty() || base.as_ref().is_some_and(String::is_empty) {
             self.error =
-                Some("Informe a branch e, para uma branch nova, a referência de base.".into());
+                Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "missingWorktreeBranch"));
             cx.notify();
             return;
         }
@@ -2337,7 +2337,7 @@ impl Workspace {
                     )
                 }))
         {
-            self.error = Some("Encerre as sessões dos agentes e feche os terminais antes de arquivar.".into());
+            self.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "archiveRequiresClosedSessions"));
             cx.notify();
             return;
         }
@@ -2589,8 +2589,7 @@ impl Workspace {
                 self.open_agent(account, window, cx);
             } else {
                 self.error = Some(
-                    "Encerre a sessão ativa do agente antes de abrir outro checkout."
-                        .into(),
+                    crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "closeAgentBeforeCheckout"),
                 );
                 cx.notify();
             }
@@ -2735,7 +2734,7 @@ impl Workspace {
             .each_ref()
             .map(|input| input.read(cx).value().trim().to_owned());
         if source.is_empty() || name.is_empty() {
-            self.error = Some("Informe a URL e o nome da pasta.".into());
+            self.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "cloneRequiresUrlAndFolder"));
             cx.notify();
             return;
         }
@@ -2800,7 +2799,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Selecionar repositório Git".into()),
+            prompt: Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "selectGitRepository").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
@@ -3109,7 +3108,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.deleting_provider_account = None;
                 if let Err(error) = result {
-                    this.error = Some(format!("Não foi possível excluir a conta: {error}"));
+                    this.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(this.layout.language), "accountDeletionFailed", detail = error.to_string()));
                     cx.notify();
                     return;
                 }
@@ -3434,7 +3433,7 @@ impl Workspace {
         let checkout = self.active_checkout_path(&id);
         match self.agents.get(&id) {
             Some(AgentState::Starting { .. }) => {
-                self.error = Some("Aguarde a sessão iniciar.".into());
+                self.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "waitForAgentSession"));
                 cx.notify();
             }
             Some(AgentState::Ready { .. }) => {
@@ -3592,6 +3591,7 @@ fn terminal(
     command: PtyCommand,
     style: gpui_terminal::TerminalStyle,
     prompt_input: Option<gpui_terminal::PromptInput>,
+    language: crate::i18n::Language,
     cx: &mut App,
 ) -> Result<Entity<Terminal>, String> {
     TerminalBuilder::new()
@@ -3606,7 +3606,7 @@ fn terminal(
                 }
             })
         })
-        .map_err(|error| format!("Falha ao abrir terminal: {error}"))
+        .map_err(|error| crate::i18n::message!(language, "terminalOpenFailed", detail = error.to_string()))
 }
 
 fn list_conversations(
