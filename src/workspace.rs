@@ -186,7 +186,7 @@ pub(crate) struct Workspace {
     pub(crate) settings_search: Entity<InputState>,
     pub(crate) ui_zoom_input: Entity<InputState>,
     pub(crate) terminal_zoom_input: Entity<InputState>,
-    pub(crate) usage_schedule_error: Option<String>,
+    pub(crate) usage_schedule_error: Option<UiError>,
     pub(crate) expanded_provider_account: Option<AccountId>,
     pub(crate) deleting_provider_account: Option<AccountId>,
     pub(crate) usage_schedule_input: Option<Entity<InputState>>,

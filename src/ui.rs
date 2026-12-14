@@ -2532,7 +2532,7 @@ impl Workspace {
                                         this.layout.automatic_usage_windows.insert(id.clone(), crate::usage::now());
                                         this.editing_usage_window_target = false;
                                     } else {
-                                        this.usage_schedule_error = Some(message!(language, "invalidTargetTime").into());
+                                        this.usage_schedule_error = Some(crate::i18n::UiError::message("invalidTargetTime"));
                                         cx.notify();
                                         return;
                                     }
@@ -2547,7 +2547,7 @@ impl Workspace {
         div().flex().flex_col().gap_2()
             .child(form)
             .children(self.usage_schedule_error.as_ref().map(|error| {
-                div().text_sm().text_color(rgb(ERROR)).child(error.clone())
+                div().text_sm().text_color(rgb(ERROR)).child(error.localized(language))
             }))
     }
 }
