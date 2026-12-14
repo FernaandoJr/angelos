@@ -589,3 +589,9 @@ invalidAngelosDataRoot = Raiz de dados do Angelos inválida.
 invalidMcpConfiguration = Configuração do MCP inválida.
 angelosMcpServerExists = O perfil já tem um servidor MCP chamado angelos.
 renameConflictingMcpConfiguration = O perfil já tem uma configuração MCP chamada angelos. Renomeie-a para conectar o MCP do aplicativo.
+
+terminalProtectedPasteRequired = O programa não ativou a colagem multilinha protegida.
+terminalFilePathRejected = Não foi possível inserir o caminho do arquivo.
+terminalImageLimit = Limite de imagens da sessão atingido.
+terminalPreparingImage = Preparando imagem…
+terminalImageFailed = Não foi possível preparar a imagem.

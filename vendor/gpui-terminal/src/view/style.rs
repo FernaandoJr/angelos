@@ -32,6 +32,11 @@ pub struct TerminalStyle {
     pub link_modifier_hint: SharedString,
     pub link_copy_label: SharedString,
     pub link_settings_label: SharedString,
+    pub paste_requires_protection: SharedString,
+    pub file_path_rejected: SharedString,
+    pub image_limit: SharedString,
+    pub preparing_image: SharedString,
+    pub image_failed: SharedString,
     pub clipboard_writes: bool,
     pub palette:     TerminalPalette,
 }
@@ -48,6 +53,11 @@ impl TerminalStyle {
                link_modifier_hint: "Ctrl+click".into(),
                link_copy_label: "Copy link".into(),
                link_settings_label: "Link settings".into(),
+               paste_requires_protection: "The program has not enabled protected multiline paste.".into(),
+               file_path_rejected: "Could not insert the file path.".into(),
+               image_limit: "The session image limit was reached.".into(),
+               preparing_image: "Preparing image…".into(),
+               image_failed: "Could not prepare the image.".into(),
                clipboard_writes: false,
                palette: TerminalPalette::default() }
     }

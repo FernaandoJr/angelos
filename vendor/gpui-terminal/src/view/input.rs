@@ -6,7 +6,7 @@ use gpui_kit::{
     ScrollDelta, ScrollEvent, Window,
 };
 
-use super::TerminalView;
+use super::{TerminalView, entity::TerminalInputNotice};
 use crate::{
     KeyInput, MouseButton, MouseInput, Transport, key_to_bytes, mouse_to_bytes, paste_payload,
 };
@@ -95,7 +95,7 @@ impl<T: Transport> TerminalView<T> {
             || (self.prompt_input.is_some_and(|profile| profile.bracket_multiline_paste)
                 && text.contains(['\r', '\n']));
         if !bracketed && text.contains(['\r', '\n']) {
-            self.input_error = Some("O programa não ativou a colagem multilinha protegida.".into());
+            self.input_error = Some(TerminalInputNotice::ProtectedPasteRequired);
             cx.notify();
             return true;
         }
@@ -113,7 +113,7 @@ impl<T: Transport> TerminalView<T> {
         let mut quoted = Vec::with_capacity(paths.len());
         for path in paths {
             let Some(path) = path.to_str().filter(|path| !path.contains(char::is_control)) else {
-                self.input_error = Some("Não foi possível inserir o caminho do arquivo.".into());
+                self.input_error = Some(TerminalInputNotice::FilePathRejected);
                 cx.notify();
                 return;
             };
@@ -127,12 +127,12 @@ impl<T: Transport> TerminalView<T> {
             return;
         }
         if image.bytes.len() > 16 * 1024 * 1024 || self.attachments.len() >= 16 {
-            self.input_error = Some("Limite de imagens da sessão atingido.".into());
+            self.input_error = Some(TerminalInputNotice::ImageLimit);
             cx.notify();
             return;
         }
         self.attachment_pending = true;
-        self.input_error = Some("Preparando imagem…".into());
+        self.input_error = Some(TerminalInputNotice::PreparingImage);
         cx.notify();
         cx.spawn(async move |view, cx| {
             let result = cx.background_executor().spawn(async move {
@@ -150,7 +150,7 @@ impl<T: Transport> TerminalView<T> {
                         view.attachments.push(path);
                     }
                     Ok(_) => {}
-                    Err(error) => view.input_error = Some(format!("Falha ao preparar imagem: {error}").into()),
+                    Err(error) => view.input_error = Some(TerminalInputNotice::ImageFailed(error.to_string())),
                 }
                 cx.notify();
             });
@@ -246,7 +246,7 @@ impl<T: Transport> TerminalView<T> {
         self.show_cursor_on_input(cx);
         self.return_to_live_screen(cx);
         let result = self.terminal.write(bytes);
-        let error = result.as_ref().err().map(|error| error.to_string().into());
+        let error = result.as_ref().err().map(|error| TerminalInputNotice::External(error.to_string()));
         if self.input_error != error {
             self.input_error = error;
             cx.notify();

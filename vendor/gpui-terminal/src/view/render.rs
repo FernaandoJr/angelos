@@ -106,7 +106,16 @@ impl<T: Transport> Render for TerminalView<T> {
              .children(link_menu)
              .children(self.input_error.iter().map(|error| {
                  div().absolute().bottom_0().right_0().max_w_full().px_2().py_1()
-                     .bg(rgb(0x583039)).text_color(rgb(0xffffff)).child(error.clone())
+                     .bg(rgb(0x583039)).text_color(rgb(0xffffff)).child(match error {
+                         super::entity::TerminalInputNotice::ProtectedPasteRequired => self.style.paste_requires_protection.clone(),
+                         super::entity::TerminalInputNotice::FilePathRejected => self.style.file_path_rejected.clone(),
+                         super::entity::TerminalInputNotice::ImageLimit => self.style.image_limit.clone(),
+                         super::entity::TerminalInputNotice::PreparingImage => self.style.preparing_image.clone(),
+                         super::entity::TerminalInputNotice::ImageFailed(detail) => {
+                             format!("{} {detail}", self.style.image_failed).into()
+                         }
+                         super::entity::TerminalInputNotice::External(detail) => detail.clone().into(),
+                     })
              }))
     }
 }

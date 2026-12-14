@@ -22,6 +22,16 @@ pub struct PromptInput {
     pub accept_clipboard_images: bool,
 }
 
+#[derive(PartialEq)]
+pub(super) enum TerminalInputNotice {
+    ProtectedPasteRequired,
+    FilePathRejected,
+    ImageLimit,
+    PreparingImage,
+    ImageFailed(String),
+    External(String),
+}
+
 /// Draws a [`Terminal`] and routes input to it.
 ///
 /// Create it with `cx.new(|cx| TerminalView::new(terminal, style, cx))`, put
@@ -60,7 +70,7 @@ pub struct TerminalView<T> {
     _keys:                       Subscription,
     #[cfg(windows)]
     pub(super) preedit: Option<(gpui_kit::SharedString, std::ops::Range<usize>)>,
-    pub(super) input_error: Option<gpui_kit::SharedString>,
+    pub(super) input_error: Option<TerminalInputNotice>,
     pub(super) prompt_input: Option<PromptInput>,
     pub(super) attachment_pending: bool,
     pub(super) attachments: Vec<tempfile::TempPath>,
@@ -238,7 +248,7 @@ impl<T: Transport> TerminalView<T> {
             }
         }
         if let Some(error) = self.terminal.take_input_error() {
-            self.input_error = Some(error.to_string().into());
+            self.input_error = Some(TerminalInputNotice::External(error.to_string()));
             cx.emit(TerminalEvent::TransportFailed(error));
             cx.notify();
         }

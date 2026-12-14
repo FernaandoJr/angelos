@@ -1658,6 +1658,11 @@ impl Workspace {
         style.link_modifier_hint = crate::i18n::message!(language, "terminalLinkCtrlClick").into();
         style.link_copy_label = crate::i18n::message!(language, "terminalLinkCopy").into();
         style.link_settings_label = crate::i18n::message!(language, "terminalLinkSettings").into();
+        style.paste_requires_protection = crate::i18n::message!(language, "terminalProtectedPasteRequired").into();
+        style.file_path_rejected = crate::i18n::message!(language, "terminalFilePathRejected").into();
+        style.image_limit = crate::i18n::message!(language, "terminalImageLimit").into();
+        style.preparing_image = crate::i18n::message!(language, "terminalPreparingImage").into();
+        style.image_failed = crate::i18n::message!(language, "terminalImageFailed").into();
         style.clipboard_writes = self.layout.terminal_clipboard_writes;
         style
     }
