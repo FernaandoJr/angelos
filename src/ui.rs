@@ -2160,21 +2160,22 @@ impl Workspace {
     }
 
     pub(crate) fn open_add_account_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let language = Language::resolve(self.layout.language);
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let body = owner.update(cx, |this, cx| {
-                div().flex().flex_col().gap_2()
+                let language = Language::resolve(this.layout.language);
+                (language, div().flex().flex_col().gap_2()
                     .child(this.account_name_form(cx))
                     .children(this.error.iter().map(|error| {
-                        div().text_sm().text_color(rgb(ERROR)).child(error.localized(Language::resolve(this.layout.language)))
-                    }))
+                        div().text_sm().text_color(rgb(ERROR)).child(error.localized(language))
+                    })))
             });
-            let Ok(body) = body else { return dialog };
+            let Ok((language, body)) = body else { return dialog };
             let close = owner.clone();
             dialog.centered()
                 .w(px(400.).min(window.viewport_size().width * 0.9))
                 .title(message!(language, "addAccount"))
+                .close_button(false)
                 .overlay(true)
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, window, cx| {
@@ -2353,16 +2354,22 @@ impl Workspace {
     }
 
     fn confirm_provider_account_deletion(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        let language = Language::resolve(self.layout.language);
-        let Some(account) = self.agent(id) else { return };
-        let message = message!(language, "confirmAccountDeletion", account = account.name.as_str());
+        if self.agent(id).is_none() { return; }
         self.error = None;
         let id = id.clone();
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let Ok((deleting, error, exists)) = owner.read_with(cx, |this, _| {
-                (this.deleting_provider_account.as_ref() == Some(&id), this.error.as_ref().map(|error| error.localized(Language::resolve(this.layout.language))), this.agent(&id).is_some())
+            let Ok((language, deleting, error, account)) = owner.read_with(cx, |this, _| {
+                let language = Language::resolve(this.layout.language);
+                (
+                    language,
+                    this.deleting_provider_account.as_ref() == Some(&id),
+                    this.error.as_ref().map(|error| error.localized(language)),
+                    this.agent(&id).map(|account| account.name.clone()),
+                )
             }) else { return dialog };
+            let exists = account.is_some();
+            let message = account.map(|name| message!(language, "confirmAccountDeletion", account = name));
             let id = id.clone();
             let owner = owner.clone();
             dialog.centered()
@@ -2371,10 +2378,10 @@ impl Workspace {
                 .overlay(true)
                 .keyboard(!deleting)
                 .overlay_closable(!deleting)
-                .close_button(!deleting)
+                .close_button(false)
                 .on_ok(|_, _, _| false)
                 .child(div().flex().flex_col().gap_3()
-                    .child(div().text_sm().child(message.clone()))
+                    .children(message.map(|message| div().text_sm().child(message)))
                     .children(error.map(|error| div().text_sm().text_color(rgb(ERROR)).child(error)))
                     .child(div().flex().justify_end().gap_2()
                         .child(control("cancel-account-deletion", message!(language, "cancel"))
