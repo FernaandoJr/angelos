@@ -43,6 +43,7 @@ pub(crate) enum TerminalLinkClick {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
+    pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) automatic_usage_windows: std::collections::HashMap<AccountId, u64>,
     pub(crate) usage_window_targets: std::collections::HashMap<AccountId, u16>,
     pub(crate) local_profile_name: String,
@@ -424,6 +425,7 @@ mod tests {
             path: root.path().join("checkout"),
         };
         let state = WorkspaceState {
+            language: Some(crate::i18n::Language::French),
             automatic_usage_windows: Default::default(),
             usage_window_targets: Default::default(),
             local_profile_name: "Alex".into(),

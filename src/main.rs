@@ -7,6 +7,7 @@ mod delegations;
 mod diagnostics;
 mod git;
 mod live;
+mod i18n;
 mod mcp;
 mod platform;
 mod provider;

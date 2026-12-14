@@ -10,6 +10,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 
 use crate::{
     accounts::UsageDisplay,
+    i18n::{Language, translate},
     theme::{BORDER, CANVAS, CHROME, ERROR, MUTED, SURFACE, TEXT, spacing},
     updates::{self, UpdateCheck, UpdateCheckSource},
     workspace::{ShowAccounts, Workspace},
@@ -159,6 +160,42 @@ type TerminalFontOptions = SearchableVec<TerminalFontOption>;
 pub(crate) type TerminalFontPicker = SelectState<TerminalFontOptions>;
 
 impl Workspace {
+    fn language_setting(&self, cx: &Context<Self>) -> Div {
+        let language = Language::resolve(self.layout.language);
+        let label = self.layout.language.map_or_else(
+            || translate(language, "systemDefault", None),
+            |language| translate(language, "languageName", None),
+        );
+        setting_row(
+            translate(language, "language", None),
+            translate(language, "languageHelp", None),
+        )
+        .child(
+            crate::ui::action_button("interface-language")
+                .small()
+                .label(label)
+                .dropdown_menu_with_anchor(Anchor::TopRight, {
+                    let owner = cx.weak_entity();
+                    let selected = self.layout.language;
+                    move |menu, _, _| {
+                        std::iter::once(None).chain(Language::ALL.map(Some)).fold(menu, |menu, choice| {
+                            let label = choice.map_or_else(
+                                || translate(language, "systemDefault", None),
+                                |language| translate(language, "languageName", None),
+                            );
+                            let owner = owner.clone();
+                            menu.item(PopupMenuItem::new(label).checked(choice == selected)
+                                .on_click(move |_, _, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        this.layout.language = choice;
+                                        this.persist(cx);
+                                    });
+                                }))
+                        })
+                    }
+                }),
+        )
+    }
     pub(crate) fn prepare_terminal_font_picker(
         &mut self,
         window: &mut Window,
@@ -1400,7 +1437,10 @@ impl Workspace {
                         }))))
                 .child(self.open_in_settings(cx))
                 .into_any_element(),
-            SettingsPage::Appearance => section("Aparência")
+            SettingsPage::Appearance => section(translate(
+                Language::resolve(self.layout.language), "appearance", None,
+            ))
+                .child(self.language_setting(cx))
                 .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
                     .child(zoom_number_input(&self.ui_zoom_input, "Zoom da interface")))
                 .child(
@@ -1614,13 +1654,13 @@ impl Workspace {
     }
 }
 
-fn section(title: &'static str) -> Div {
+fn section(title: impl Into<SharedString>) -> Div {
     div().flex().flex_col().gap_1().child(
         div()
             .mb_2()
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(title),
+            .child(title.into()),
     )
 }
 
