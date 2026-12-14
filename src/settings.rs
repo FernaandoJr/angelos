@@ -5,6 +5,7 @@ use gpui_kit::component::{
     input::{Input, InputState, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    tab::{Tab, TabBar},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
@@ -1623,24 +1624,17 @@ impl Workspace {
                         crate::i18n::message!(language, "usagePercentageHelp"),
                     )
                     .child(
-                        div().flex().gap_1().children(
-                            [
-                                (crate::i18n::message!(language, "remainingQuota"), UsageDisplay::Remaining),
-                                (crate::i18n::message!(language, "usedQuota"), UsageDisplay::Used),
-                            ]
-                            .into_iter()
-                            .map(|(label, mode)| {
-                                crate::ui::action_button(("settings-usage-display", usize::from(mode == UsageDisplay::Used)))
-                                    .label(label)
-                                    .ghost()
-                                    .small()
-                                    .selected(self.layout.usage_display == mode)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.layout.usage_display = mode;
-                                        this.persist(cx);
-                                    }))
-                            }),
-                        ),
+                        TabBar::new("settings-usage-display")
+                            .segmented()
+                            .small()
+                            .last_empty_space(div())
+                            .child(Tab::new().label(crate::i18n::message!(language, "remainingQuota")).cursor_pointer())
+                            .child(Tab::new().label(crate::i18n::message!(language, "usedQuota")).cursor_pointer())
+                            .selected_index(usize::from(self.layout.usage_display == UsageDisplay::Used))
+                            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                                this.layout.usage_display = [UsageDisplay::Remaining, UsageDisplay::Used][*index];
+                                this.persist(cx);
+                            })),
                     ),
                 )
                 .into_any_element(),
