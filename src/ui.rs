@@ -344,7 +344,7 @@ impl Workspace {
             .rounded_full()
             .items_center()
             .justify_center()
-            .accessibility_label("Perfil")
+            .accessibility_label(crate::i18n::message!(language, "profile"))
             .child(self.local_profile_avatar(rems(1.5)))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, _| {
                 let name = name.clone();
@@ -387,9 +387,9 @@ impl Workspace {
                     )
                     .separator();
                 for (label, icon, page) in [
-                    ("Configurações", LucideIcon::Settings, SettingsPage::General),
+                    (crate::i18n::message!(language, "settings"), LucideIcon::Settings, SettingsPage::General),
                     (
-                        "Atalhos de teclado",
+                        crate::i18n::message!(language, "keyboardShortcuts"),
                         LucideIcon::Keyboard,
                         SettingsPage::Shortcuts,
                     ),
@@ -410,14 +410,14 @@ impl Workspace {
                 let updates = target.clone();
                 let restart = target.clone();
                 let menu = menu.item(
-                    PopupMenuItem::new("Onboarding")
+                    PopupMenuItem::new(crate::i18n::message!(language, "onboarding"))
                         .icon(Icon::default().path(LucideIcon::Map.asset_path()))
                         .disabled(true),
                 );
                 let menu = [
-                    ("Changelog", LucideIcon::ScrollText, "https://github.com/FernaandoJr/angelos/releases"),
-                    ("Docs", LucideIcon::BookOpen, "https://github.com/FernaandoJr/angelos/tree/main/docs"),
-                    ("GitHub", LucideIcon::GitBranch, "https://github.com/FernaandoJr/angelos"),
+                    (crate::i18n::message!(language, "changelog"), LucideIcon::ScrollText, "https://github.com/FernaandoJr/angelos/releases"),
+                    (crate::i18n::message!(language, "documentation"), LucideIcon::BookOpen, "https://github.com/FernaandoJr/angelos/tree/main/docs"),
+                    ("GitHub".to_owned(), LucideIcon::GitBranch, "https://github.com/FernaandoJr/angelos"),
                 ].into_iter().fold(menu, |menu, (label, icon, url)| {
                     menu.item(profile_menu_action(label, icon, true, true)
                         .on_click(move |_, _, cx| cx.open_url(url)))
@@ -437,7 +437,7 @@ impl Workspace {
                         }),
                     )
                     .item(
-                        profile_menu_action("Reiniciar app", LucideIcon::RotateCw, true, false)
+                        profile_menu_action(crate::i18n::message!(language, "restartApp"), LucideIcon::RotateCw, true, false)
                             .on_click(move |_, window, cx| {
                                 let _ = restart.update(cx, |this, cx| {
                                     this.persist(cx);
@@ -451,9 +451,9 @@ impl Workspace {
             .justify_between()
             .border_r_1()
             .child(
-                rail_button("rail-workspaces", LucideIcon::Layers, "Workspaces")
+                rail_button("rail-workspaces", LucideIcon::Layers, crate::i18n::message!(language, "workspaces"))
                     .selected(!collapsed && self.settings_page.is_none())
-                    .tooltip("Workspaces")
+                    .tooltip(crate::i18n::message!(language, "workspaces"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.settings_page.is_some() {
                             this.settings(window, cx);

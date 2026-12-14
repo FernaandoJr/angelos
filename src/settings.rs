@@ -822,6 +822,7 @@ impl Workspace {
     }
 
     fn open_in_settings(&self, cx: &Context<Self>) -> Div {
+        let language = Language::resolve(self.layout.language);
         let owner = cx.weak_entity();
         let installed = self.layout.open_in_apps.clone();
         let presets = [
@@ -836,7 +837,7 @@ impl Workspace {
             ),
             ("Zed", "zed"),
         ];
-        section("Abrir com").mt_4().child(
+        section(crate::i18n::message!(language, "openIn")).mt_4().child(
             div()
                 .rounded_lg()
                 .border_1()
@@ -854,15 +855,15 @@ impl Workspace {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Aplicativos"))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::message!(language, "apps")))
                                 .child(div().text_xs().text_color(rgb(MUTED)).child(
-                                    "Escolha os aplicativos disponíveis no menu de cada workspace.",
+                                    crate::i18n::message!(language, "openInHelp"),
                                 )),
                         )
                         .child(
                             crate::ui::action_button("add-editor-app")
                                 .small()
-                                .label("Adicionar app")
+                                .label(crate::i18n::message!(language, "addApp"))
                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                                     let menu =
                                         presets.into_iter().fold(menu, |menu, (name, command)| {
@@ -886,7 +887,7 @@ impl Workspace {
                                         });
                                     let owner = owner.clone();
                                     menu.item(
-                                        PopupMenuItem::new("Aplicativo personalizado…").on_click(
+                                        PopupMenuItem::new(crate::i18n::message!(language, "customApp")).on_click(
                                             move |_, window, cx| {
                                                 let _ = owner.update(cx, |this, cx| {
                                                     this.pick_editor_app(window, cx)
@@ -908,7 +909,7 @@ impl Workspace {
                                 crate::ui::action_button(("remove-editor-app", index))
                                     .small()
                                     .ghost()
-                                    .label("Remover")
+                                    .label(crate::i18n::message!(language, "remove"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.layout
                                             .open_in_apps
@@ -941,11 +942,12 @@ impl Workspace {
     }
 
     fn pick_editor_app(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let language = Language::resolve(self.layout.language);
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Selecionar executável do aplicativo".into()),
+            prompt: Some(crate::i18n::message!(language, "chooseAppExecutable").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picker.await else {
@@ -1221,14 +1223,15 @@ impl Workspace {
     }
 
     fn local_profile_settings(&self, cx: &Context<Self>) -> Div {
-        section("Perfil")
+        let language = Language::resolve(self.layout.language);
+        section(crate::i18n::message!(language, "profile"))
             .child(
-                setting_row("Nome", "Aparece no menu de perfil do Angelos.").child(
+                setting_row(crate::i18n::message!(language, "profileName"), crate::i18n::message!(language, "profileNameHelp")).child(
                     div().w(rems(12.)).child(Input::new(&self.local_profile_name)),
                 ),
             )
             .child(
-                setting_row("E-mail", "Opcional. Aparece abaixo do seu nome.").child(
+                setting_row(crate::i18n::message!(language, "profileEmail"), crate::i18n::message!(language, "profileEmailHelp")).child(
                     div().w(rems(12.)).child(Input::new(&self.local_profile_email)),
                 ),
             )
@@ -1236,12 +1239,12 @@ impl Workspace {
                 div().flex().justify_end().child(
                     crate::ui::action_button("save-local-profile")
                         .small()
-                        .label("Salvar")
+                        .label(crate::i18n::message!(language, "save"))
                         .on_click(cx.listener(|this, _, _, cx| this.save_local_profile(cx))),
                 ),
             )
             .child(
-                setting_row("Foto", "Escolha uma imagem PNG ou JPEG de até 10 MB.").child(
+                setting_row(crate::i18n::message!(language, "profilePhoto"), crate::i18n::message!(language, "profilePhotoHelp")).child(
                     div()
                         .flex()
                         .items_center()
@@ -1250,7 +1253,7 @@ impl Workspace {
                         .child(
                             crate::ui::action_button("choose-local-profile-photo")
                                 .small()
-                                .label("Escolher foto")
+                                .label(crate::i18n::message!(language, "choosePhoto"))
                                 .disabled(self.local_profile_photo_pending)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.choose_local_profile_photo(window, cx)
@@ -1261,7 +1264,7 @@ impl Workspace {
                                 crate::ui::action_button("remove-local-profile-photo")
                                     .small()
                                     .ghost()
-                                    .label("Remover")
+                                    .label(crate::i18n::message!(language, "remove"))
                                     .disabled(self.local_profile_photo_pending)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         match crate::local_profile::remove_photo() {
@@ -1270,7 +1273,7 @@ impl Workspace {
                                                 this.local_profile_error = None;
                                             }
                                             Err(error) => {
-                                                this.local_profile_error = Some(error.to_string())
+                                                this.local_profile_error = Some(crate::local_profile::ProfileError::Photo(error.into()))
                                             }
                                         }
                                         cx.notify();
@@ -1279,8 +1282,8 @@ impl Workspace {
                         }),
                 ),
             )
-            .when_some(self.local_profile_error.clone(), |section, error| {
-                section.child(div().text_sm().text_color(rgb(ERROR)).child(error))
+            .when_some(self.local_profile_error.as_ref(), |section, error| {
+                section.child(div().text_sm().text_color(rgb(ERROR)).child(error.localized(language)))
             })
     }
 
@@ -1293,7 +1296,7 @@ impl Workspace {
                     && !email.chars().any(char::is_whitespace)
             })
         {
-            self.local_profile_error = Some("Digite um e-mail válido.".into());
+            self.local_profile_error = Some(crate::local_profile::ProfileError::InvalidEmail);
             cx.notify();
             return;
         }
@@ -1304,13 +1307,14 @@ impl Workspace {
             Err(error) => {
                 self.layout.local_profile_name = previous_name;
                 self.layout.local_profile_email = previous_email;
-                Some(error.to_string())
+                Some(crate::local_profile::ProfileError::Save(error))
             }
         };
         cx.notify();
     }
 
     fn choose_local_profile_photo(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let language = Language::resolve(self.layout.language);
         if self.local_profile_photo_pending {
             return;
         }
@@ -1321,7 +1325,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Selecionar foto do perfil".into()),
+            prompt: Some(crate::i18n::message!(language, "chooseProfilePhoto").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
@@ -1330,22 +1334,21 @@ impl Workspace {
                         cx.background_spawn(async move {
                             crate::local_profile::import_photo(&path)
                                 .map(Some)
-                                .map_err(|error| error.to_string())
                         })
                         .await
                     }
                     None => Ok(None),
                 },
                 Ok(Ok(None)) => Ok(None),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(Err(error)) => Err(crate::local_profile::PhotoError::Other(error.to_string())),
+                Err(error) => Err(crate::local_profile::PhotoError::Other(error.to_string())),
             };
             let _ = this.update_in(cx, |this, _, cx| {
                 this.local_profile_photo_pending = false;
                 match result {
                     Ok(Some(photo)) => this.local_profile_photo = Some(photo),
                     Ok(None) => {}
-                    Err(error) => this.local_profile_error = Some(error),
+                    Err(error) => this.local_profile_error = Some(crate::local_profile::ProfileError::Photo(error)),
                 }
                 cx.notify();
             });

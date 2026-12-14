@@ -174,7 +174,7 @@ pub(crate) struct Workspace {
     pub(crate) local_profile_email: Entity<InputState>,
     pub(crate) local_profile_photo: Option<std::sync::Arc<Image>>,
     pub(crate) local_profile_photo_pending: bool,
-    pub(crate) local_profile_error: Option<String>,
+    pub(crate) local_profile_error: Option<crate::local_profile::ProfileError>,
     pub(crate) update_check: UpdateCheck,
     pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
