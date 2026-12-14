@@ -687,3 +687,22 @@ themeColorWarning = Warning
 themeColorError = Error
 themeColorLink = Links
 themeColorCursor = Cursor
+
+# AI theme generation
+themeAiCreate = Create with AI
+themeAiRefine = Ask for a revision
+themeAiInbox = AI proposals
+themeAiReview = Review theme
+themeAiDismiss = Dismiss
+themeAiWaiting = Waiting for { $agent }
+themeAiReady = An AI theme is ready to review.
+themeAiFailed = Theme generation failed. { $detail }
+themeAiCopied = Prompt copied. Paste it into the selected agent’s conversation.
+themeAiCopy = Copy prompt
+themeAiExample = A warm dark theme with muted amber accents and a dark terminal.
+themeAiAgent = Choose an agent
+themeAiAutoBase = Let AI choose the base
+themeAiHelp = Describe the look you want. The agent sends an editable proposal to your theme library.
+themeAiBrief = Describe the theme
+themeAiNoAgents = Add a provider profile with Angelos MCP support to generate themes.
+themeAiGenerate = Generate theme

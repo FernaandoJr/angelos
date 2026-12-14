@@ -695,3 +695,22 @@ themeColorWarning = Предупреждение
 themeColorError = Ошибка
 themeColorLink = Ссылки
 themeColorCursor = Курсор
+
+# AI theme generation
+themeAiCreate = Создать с ИИ
+themeAiRefine = Попросить доработку
+themeAiInbox = Предложения ИИ
+themeAiReview = Посмотреть тему
+themeAiDismiss = Скрыть
+themeAiWaiting = Ожидание ответа от { $agent }
+themeAiReady = Тема от ИИ готова к просмотру.
+themeAiFailed = Не удалось создать тему. { $detail }
+themeAiCopied = Запрос скопирован. Вставьте его в разговор с выбранным агентом.
+themeAiCopy = Копировать запрос
+themeAiExample = Тёплая тёмная тема с приглушёнными янтарными акцентами и тёмным терминалом.
+themeAiAgent = Выбрать агента
+themeAiAutoBase = Доверить выбор основы ИИ
+themeAiHelp = Опишите желаемый вид. Агент отправит редактируемое предложение в библиотеку тем.
+themeAiBrief = Описание темы
+themeAiNoAgents = Добавьте профиль с поддержкой Angelos MCP, чтобы создавать темы.
+themeAiGenerate = Создать тему

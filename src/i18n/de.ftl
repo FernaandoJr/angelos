@@ -687,3 +687,22 @@ themeColorWarning = Warnung
 themeColorError = Fehler
 themeColorLink = Links
 themeColorCursor = Cursor
+
+# AI theme generation
+themeAiCreate = Mit KI erstellen
+themeAiRefine = Anpassung anfordern
+themeAiInbox = KI-Vorschläge
+themeAiReview = Design prüfen
+themeAiDismiss = Verwerfen
+themeAiWaiting = Warte auf { $agent }
+themeAiReady = Ein KI-Design ist zur Prüfung bereit.
+themeAiFailed = Design konnte nicht erstellt werden. { $detail }
+themeAiCopied = Prompt kopiert. Füge ihn in die Unterhaltung des gewählten Agenten ein.
+themeAiCopy = Prompt kopieren
+themeAiExample = Ein warmes dunkles Design mit dezenten Bernsteinakzenten und dunklem Terminal.
+themeAiAgent = Agenten auswählen
+themeAiAutoBase = KI wählt das Basisdesign
+themeAiHelp = Beschreibe das gewünschte Aussehen. Der Agent sendet einen bearbeitbaren Vorschlag an deine Designbibliothek.
+themeAiBrief = Design beschreiben
+themeAiNoAgents = Füge ein Profil mit Angelos-MCP-Unterstützung hinzu, um Designs zu erstellen.
+themeAiGenerate = Design generieren

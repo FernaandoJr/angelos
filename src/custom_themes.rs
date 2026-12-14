@@ -173,7 +173,7 @@ pub(crate) struct TerminalColors {
     pub ansi: Option<[HexColor; 16]>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ThemeFile {
     version: u8,
@@ -211,18 +211,21 @@ impl ThemeFile {
                 "theme exceeds 64 KiB",
             ));
         }
-        let mut theme: Self = serde_json::from_slice(&bytes)?;
-        theme.name = theme.name.trim().to_owned();
-        if theme.version != FORMAT_VERSION
-            || theme.base == Appearance::System
-            || !Self::valid_name(&theme.name)
+        serde_json::from_slice::<Self>(&bytes)?.validate()
+    }
+
+    pub fn validate(mut self) -> io::Result<Self> {
+        self.name = self.name.trim().to_owned();
+        if self.version != FORMAT_VERSION
+            || self.base == Appearance::System
+            || !Self::valid_name(&self.name)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "unsupported theme version, base, or name",
             ));
         }
-        Ok(theme)
+        Ok(self)
     }
 
     pub fn resolve(&self) -> ResolvedTheme {

@@ -675,3 +675,22 @@ themeColorWarning = 警告
 themeColorError = 错误
 themeColorLink = 链接
 themeColorCursor = 光标
+
+# AI theme generation
+themeAiCreate = 使用 AI 创建
+themeAiRefine = 请求调整
+themeAiInbox = AI 提案
+themeAiReview = 预览主题
+themeAiDismiss = 忽略
+themeAiWaiting = 正在等待 { $agent }
+themeAiReady = AI 主题已可查看。
+themeAiFailed = 无法生成主题。{ $detail }
+themeAiCopied = 已复制提示词。请粘贴到所选代理的对话中。
+themeAiCopy = 复制提示词
+themeAiExample = 暖色深色主题，搭配低调的琥珀色点缀和深色终端。
+themeAiAgent = 选择代理
+themeAiAutoBase = 让 AI 选择基础主题
+themeAiHelp = 描述你想要的外观。代理会把可编辑的提案发送到主题库。
+themeAiBrief = 描述主题
+themeAiNoAgents = 添加支持 Angelos MCP 的账户以生成主题。
+themeAiGenerate = 生成主题

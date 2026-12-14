@@ -43,3 +43,11 @@ The optional `terminal` object also accepts `cursor`, `selection`, and `ansi`. W
 3. Export and reimport a theme. Test a partial theme, a duplicate name, an invalid color, an unsupported version, and a malformed ANSI array. Confirm the import does not change the appearance until the user applies it.
 4. Assign separate custom palettes to System's light and dark slots. Change the OS appearance on Windows and on a Linux desktop that reports system appearance. Delete a theme used in a slot and verify the built-in fallback after restart.
 5. Try an independent terminal alongside a following terminal. Check that custom terminal colors apply only when Follow app theme is enabled and that low-contrast text remains legible.
+
+## Generate a theme with an agent
+
+Choose **Create with AI** in Settings → Appearance → My themes, describe the appearance, and select a profile with Angelos MCP support. If the profile can receive work in its open conversation, Angelos sends the request there. Otherwise, Angelos opens the agent tab and copies a prompt for you to paste. The request is listed in **AI proposals**, where you can copy the prompt again or cancel it. Cancelling removes the request from the inbox and rejects late proposals for its ID.
+
+An agent can also start from chat. Ask it to call `angelos.get_theme_context` and submit a theme with `angelos.propose_theme`. The tools return the palette contract and report contrast issues. A submitted proposal appears in **AI proposals**. Review it in the existing editor, then use **Save and apply**. Theme generation uses the selected provider account and its usage limits.
+
+Use **Ask for a revision** inside the editor to pass the current draft as a starting theme. The new proposal is added to the inbox, while the source draft stays editable. Use the request ID supplied by the app to associate a proposal with the selected profile. Requests expire after one hour. The first proposal for a request is kept if the same tool call is retried. Unbound proposals created from chat have separate IDs.

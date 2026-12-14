@@ -675,3 +675,22 @@ themeColorWarning = Peringatan
 themeColorError = Kesalahan
 themeColorLink = Tautan
 themeColorCursor = Kursor
+
+# AI theme generation
+themeAiCreate = Buat dengan AI
+themeAiRefine = Minta penyesuaian
+themeAiInbox = Usulan AI
+themeAiReview = Tinjau tema
+themeAiDismiss = Abaikan
+themeAiWaiting = Menunggu { $agent }
+themeAiReady = Tema AI siap ditinjau.
+themeAiFailed = Tema gagal dibuat. { $detail }
+themeAiCopied = Prompt disalin. Tempelkan ke percakapan agen yang dipilih.
+themeAiCopy = Salin prompt
+themeAiExample = Tema gelap yang hangat dengan aksen kuning jingga lembut dan terminal gelap.
+themeAiAgent = Pilih agen
+themeAiAutoBase = Biarkan AI memilih dasar
+themeAiHelp = Jelaskan tampilan yang diinginkan. Agen mengirimkan usulan yang bisa diedit ke koleksi tema.
+themeAiBrief = Jelaskan tema
+themeAiNoAgents = Tambahkan profil yang mendukung Angelos MCP untuk membuat tema.
+themeAiGenerate = Buat tema

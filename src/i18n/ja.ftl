@@ -675,3 +675,22 @@ themeColorWarning = 警告
 themeColorError = エラー
 themeColorLink = リンク
 themeColorCursor = カーソル
+
+# AI theme generation
+themeAiCreate = AI で作成
+themeAiRefine = 修正を依頼
+themeAiInbox = AI の提案
+themeAiReview = テーマを確認
+themeAiDismiss = 閉じる
+themeAiWaiting = { $agent } の応答を待っています
+themeAiReady = AI のテーマを確認できます。
+themeAiFailed = テーマを生成できませんでした。{ $detail }
+themeAiCopied = プロンプトをコピーしました。選んだエージェントの会話に貼り付けてください。
+themeAiCopy = プロンプトをコピー
+themeAiExample = 控えめな琥珀色を差し色にした暖かみのあるダークテーマと暗いターミナル。
+themeAiAgent = エージェントを選択
+themeAiAutoBase = ベースは AI に任せる
+themeAiHelp = 希望の外観を説明してください。エージェントが編集可能な提案をテーマライブラリに送ります。
+themeAiBrief = テーマの説明
+themeAiNoAgents = テーマを生成するには Angelos MCP 対応のプロフィールを追加してください。
+themeAiGenerate = テーマを生成

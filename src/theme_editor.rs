@@ -64,6 +64,13 @@ impl Workspace {
                         div()
                             .flex()
                             .gap_2()
+                            .child(
+                                control("theme-create-ai", language, "themeAiCreate").on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.open_theme_request(None, window, cx)
+                                    }),
+                                ),
+                            )
                             .child(control("theme-import", language, "themeImport").on_click(
                                 cx.listener(|this, _, window, cx| this.import_theme(window, cx)),
                             ))
@@ -103,6 +110,7 @@ impl Workspace {
                             ),
                     ),
             )
+            .child(self.theme_proposals(language, cx))
             .when(theme_list.themes.is_empty(), |panel| {
                 panel.child(
                     div()
@@ -319,16 +327,38 @@ impl Workspace {
         }
     }
 
-    fn open_theme_editor(
+    pub(crate) fn open_theme_editor(
         &self,
         file: ThemeFile,
         id: Option<Uuid>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_theme_editor_inner(file, id, None, window, cx);
+    }
+
+    pub(crate) fn open_ai_theme_proposal(
+        &self,
+        proposal: Uuid,
+        file: ThemeFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_theme_editor_inner(file, None, Some(proposal), window, cx);
+    }
+
+    fn open_theme_editor_inner(
+        &self,
+        file: ThemeFile,
+        id: Option<Uuid>,
+        proposal: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let owner = cx.weak_entity();
         let language = Language::resolve(self.layout.language);
-        let editor = cx.new(|cx| ThemeEditor::new(file, id, language, owner.clone(), window, cx));
+        let editor =
+            cx.new(|cx| ThemeEditor::new(file, id, proposal, language, owner.clone(), window, cx));
         window.open_dialog(cx, move |dialog, window, _| {
             let owner = owner.clone();
             dialog
@@ -481,6 +511,7 @@ fn control(id: impl Into<ElementId>, language: Language, label: &str) -> Button 
 struct ThemeEditor {
     owner: WeakEntity<Workspace>,
     id: Option<Uuid>,
+    proposal: Option<Uuid>,
     language: Language,
     original: ThemeFile,
     name: Entity<InputState>,
@@ -497,6 +528,7 @@ impl ThemeEditor {
     fn new(
         original: ThemeFile,
         id: Option<Uuid>,
+        proposal: Option<Uuid>,
         language: Language,
         owner: WeakEntity<Workspace>,
         window: &mut Window,
@@ -534,6 +566,7 @@ impl ThemeEditor {
         Self {
             owner,
             id,
+            proposal,
             language,
             name,
             colors,
@@ -626,7 +659,13 @@ impl ThemeEditor {
                     .themes
                     .push(CustomTheme { id, file });
             }
+            workspace.error = None;
             workspace.activate_theme(id, window, cx);
+            if workspace.error.is_none()
+                && let Some(proposal) = self.proposal
+            {
+                workspace.dismiss_theme_request(proposal, cx);
+            }
             true
         }) else {
             return;
@@ -902,6 +941,19 @@ impl Render for ThemeEditor {
                             this.update_live_preview(window, cx);
                             cx.notify();
                         })),
+                    )
+                    .child(
+                        control("theme-refine-ai", language, "themeAiRefine").on_click(
+                            cx.listener(|this, _, window, cx| {
+                                let mut seed = this.file(cx, false);
+                                if !ThemeFile::valid_name(&seed.name) {
+                                    seed.name = this.original.name.clone();
+                                }
+                                let _ = this.owner.update(cx, |workspace, cx| {
+                                    workspace.open_theme_request(Some(seed), window, cx);
+                                });
+                            }),
+                        ),
                     )
                     .child(
                         div()

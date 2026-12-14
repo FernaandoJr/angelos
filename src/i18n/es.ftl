@@ -687,3 +687,22 @@ themeColorWarning = Advertencia
 themeColorError = Error
 themeColorLink = Enlaces
 themeColorCursor = Cursor
+
+# AI theme generation
+themeAiCreate = Crear con IA
+themeAiRefine = Pedir un ajuste
+themeAiInbox = Propuestas de IA
+themeAiReview = Revisar tema
+themeAiDismiss = Descartar
+themeAiWaiting = Esperando a { $agent }
+themeAiReady = Hay un tema de IA listo para revisar.
+themeAiFailed = No se pudo generar el tema. { $detail }
+themeAiCopied = Prompt copiado. Pégalo en la conversación del agente elegido.
+themeAiCopy = Copiar prompt
+themeAiExample = Un tema oscuro cálido con detalles ámbar discretos y terminal oscuro.
+themeAiAgent = Elegir agente
+themeAiAutoBase = Dejar que la IA elija la base
+themeAiHelp = Describe el aspecto que quieres. El agente enviará una propuesta editable a tu biblioteca de temas.
+themeAiBrief = Describe el tema
+themeAiNoAgents = Añade un perfil compatible con Angelos MCP para generar temas.
+themeAiGenerate = Generar tema

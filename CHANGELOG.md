@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **AI theme proposals.** Ask a connected agent for a theme or a revision, then review the draft in the Appearance editor.
+
 ## v0.2.1
 
 Angelos adds desktop themes and a shared permission preference for managed agent sessions.

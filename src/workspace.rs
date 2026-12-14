@@ -212,6 +212,7 @@ pub(crate) struct Workspace {
     pub(crate) accounts: Vec<Account>,
     pub(crate) layout: WorkspaceState,
     pub(crate) theme_preview: Option<crate::custom_themes::ThemeFile>,
+    pub(crate) theme_inbox: crate::theme_ai::Inbox,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
@@ -365,6 +366,7 @@ impl Workspace {
             cx.observe(&search, |_, _, cx| cx.notify()).detach();
             Self {
                 theme_preview: None,
+                theme_inbox: Default::default(),
                 terminal_checkout_guards: Default::default(),
                 expanded_projects: selected_project.into_iter().collect(),
                 show_archived: false,
@@ -541,6 +543,7 @@ impl Workspace {
             Self::watch_git_turns(window, cx).detach();
             this.schedule_workspace_scans(cx);
             Self::watch_notifications(window, cx).detach();
+            Self::watch_theme_inbox(window, cx).detach();
             this.check_updates(UpdateCheckSource::Startup, window, cx);
             this.refresh_provider_cli(window, cx);
             if let Some(project) = this

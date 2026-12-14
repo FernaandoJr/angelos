@@ -17,6 +17,8 @@ mod settings;
 mod theme;
 mod custom_themes;
 mod theme_editor;
+mod theme_ai;
+mod theme_ai_ui;
 mod ui;
 mod updates;
 mod usage;

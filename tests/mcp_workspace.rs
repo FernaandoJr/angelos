@@ -337,3 +337,57 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     server.join().unwrap();
     Ok(())
 }
+
+#[test]
+fn theme_tools_stage_a_validated_draft_without_touching_workspace_settings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let data = fixture.path().join(if cfg!(windows) { "Angelos" } else { "angelos" });
+    let home = data.join("accounts").join("theme-agent");
+    fs::create_dir_all(&home)?;
+    fs::write(home.join("account.json"), json!({"name":"Designer","home":home,"provider":"codex"}).to_string())?;
+    let workspace = data.join("accounts").join("workspace.json");
+    fs::write(&workspace, r#"{"appearance":"dark"}"#)?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_DATA_HOME" }, fixture.path())
+        .env("ANGELOS_AGENT", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut exchange = |id, method, params: Value| -> Result<Value, Box<dyn std::error::Error>> {
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        input.flush()?;
+        let mut line = String::new();
+        output.read_line(&mut line)?;
+        Ok(serde_json::from_str::<Value>(&line)?["result"].clone())
+    };
+    let listing = exchange(1, "tools/list", json!({}))?;
+    assert!(listing["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "propose_theme"));
+    let result = exchange(2, "tools/call", json!({"name":"get_theme_context","arguments":{}}))?;
+    let context: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(context["bases"].as_array().unwrap().len(), 3);
+    assert_eq!(context["tokens"]["chrome"], "Sidebar and title bar");
+    let reject = exchange(3, "tools/call", json!({"name":"propose_theme","arguments":{"theme":{
+        "version":1,"name":"Paper","base":"light","terminal":{"ansi":["#FFFFFF"]}
+    }}}))?;
+    assert_eq!(reject["isError"], true);
+    let result = exchange(4, "tools/call", json!({"name":"propose_theme","arguments":{"theme":{
+        "version":1,"name":"Paper","base":"light","colors":{"text":"#EDE8DF","canvas":"#EDE8DF"}
+    }}}))?;
+    assert_ne!(result["isError"], true, "{result}");
+    let response: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(response["state"], "awaiting_review");
+    assert!(response["contrast_warnings"].as_array().unwrap().iter().any(|warning| warning["foreground"] == "text" && warning["background"] == "canvas"));
+    let inbox = data.join("theme-inbox");
+    assert_eq!(fs::read_dir(&inbox)?.count(), 1);
+    let record = inbox.join(format!("proposal-{}.json", response["proposal_id"].as_str().unwrap()));
+    let proposal: Value = serde_json::from_slice(&fs::read(record)?)?;
+    assert_eq!(proposal["theme"]["name"], "Paper");
+    assert_eq!(fs::read_to_string(&workspace)?, r#"{"appearance":"dark"}"#);
+    drop(input);
+    assert!(child.wait()?.success());
+    Ok(())
+}
