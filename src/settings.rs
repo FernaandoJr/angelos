@@ -201,49 +201,43 @@ impl Workspace {
         });
     }
 
-    fn language_setting(&self, cx: &Context<Self>) -> Div {
+    pub(crate) fn language_menu(&self, button: Button, cx: &Context<Self>) -> impl IntoElement {
         let language = Language::resolve(self.layout.language);
         let label = self.layout.language.map_or_else(
             || translate(language, "systemDefault", None),
             |language| translate(language, "languageName", None),
         );
-        setting_row(
-            translate(language, "language", None),
-            translate(language, "languageHelp", None),
-        )
-        .child(
-            crate::ui::action_button("interface-language")
-                .small()
-                .accessibility_label(crate::i18n::message!(
-                    language, "languageSelection", selection = label.as_str()
-                ))
-                .child(language_option(self.layout.language, label))
-                .dropdown_menu_with_anchor(Anchor::TopRight, {
-                    let owner = cx.weak_entity();
-                    let selected = self.layout.language;
-                    move |menu, _, _| {
-                        std::iter::once(None).chain(Language::ALL.map(Some)).fold(menu, |menu, choice| {
-                            let label = choice.map_or_else(
-                                || translate(language, "systemDefault", None),
-                                |language| translate(language, "languageName", None),
-                            );
-                            let owner = owner.clone();
-                            menu.item(PopupMenuItem::element({
-                                let label = label.clone();
-                                move |_, _| language_option(choice, label.clone())
-                            }).accessibility_label(label).checked(choice == selected)
-                                .on_click(move |_, window, cx| {
-                                    let _ = owner.update(cx, |this, cx| {
-                                        this.layout.language = choice;
-                                        this.update_input_placeholders(window, cx);
-                                        this.apply_terminal_preferences(cx);
-                                    });
-                                }))
-                        })
-                    }
-                }),
-        )
+        button
+            .accessibility_label(crate::i18n::message!(
+                language, "languageSelection", selection = label.as_str()
+            ))
+            .tooltip(translate(language, "language", None))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, {
+                let owner = cx.weak_entity();
+                let selected = self.layout.language;
+                move |menu, _, _| {
+                    std::iter::once(None).chain(Language::ALL.map(Some)).fold(menu, |menu, choice| {
+                        let label = choice.map_or_else(
+                            || translate(language, "systemDefault", None),
+                            |language| translate(language, "languageName", None),
+                        );
+                        let owner = owner.clone();
+                        menu.item(PopupMenuItem::element({
+                            let label = label.clone();
+                            move |_, _| language_option(choice, label.clone())
+                        }).accessibility_label(label).checked(choice == selected)
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.layout.language = choice;
+                                    this.update_input_placeholders(window, cx);
+                                    this.apply_terminal_preferences(cx);
+                                });
+                            }))
+                    })
+                }
+            })
     }
+
     pub(crate) fn prepare_terminal_font_picker(
         &mut self,
         window: &mut Window,
@@ -1529,7 +1523,6 @@ impl Workspace {
             SettingsPage::Appearance => section(translate(
                 Language::resolve(self.layout.language), "appearance", None,
             ))
-                .child(self.language_setting(cx))
                 .child(setting_row(crate::i18n::message!(language, "interfaceZoom"), crate::i18n::message!(language, "interfaceZoomHelp"))
                     .child(zoom_number_input(&self.ui_zoom_input, language, "interfaceZoom")))
                 .child(

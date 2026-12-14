@@ -3,7 +3,7 @@ languageSelection = Idioma da interface: { $selection }
 languageHelp = Escolha o idioma do Angelos.
 systemDefault = Padrão do sistema
 appearance = Aparência
-languageName = Português (Brasil)
+languageName = Português
 agentCount = { $count ->
     [one] { $count } agente
     *[other] { $count } agentes

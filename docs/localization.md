@@ -4,7 +4,7 @@ Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
 
 The app embeds ten Fluent catalogs and applies the selected locale to the desktop. The migrated surfaces include settings and search, project and workspace management, Git preview and archive review, profile and provider controls, updates, usage and token summaries, conversation activity, terminal controls, and their app-owned validation and errors.
 
-The language selector ships 4:3 SVG flags from [flag-icons v7.8.0](https://github.com/lipis/flag-icons/tree/v7.8.0/flags/4x3). The assets and their MIT license are in `assets/flags`.
+Open the language selector from the language icon above the profile in the left rail. It ships 4:3 SVG flags from [flag-icons v7.8.0](https://github.com/lipis/flag-icons/tree/v7.8.0/flags/4x3). The assets and their MIT license are in `assets/flags`.
 
 Coverage is still under review. Angelos dialogs disable the GPUI Kit close control and provide localized dismissal actions. Zoom controls use the kit's base number input with Fluent accessibility labels for both steppers. The dependency's notification close button exposes a fixed English accessibility label. Windows and Linux session smoke tests cover live switching from English to French.
 

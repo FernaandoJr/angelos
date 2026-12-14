@@ -465,7 +465,14 @@ impl Workspace {
                         }
                     })),
             )
-            .child(profiles)
+            .child(
+                div().w_full().flex().flex_col().items_center().gap_1()
+                    .child(self.language_menu(
+                        rail_button("rail-language", LucideIcon::Languages, crate::i18n::message!(language, "language")),
+                        cx,
+                    ))
+                    .child(profiles),
+            )
     }
 
     fn git_rail(&self, cx: &Context<Self>) -> impl IntoElement {
