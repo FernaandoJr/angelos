@@ -137,6 +137,9 @@ impl Workspace {
         popover: WeakEntity<PopoverState>,
     ) -> impl IntoElement {
         let selected = self.usage_account();
+        let display = self.layout.usage_display;
+        let mode_workspace = workspace.clone();
+        let mode_popover = popover.clone();
         div()
             .w((width - px(28.)).clamp(px(190.), px(460.)))
             .flex()
@@ -150,50 +153,58 @@ impl Workspace {
                     .child(usage_icon(None))
                     .child(
                         div()
-                            .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Uso dos agentes"),
                     )
-                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh")),
-            )
-            .child(
-                div().flex().items_center().gap_1().children(
-                    [UsageDisplay::Remaining, UsageDisplay::Used]
-                        .into_iter()
-                        .map(|display| {
-                            let workspace = workspace.clone();
-                            crate::ui::action_button(display.label())
-                                .ghost()
-                                .small()
-                                .compact()
-                                .label(display.label())
-                                .selected(self.layout.usage_display == display)
-                                .on_click(move |_, _, cx| {
-                                    let _ = workspace.update(cx, |this, cx| {
-                                        this.layout.usage_display = display;
-                                        if let Err(error) = accounts::save_workspace(&this.layout) {
-                                            this.error = Some(error.to_string());
-                                        }
-                                        crate::diagnostics::event(
-                                            "workspace.usage.display",
-                                            serde_json::json!({"display": display}),
-                                        );
-                                        cx.notify();
-                                    });
-                                })
-                        }),
-                ),
+                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh"))
+                    .child(
+                        crate::ui::action_button("usage-display-toggle")
+                            .ml_auto()
+                            .ghost()
+                            .small()
+                            .compact()
+                            .selected(true)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(display.label())
+                                    .child(
+                                        Icon::default()
+                                            .path(LucideIcon::ArrowUpDown.asset_path())
+                                            .size(crate::theme::ui_rem(12.))
+                                            .text_color(rgb(MUTED)),
+                                    ),
+                            )
+                            .accessibility_label("Alternar entre uso restante e usado")
+                            .tooltip("Alternar entre restante e usado")
+                            .on_click(move |_, _, cx| {
+                                let _ = mode_workspace.update(cx, |this, cx| {
+                                    let display = match this.layout.usage_display {
+                                        UsageDisplay::Remaining => UsageDisplay::Used,
+                                        UsageDisplay::Used => UsageDisplay::Remaining,
+                                    };
+                                    this.layout.usage_display = display;
+                                    if let Err(error) = accounts::save_workspace(&this.layout) {
+                                        this.error = Some(error.to_string());
+                                    }
+                                    crate::diagnostics::event(
+                                        "workspace.usage.display",
+                                        serde_json::json!({"display": display}),
+                                    );
+                                    cx.notify();
+                                });
+                                let _ = mode_popover.update(cx, |_, cx| cx.notify());
+                            }),
+                    ),
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
                     .p(spacing::CONTROL_INSET)
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(div().flex_1().min_w_0().child("Contas"))
-                    .child(div().text_right().child(self.layout.usage_display.label())),
+                    .child("Contas"),
             )
             .child(
                 div()
