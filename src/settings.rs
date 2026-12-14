@@ -12,7 +12,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use crate::{
     accounts::{AgentPermissionMode, UsageDisplay},
     i18n::{Language, UiError, translate},
-    theme::{self, Appearance, colors, spacing},
+    theme::{Appearance, colors, spacing},
     updates::{self, UpdateCheck, UpdateCheckSource},
     workspace::{ShowAccounts, Workspace},
 };
@@ -1297,14 +1297,6 @@ impl Workspace {
                 ),
             )
             .child(
-                div().flex().justify_end().child(
-                    crate::ui::action_button("save-local-profile")
-                        .small()
-                        .label(crate::i18n::message!(language, "save"))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_local_profile(cx))),
-                ),
-            )
-            .child(
                 setting_row(cx, crate::i18n::message!(language, "profilePhoto"), crate::i18n::message!(language, "profilePhotoHelp")).child(
                     div()
                         .flex()
@@ -1348,7 +1340,7 @@ impl Workspace {
             })
     }
 
-    fn save_local_profile(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_local_profile(&mut self, cx: &mut Context<Self>) {
         let name = self.local_profile_name.read(cx).value().trim().to_owned();
         let email = self.local_profile_email.read(cx).value().trim().to_owned();
         if !email.is_empty()
@@ -1359,6 +1351,13 @@ impl Workspace {
         {
             self.local_profile_error = Some(crate::local_profile::ProfileError::InvalidEmail);
             cx.notify();
+            return;
+        }
+        if name == self.layout.local_profile_name && email == self.layout.local_profile_email {
+            if matches!(self.local_profile_error, Some(crate::local_profile::ProfileError::InvalidEmail)) {
+                self.local_profile_error = None;
+                cx.notify();
+            }
             return;
         }
         let previous_name = std::mem::replace(&mut self.layout.local_profile_name, name);
@@ -1418,37 +1417,31 @@ impl Workspace {
     }
 
     pub(crate) fn set_appearance(&mut self, appearance: Appearance, window: &Window, cx: &mut Context<Self>) {
-        if self.layout.appearance != appearance {
-            self.layout.appearance = appearance;
-            theme::install(appearance.resolve(window.appearance()), cx);
-            self.apply_terminal_preferences(cx);
-        }
+        self.layout.appearance = appearance;
+        self.apply_theme_choice(window, cx);
     }
 
     fn appearance_picker(&self, cx: &Context<Self>, language: Language) -> Div {
         div()
             .flex()
-            .flex_col()
+            .items_center()
+            .justify_between()
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appTheme", None)))
-            .child(div().flex().flex_wrap().gap_2().children(
-                Appearance::ALL.into_iter().map(|appearance| {
-                    let label = appearance.label();
-                    let selected = self.layout.appearance == appearance;
-                    crate::ui::action_button(label)
-                        .ghost()
-                        .selected(selected)
-                        .h_auto()
-                        .p_2()
-                        .child(div().flex().flex_col().items_center().gap_2()
-                            .child(theme_preview(appearance))
-                            .child(div().text_sm().child(translate(language, label, None))))
-                        .accessibility_label(translate(language, label, None))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_appearance(appearance, window, cx);
-                        }))
-                }),
-            ))
+            .child(
+                TabBar::new("appearance-mode")
+                    .segmented()
+                    .last_empty_space(div())
+                    .children(Appearance::MODES.map(|mode| {
+                        Tab::new().label(translate(language, mode.label(), None)).cursor_pointer()
+                    }))
+                    .selected_index(Appearance::MODES.iter().position(|mode| *mode == self.layout.appearance).unwrap_or(1))
+                    .on_click(cx.listener(|this, index: &usize, window, cx| {
+                        if let Some(mode) = Appearance::MODES.get(*index) {
+                            this.set_appearance(*mode, window, cx);
+                        }
+                    })),
+            )
     }
 
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
@@ -1462,30 +1455,32 @@ impl Workspace {
                         translate(language, "agentPermissionMode", None),
                         translate(language, "agentPermissionModeHelp", None),
                     )
-                    .child(div().flex().flex_wrap().gap_1().children(
-                        [
-                            ("agentPermissionAsk", AgentPermissionMode::Ask),
-                            ("agentPermissionYolo", AgentPermissionMode::Yolo),
-                        ]
-                        .into_iter()
-                        .map(|(label, mode)| {
-                            crate::ui::action_button(label)
-                                .label(translate(language, label, None))
-                                .small()
-                                .ghost()
-                                .selected(self.layout.agent_permission_mode == mode)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.layout.agent_permission_mode != mode {
-                                        this.layout.agent_permission_mode = mode;
-                                        this.persist(cx);
-                                        crate::diagnostics::event(
-                                            "workspace.permissions.changed",
-                                            serde_json::json!({"mode": mode}),
-                                        );
-                                    }
-                                }))
-                        }),
-                    )),
+                    .child(
+                        TabBar::new("agent-permission-mode")
+                            .segmented()
+                            .last_empty_space(div())
+                            .children(["agentPermissionAsk", "agentPermissionYolo"].map(|label| {
+                                Tab::new()
+                                    .label(translate(language, label, None))
+                                    .cursor_pointer()
+                            }))
+                            .selected_index(usize::from(
+                                self.layout.agent_permission_mode == AgentPermissionMode::Yolo,
+                            ))
+                            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                                let modes = [AgentPermissionMode::Ask, AgentPermissionMode::Yolo];
+                                if let Some(&mode) = modes.get(*index)
+                                    && this.layout.agent_permission_mode != mode
+                                {
+                                    this.layout.agent_permission_mode = mode;
+                                    this.persist(cx);
+                                    crate::diagnostics::event(
+                                        "workspace.permissions.changed",
+                                        serde_json::json!({"mode": mode}),
+                                    );
+                                }
+                            })),
+                    ),
                 )
                 .child(
                     div()
@@ -1604,6 +1599,7 @@ impl Workspace {
                 Language::resolve(self.layout.language), "appearance", None,
             ))
                 .child(self.appearance_picker(cx, language))
+                .child(self.custom_theme_settings(cx, language))
                 .child(setting_row(cx, crate::i18n::message!(language, "interfaceZoom"), crate::i18n::message!(language, "interfaceZoomHelp"))
                     .child(zoom_number_input(cx, &self.ui_zoom_input, language, "interfaceZoom")))
                 .child(
@@ -1835,17 +1831,20 @@ impl Workspace {
     }
 }
 
-fn theme_preview(appearance: Appearance) -> Div {
-    if appearance == Appearance::System {
-        return div()
-            .w_24()
-            .h_12()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Icon::default().path(LucideIcon::Monitor.asset_path()));
-    }
-    let colors = appearance.colors();
+pub(crate) fn theme_card(id: impl Into<ElementId>, name: String, preview: Div, selected: bool) -> Button {
+    crate::ui::action_button(id)
+        .ghost()
+        .selected(selected)
+        .h_auto()
+        .p_2()
+        .accessibility_label(name.clone())
+        .tooltip(name.clone())
+        .child(div().flex().flex_col().items_center().gap_2().w_24()
+            .child(preview)
+            .child(div().w_full().text_center().truncate().text_sm().child(name)))
+}
+
+pub(crate) fn theme_thumbnail(colors: &crate::theme::Colors) -> Div {
     div()
         .w_24()
         .h_12()

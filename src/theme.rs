@@ -12,16 +12,35 @@ pub(crate) enum Appearance {
     System,
 }
 
-impl gpui_kit::Global for Appearance {}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedTheme {
+    pub base: Appearance,
+    pub colors: Colors,
+    pub terminal: TerminalPalette,
+    pub custom_terminal: bool,
+}
+
+impl gpui_kit::Global for ResolvedTheme {}
+
+impl ResolvedTheme {
+    pub fn builtin(base: Appearance) -> Self {
+        Self {
+            base,
+            colors: *base.colors(),
+            terminal: terminal_palette(Some(base)),
+            custom_terminal: false,
+        }
+    }
+}
 
 impl Appearance {
-    pub(crate) const ALL: [Self; 4] = [Self::Light, Self::Dark, Self::HighContrast, Self::System];
+    pub(crate) const MODES: [Self; 3] = [Self::Light, Self::Dark, Self::System];
 
     pub(crate) fn resolve(self, system: gpui_kit::WindowAppearance) -> Self {
         use gpui_kit::WindowAppearance;
         match (self, system) {
             (Self::System, WindowAppearance::Light | WindowAppearance::VibrantLight) => Self::Light,
-            (Self::System, _) => Self::Dark,
+            (Self::System | Self::HighContrast, _) => Self::Dark,
             (choice, _) => choice,
         }
     }
@@ -44,6 +63,7 @@ impl Appearance {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Colors {
     pub canvas: u32,
     pub chrome: u32,
@@ -131,11 +151,17 @@ const HIGH_CONTRAST: Colors = Colors {
 };
 
 pub(crate) fn appearance(cx: &App) -> Appearance {
-    cx.try_global::<Appearance>().copied().unwrap_or_default()
+    resolved(cx).base
 }
 
-pub(crate) fn colors(cx: &App) -> &'static Colors {
-    appearance(cx).colors()
+pub(crate) fn colors(cx: &App) -> Colors {
+    resolved(cx).colors
+}
+
+fn resolved(cx: &App) -> ResolvedTheme {
+    cx.try_global::<ResolvedTheme>()
+        .copied()
+        .unwrap_or_else(|| ResolvedTheme::builtin(Appearance::Dark))
 }
 
 #[derive(Clone, Copy)]
@@ -204,67 +230,99 @@ pub(crate) mod spacing {
     pub(crate) const PAGE_INSET: Rems = rems(1.);
 }
 
-pub(crate) fn install(appearance: Appearance, cx: &mut App) {
-    let colors = appearance.colors();
-    cx.set_global(appearance);
+pub(crate) fn install(resolved: ResolvedTheme, cx: &mut App) {
+    let appearance = resolved.base;
+    let colors = resolved.colors;
+    let previous = cx.try_global::<ResolvedTheme>().copied();
+    if previous == Some(resolved) {
+        return;
+    }
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark | Appearance::HighContrast | Appearance::System => ThemeMode::Dark,
     };
-    Theme::change(mode, None, cx);
+    if previous.is_none_or(|previous| previous.base != appearance) {
+        Theme::change(mode, None, cx);
+    }
+    cx.set_global(resolved);
     let theme = Theme::global_mut(cx);
-    theme.background = rgb(colors.canvas).into();
-    theme.foreground = rgb(colors.text).into();
-    theme.border = rgb(colors.border).into();
-    theme.input = rgb(colors.input).into();
-    theme.muted = rgb(colors.message).into();
-    theme.muted_foreground = rgb(colors.muted).into();
-    theme.popover = rgb(colors.surface).into();
-    theme.popover_foreground = theme.foreground;
-    theme.primary = rgb(colors.primary).into();
-    theme.tokens.primary = theme.primary.into();
-    theme.primary_foreground = rgb(colors.primary_text).into();
-    theme.primary_hover = rgb(colors.primary_hover).into();
-    theme.primary_active = rgb(colors.primary_active).into();
-    theme.button_primary = theme.primary;
-    theme.button_primary_foreground = theme.primary_foreground;
-    theme.button_primary_hover = theme.primary_hover;
-    theme.button_primary_active = theme.primary_active;
-    theme.button_foreground = theme.foreground;
-    theme.button_hover = rgb(colors.hover).into();
-    theme.button_active = rgb(colors.selected).into();
-    theme.ring = rgb(colors.focus).into();
-    theme.accent = rgb(colors.hover).into();
-    theme.accent_foreground = theme.foreground;
-    theme.secondary = rgb(colors.surface).into();
-    theme.secondary_foreground = theme.foreground;
-    theme.secondary_hover = rgb(colors.hover).into();
-    theme.secondary_active = rgb(colors.selected).into();
-    theme.button_secondary = theme.secondary;
-    theme.button_secondary_foreground = theme.secondary_foreground;
-    theme.button_secondary_hover = theme.secondary_hover;
-    theme.button_secondary_active = theme.secondary_active;
-    theme.colors.list = theme.colors.popover;
-    theme.list_hover = theme.accent;
-    theme.list_active = rgb(colors.selected).into();
-    theme.list_active_border = theme.border;
-    theme.sidebar = rgb(colors.chrome).into();
-    theme.sidebar_border = theme.border;
-    theme.sidebar_accent = rgb(colors.selected).into();
-    theme.sidebar_accent_foreground = theme.foreground;
-    theme.sidebar_foreground = theme.foreground;
-    theme.title_bar = rgb(colors.chrome).into();
-    theme.title_bar_border = theme.border;
-    theme.selection = rgb(colors.selected).into();
-    theme.success = rgb(colors.success).into();
-    theme.warning = rgb(colors.warning).into();
-    theme.danger = rgb(colors.error).into();
-    theme.link = rgb(colors.link).into();
-    theme.link_hover = theme.link;
-    theme.link_active = theme.link;
+    apply_component_colors(theme, colors);
     theme.shadow = appearance != Appearance::HighContrast;
     Theme::sync_base(cx);
     cx.refresh_windows();
+}
+
+fn apply_component_colors(theme: &mut Theme, colors: Colors) {
+    macro_rules! paint {
+        ($($value:expr => $($field:ident),+;)+) => {
+            $($(theme.colors.$field = rgb($value).into();)+)+
+        };
+    }
+
+    paint! {
+        colors.canvas => background, scrollbar;
+        colors.chrome => sidebar, title_bar, status_bar, tab_bar;
+        colors.surface => popover, secondary, list, table, button, group_box, accordion, tab;
+        colors.message => muted, list_even, table_even, table_head, table_foot, description_list_label, tab_bar_segmented, switch, skeleton;
+        colors.text => foreground, popover_foreground, button_foreground, secondary_foreground, sidebar_foreground, sidebar_accent_foreground, accent_foreground, tab_foreground, tab_active_foreground, table_head_foreground, table_foot_foreground, group_box_foreground, description_list_label_foreground, caret;
+        colors.muted => muted_foreground, scrollbar_thumb;
+        colors.hover => accent, button_hover, secondary_hover, button_secondary_hover, list_hover, table_hover, scrollbar_thumb_hover;
+        colors.selected => selection, button_active, secondary_active, button_secondary_active, list_active, table_active, tab_active, sidebar_accent, drop_target;
+        colors.border => border, sidebar_border, title_bar_border, status_bar_border, list_active_border, table_active_border, table_row_border, window_border, chart_grid;
+        colors.input => input;
+        colors.focus => ring, drag_border;
+        colors.primary => primary, button_primary, sidebar_primary, progress_bar, slider_bar;
+        colors.primary_text => primary_foreground, button_primary_foreground, sidebar_primary_foreground, switch_thumb, slider_thumb;
+        colors.primary_hover => primary_hover, button_primary_hover;
+        colors.primary_active => primary_active, button_primary_active;
+        colors.link => link, link_hover, link_active, list_highlight_foreground, info, info_hover, info_active, button_info, button_info_hover, button_info_active;
+        colors.error => danger, danger_hover, danger_active, button_danger, button_danger_hover, button_danger_active, chart_bearish, red, red_light;
+        colors.success => success, success_hover, success_active, button_success, button_success_hover, button_success_active, chart_bullish, green, green_light;
+        colors.warning => warning, warning_hover, warning_active, button_warning, button_warning_hover, button_warning_active, yellow, yellow_light;
+        colors.surface => button_secondary;
+        colors.link => blue, blue_light, cyan, cyan_light, chart_1;
+        colors.primary => magenta, magenta_light, chart_2;
+        colors.success => chart_3;
+        colors.warning => chart_4;
+        colors.error => chart_5;
+    }
+
+    for (background, foreground, button_foreground) in [
+        (
+            colors.error,
+            &mut theme.colors.danger_foreground,
+            &mut theme.colors.button_danger_foreground,
+        ),
+        (
+            colors.warning,
+            &mut theme.colors.warning_foreground,
+            &mut theme.colors.button_warning_foreground,
+        ),
+        (
+            colors.success,
+            &mut theme.colors.success_foreground,
+            &mut theme.colors.button_success_foreground,
+        ),
+        (
+            colors.link,
+            &mut theme.colors.info_foreground,
+            &mut theme.colors.button_info_foreground,
+        ),
+    ] {
+        let ink = if crate::custom_themes::contrast(colors.canvas, background)
+            >= crate::custom_themes::contrast(colors.text, background)
+        {
+            colors.canvas
+        } else {
+            colors.text
+        };
+        *foreground = rgb(ink).into();
+        *button_foreground = *foreground;
+    }
+
+    // GPUI Kit components also read legacy tokens directly, including
+    // secondary_active for selected ghost buttons.
+    theme.tokens = (&theme.colors).into();
 }
 
 /// Express an existing 100%-scale layout measurement as a GPUI rem.
@@ -300,9 +358,14 @@ pub(crate) fn terminal_style(
         ),
         theme.mono_font_size * (f32::from(zoom) / 100.),
     )
-    .palette(terminal_palette(follow_appearance.then(|| appearance(cx))));
-    if follow_appearance && appearance(cx) == Appearance::Light {
-        style.light_prompt_background = Some(LIGHT.selected);
+    .palette(if follow_appearance {
+        resolved(cx).terminal
+    } else {
+        terminal_palette(None)
+    });
+    let active = resolved(cx);
+    if follow_appearance && (active.base == Appearance::Light || active.custom_terminal) {
+        style.light_prompt_background = active.terminal.selection;
         style.ensure_text_contrast = true;
     }
     style.proportional_font = family.is_some_and(|name| !is_monospace(name, cx));
@@ -316,7 +379,9 @@ fn terminal_palette(appearance: Option<Appearance>) -> TerminalPalette {
     ];
     let (foreground, background, selection, ansi) = match appearance {
         None => (0xf1f3f7, 0x000000, 0x344c72, dark_ansi),
-        Some(Appearance::Dark | Appearance::System) => (DARK.text, DARK.canvas, DARK.selected, dark_ansi),
+        Some(Appearance::Dark | Appearance::System) => {
+            (DARK.text, DARK.canvas, DARK.selected, dark_ansi)
+        }
         Some(Appearance::Light) => (
             LIGHT.text,
             LIGHT.canvas,
@@ -349,37 +414,60 @@ fn terminal_palette(appearance: Option<Appearance>) -> TerminalPalette {
 mod tests {
     use super::*;
 
-    fn contrast(first: u32, second: u32) -> f64 {
-        fn luminance(color: u32) -> f64 {
-            [(16, 0.2126), (8, 0.7152), (0, 0.0722)]
-                .into_iter()
-                .map(|(shift, weight)| {
-                    let srgb = f64::from((color >> shift) & 255) / 255.;
-                    let linear = if srgb <= 0.04045 {
-                        srgb / 12.92
-                    } else {
-                        ((srgb + 0.055) / 1.055).powf(2.4)
-                    };
-                    linear * weight
-                })
-                .sum()
+    use crate::custom_themes::contrast;
+
+    #[test]
+    fn custom_palette_replaces_component_background_tokens() {
+        let mut colors = *Appearance::Dark.colors();
+        colors.selected = 0x462065;
+        colors.hover = 0x35204f;
+        colors.surface = 0x241033;
+        colors.message = 0x2b1540;
+        let mut theme = Theme::default();
+
+        apply_component_colors(&mut theme, colors);
+
+        for (token, expected) in [
+            (theme.tokens.secondary_active, colors.selected),
+            (theme.tokens.list_active, colors.selected),
+            (theme.tokens.tab_active, colors.selected),
+            (theme.tokens.accent, colors.hover),
+            (theme.tokens.popover, colors.surface),
+            (theme.tokens.tab_bar_segmented, colors.message),
+            (theme.tokens.switch, colors.message),
+        ] {
+            assert_eq!(TerminalPalette::rgb(token.color), expected);
         }
-        let (first, second) = (luminance(first), luminance(second));
-        (first.max(second) + 0.05) / (first.min(second) + 0.05)
     }
 
     #[test]
     fn system_uses_the_window_appearance_and_explicit_modes_take_precedence() {
         use gpui_kit::WindowAppearance;
-        assert_eq!(Appearance::System.resolve(WindowAppearance::Light), Appearance::Light);
-        assert_eq!(Appearance::System.resolve(WindowAppearance::Dark), Appearance::Dark);
-        assert_eq!(Appearance::HighContrast.resolve(WindowAppearance::Light), Appearance::HighContrast);
-        assert_eq!(serde_json::to_string(&Appearance::System).unwrap(), r#""system""#);
+        assert_eq!(
+            Appearance::System.resolve(WindowAppearance::Light),
+            Appearance::Light
+        );
+        assert_eq!(
+            Appearance::System.resolve(WindowAppearance::Dark),
+            Appearance::Dark
+        );
+        assert_eq!(
+            Appearance::HighContrast.resolve(WindowAppearance::Light),
+            Appearance::Dark
+        );
+        assert_eq!(
+            serde_json::to_string(&Appearance::System).unwrap(),
+            r#""system""#
+        );
     }
 
     #[test]
     fn built_in_themes_keep_text_selection_focus_and_terminal_links_legible() {
-        for appearance in [Appearance::Light, Appearance::Dark, Appearance::HighContrast] {
+        for appearance in [
+            Appearance::Light,
+            Appearance::Dark,
+            Appearance::HighContrast,
+        ] {
             let colors = appearance.colors();
             for bg in [
                 colors.canvas,

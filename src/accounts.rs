@@ -55,6 +55,7 @@ pub struct WorkspaceState {
     pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) agent_permission_mode: AgentPermissionMode,
     pub(crate) appearance: crate::theme::Appearance,
+    pub(crate) custom_themes: crate::custom_themes::ThemeLibrary,
     pub(crate) terminal_independent_palette: bool,
     pub(crate) automatic_usage_windows: std::collections::HashMap<AccountId, u64>,
     pub(crate) usage_window_targets: std::collections::HashMap<AccountId, u16>,
@@ -139,6 +140,10 @@ fn read_workspace_state(root: &Path) -> io::Result<WorkspaceState> {
 
 fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<WorkspaceState> {
     let mut state = read_workspace_state(root)?;
+    state.custom_themes.migrate_selection();
+    if state.appearance == crate::theme::Appearance::HighContrast {
+        state.appearance = crate::theme::Appearance::Dark;
+    }
     let exists = |id: &AccountId| accounts.iter().any(|account| &account.id == id);
     let mut seen = std::collections::HashSet::new();
     state
@@ -507,6 +512,7 @@ mod tests {
             language: Some(crate::i18n::Language::French),
             agent_permission_mode: AgentPermissionMode::Ask,
             appearance: crate::theme::Appearance::HighContrast,
+            custom_themes: Default::default(),
             terminal_independent_palette: true,
             automatic_usage_windows: Default::default(),
             usage_window_targets: Default::default(),
@@ -561,7 +567,7 @@ mod tests {
         assert_eq!(reloaded[1].id, accounts[1].id);
         let restored = load_workspace_from(root.path(), &reloaded)?;
         assert!(restored.terminal_clipboard_writes);
-        assert_eq!(restored.appearance, crate::theme::Appearance::HighContrast);
+        assert_eq!(restored.appearance, crate::theme::Appearance::Dark);
         assert!(restored.terminal_independent_palette);
         assert_eq!(restored.terminal_link_click, TerminalLinkClick::Modifier);
         assert_eq!(

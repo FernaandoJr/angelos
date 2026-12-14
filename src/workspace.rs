@@ -195,6 +195,7 @@ pub(crate) struct Workspace {
     usage_schedule_running: std::collections::HashSet<AccountId>,
     pub(crate) local_profile_name: Entity<InputState>,
     pub(crate) local_profile_email: Entity<InputState>,
+    local_profile_save: Option<Task<()>>,
     pub(crate) local_profile_photo: Option<std::sync::Arc<Image>>,
     pub(crate) local_profile_photo_pending: bool,
     pub(crate) local_profile_error: Option<crate::local_profile::ProfileError>,
@@ -211,6 +212,8 @@ pub(crate) struct Workspace {
     pub(crate) details: std::collections::HashMap<AccountId, SessionDetails>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) layout: WorkspaceState,
+    pub(crate) theme_inbox: crate::theme_ai::Inbox,
+    pub(crate) loading_theme_request: Option<uuid::Uuid>,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
@@ -275,7 +278,7 @@ impl Workspace {
                 Some(UiError::context("accountsLoadFailed", error)),
             ),
         };
-        crate::theme::install(layout.appearance.resolve(window.appearance()), cx);
+        crate::theme::install(layout.custom_themes.resolve(layout.appearance, window.appearance()), cx);
         let account_name = cx.new(|cx| InputState::new(window, cx));
         let rename_account_name = cx.new(|cx| InputState::new(window, cx));
         let git_commit_message = cx.new(|cx| InputState::new(window, cx));
@@ -355,11 +358,7 @@ impl Workspace {
         let entity = cx.new(|cx| {
             cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
                 if this.layout.appearance == crate::theme::Appearance::System {
-                    let resolved = this.layout.appearance.resolve(window.appearance());
-                    if resolved != crate::theme::appearance(cx) {
-                        crate::theme::install(resolved, cx);
-                        this.apply_terminal_preferences(cx);
-                    }
+                    this.refresh_theme(window, cx);
                 }
             }).detach();
             cx.observe(&history_search, |_, _, cx| cx.notify()).detach();
@@ -367,6 +366,8 @@ impl Workspace {
                 .detach();
             cx.observe(&search, |_, _, cx| cx.notify()).detach();
             Self {
+                theme_inbox: Default::default(),
+                loading_theme_request: None,
                 terminal_checkout_guards: Default::default(),
                 expanded_projects: selected_project.into_iter().collect(),
                 show_archived: false,
@@ -421,6 +422,7 @@ impl Workspace {
                 usage_schedule_running: Default::default(),
                 local_profile_name,
                 local_profile_email,
+                local_profile_save: None,
                 local_profile_photo: crate::local_profile::load_photo(),
                 local_profile_photo_pending: false,
                 local_profile_error: None,
@@ -529,6 +531,24 @@ impl Workspace {
                 }
             })
             .detach();
+            for input in [this.local_profile_name.clone(), this.local_profile_email.clone()] {
+                cx.subscribe(&input, |this, _, event, cx| match event {
+                    InputEvent::Change => {
+                        this.local_profile_save = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(400))
+                                .await;
+                            let _ = this.update(cx, |this, cx| this.save_local_profile(cx));
+                        }));
+                    }
+                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                        this.local_profile_save = None;
+                        this.save_local_profile(cx);
+                    }
+                    _ => {}
+                })
+                .detach();
+            }
             let input = this.terminal_find.clone();
             cx.subscribe(&input, |this, _, event, cx| match event {
                 InputEvent::Change => this.find_terminal_text(false, true, cx),
@@ -543,6 +563,7 @@ impl Workspace {
             Self::watch_git_turns(window, cx).detach();
             this.schedule_workspace_scans(cx);
             Self::watch_notifications(window, cx).detach();
+            Self::watch_theme_inbox(window, cx).detach();
             this.check_updates(UpdateCheckSource::Startup, window, cx);
             this.refresh_provider_cli(window, cx);
             if let Some(project) = this
@@ -1697,6 +1718,11 @@ impl Workspace {
     }
 
     pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
+        self.refresh_terminal_styles(cx);
+        self.persist(cx);
+    }
+
+    pub(crate) fn refresh_terminal_styles(&mut self, cx: &mut Context<Self>) {
         let style = self.terminal_view_style(cx);
         for terminal in self
             .agents
@@ -1714,7 +1740,7 @@ impl Workspace {
         {
             terminal.update(cx, |terminal, cx| terminal.set_style(style.clone(), cx));
         }
-        self.persist(cx);
+        cx.notify();
     }
 
     pub(crate) fn terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
