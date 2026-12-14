@@ -2498,12 +2498,33 @@ fn profile_avatar(name: &str, photo: Option<std::sync::Arc<Image>>, size: Rems) 
     }
 }
 
-pub(crate) fn provider_icon(provider: &ProviderId) -> Icon {
-    // A provider without an installed adapter keeps a neutral icon.
-    let path = crate::provider::registry()
-        .resolve(provider)
-        .map_or(LucideIcon::Bot.asset_path(), |adapter| adapter.icon().path);
-    Icon::default().path(path).size(crate::theme::ui_rem(13.))
+pub(crate) fn provider_icon(provider: &ProviderId) -> Div {
+    provider_mark(Some(provider), crate::theme::ui_rem(18.), LucideIcon::Bot)
+}
+
+pub(crate) fn provider_mark(
+    provider: Option<&ProviderId>,
+    size: Rems,
+    fallback: LucideIcon,
+) -> Div {
+    let icon = provider
+        .and_then(|provider| crate::provider::registry().resolve(provider).ok())
+        .map(|adapter| adapter.icon());
+    let mark = match icon {
+        Some(icon) if icon.bytes.is_some() => crate::assets::provider_logo(icon.path, size)
+            .into_any_element(),
+        icon => Icon::default()
+            .path(icon.map_or(fallback.asset_path(), |icon| icon.path))
+            .size(size)
+            .into_any_element(),
+    };
+    div()
+        .size(size)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
 }
 
 fn agent_title(account: &Account, status: TurnStatus) -> Div {
@@ -2539,10 +2560,7 @@ fn provider_title(provider: &ProviderId, status: TurnStatus, title: impl IntoEle
         .min_w_0()
         .gap_1p5()
         .children(indicator.map(|icon| div().flex().items_center().flex_shrink_0().child(icon)))
-        .child(
-            div().flex().items_center().justify_center().flex_shrink_0()
-                .child(provider_icon(provider)),
-        )
+        .child(provider_icon(provider))
         .child(title)
 }
 

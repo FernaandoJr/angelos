@@ -2,7 +2,6 @@
 
 use std::{io, path::Path, process::Command};
 
-use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 
 use super::{acp, isolated_home, *};
@@ -24,8 +23,8 @@ impl ProviderAdapter for Antigravity {
     }
     fn icon(&self) -> IconSource {
         IconSource {
-            path: LucideIcon::Bot.asset_path(),
-            bytes: None,
+            path: "icons/angelos-antigravity.svg",
+            bytes: Some(include_bytes!("../../assets/antigravity.svg")),
         }
     }
     fn executable(&self) -> &'static str {

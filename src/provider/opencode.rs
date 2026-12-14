@@ -2,7 +2,6 @@
 
 use std::{io, path::Path, process::Command};
 
-use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 use serde_json::json;
 
@@ -35,8 +34,8 @@ impl ProviderAdapter for OpenCode {
 
     fn icon(&self) -> IconSource {
         IconSource {
-            path: LucideIcon::Bot.asset_path(),
-            bytes: None,
+            path: "icons/angelos-opencode.svg",
+            bytes: Some(include_bytes!("../../assets/opencode.svg")),
         }
     }
 

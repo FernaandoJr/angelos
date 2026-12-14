@@ -2,7 +2,6 @@
 
 use std::{ffi::OsStr, io, path::Path, process::Command};
 
-use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 
 use super::{acp, *};
@@ -29,8 +28,8 @@ impl ProviderAdapter for Grok {
 
     fn icon(&self) -> IconSource {
         IconSource {
-            path: LucideIcon::Bot.asset_path(),
-            bytes: None,
+            path: "icons/angelos-grok.svg",
+            bytes: Some(include_bytes!("../../assets/grok.svg")),
         }
     }
 

@@ -387,11 +387,7 @@ impl UsageDisplay {
 }
 
 fn usage_icon(id: Option<&ProviderId>) -> impl IntoElement {
-    let path = id
-        .and_then(|id| provider::registry().resolve(id).ok())
-        .map(|adapter| adapter.icon().path)
-        .unwrap_or_else(|| LucideIcon::Gauge.asset_path());
-    svg().path(path).size(px(11.)).text_color(rgb(TEXT))
+    crate::ui::provider_mark(id, crate::theme::ui_rem(14.), LucideIcon::Gauge)
 }
 
 fn usage_color(used: i32, stale: bool) -> u32 {

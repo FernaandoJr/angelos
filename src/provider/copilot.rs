@@ -2,7 +2,6 @@
 
 use std::{ffi::OsStr, fs, io, path::Path, process::Command};
 
-use gpui_icons::LucideIcon;
 use gpui_terminal::PtyCommand;
 use serde::Deserialize;
 use serde_json::json;
@@ -36,8 +35,8 @@ impl ProviderAdapter for Copilot {
 
     fn icon(&self) -> IconSource {
         IconSource {
-            path: LucideIcon::Bot.asset_path(),
-            bytes: None,
+            path: "icons/angelos-copilot.svg",
+            bytes: Some(include_bytes!("../../assets/copilot.svg")),
         }
     }
 
