@@ -267,7 +267,10 @@ stageAll = Tout indexer
 commitChanges = Valider
 gitFetch = Récupérer
 gitPush = Pousser
-changedFiles = Fichiers modifiés · { $count }
+changedFiles = { $count ->
+    [one] { $count } fichier modifié
+   *[other] { $count } fichiers modifiés
+    }
 binaryFile = Binaire
 newFile = Nouveau
 gitConflict = Conflit

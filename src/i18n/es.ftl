@@ -267,7 +267,10 @@ stageAll = Preparar todo
 commitChanges = Crear commit
 gitFetch = Obtener cambios
 gitPush = Subir cambios
-changedFiles = Archivos modificados · { $count }
+changedFiles = { $count ->
+    [one] { $count } archivo modificado
+   *[other] { $count } archivos modificados
+    }
 binaryFile = Binario
 newFile = Nuevo
 gitConflict = Conflicto

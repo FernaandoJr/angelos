@@ -267,7 +267,10 @@ stageAll = Stage all
 commitChanges = Commit
 gitFetch = Fetch
 gitPush = Push
-changedFiles = Changed files · { $count }
+changedFiles = { $count ->
+    [one] { $count } changed file
+   *[other] { $count } changed files
+    }
 binaryFile = Binary
 newFile = New
 gitConflict = Conflict
