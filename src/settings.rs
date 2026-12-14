@@ -192,6 +192,9 @@ impl Workspace {
                                         this.settings_search.update(cx, |input, cx| {
                                             input.set_placeholder(translate(language, "searchSettings", None), window, cx);
                                         });
+                                        this.git_commit_message.update(cx, |input, cx| {
+                                            input.set_placeholder(translate(language, "gitCommitMessage", None), window, cx);
+                                        });
                                         this.snippet_name.update(cx, |input, cx| {
                                             input.set_placeholder(translate(language, "snippetName", None), window, cx);
                                         });
@@ -962,6 +965,7 @@ impl Workspace {
     }
 
     pub(crate) fn git_panel_content(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         div().children(self.git_preview.as_ref().map(|(_, _, path, result)| {
             div()
                 .p(spacing::PANEL_INSET)
@@ -973,9 +977,9 @@ impl Workspace {
                         .child(path.display().to_string()),
                 )
                 .child(match result {
-                    None => div().child("Consultando o checkout…"),
+                    None => div().child(crate::i18n::message!(language, "loadingCheckout")),
                     Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.clone())
-                        .child(crate::ui::action_button("retry-git").label("Atualizar").small()
+                        .child(crate::ui::action_button("retry-git").label(crate::i18n::message!(language, "refresh")).small()
                             .on_click(cx.listener(|this, _, window, cx| this.reload_git_preview(window, cx)))),
                     Some(Ok(changes)) => div()
                         .child(
@@ -986,9 +990,9 @@ impl Workspace {
                                 .flex_wrap()
                                 .text_sm()
                                 .child(if changes.branch.detached {
-                                    format!("HEAD destacado · {}", changes.branch.name)
+                                    crate::i18n::message!(language, "detachedHead", branch = changes.branch.name.as_str())
                                 } else if changes.branch.unborn {
-                                    format!("{} · sem commits", changes.branch.name)
+                                    crate::i18n::message!(language, "unbornBranch", branch = changes.branch.name.as_str())
                                 } else {
                                     changes.branch.name.clone()
                                 })
@@ -1002,7 +1006,7 @@ impl Workspace {
                                 }))
                                 .child(
                                     crate::ui::action_button("refresh-worktree")
-                                        .label("Atualizar")
+                                        .label(crate::i18n::message!(language, "refresh"))
                                         .small()
                                         .disabled(self.git_mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1011,12 +1015,15 @@ impl Workspace {
                                 ),
                         )
                         .children(changes.operation.map(|operation| {
-                            div().pt_2().text_sm().child(format!(
-                                "{operation} em andamento. Consulte git status no terminal para concluir ou cancelar."
-                            ))
+                            let operation = match operation {
+                                "rebase-apply" => crate::i18n::message!(language, "gitRebaseApply"),
+                                "sequencer" => crate::i18n::message!(language, "gitSequencer"),
+                                name => name.to_owned(),
+                            };
+                            div().pt_2().text_sm().child(crate::i18n::message!(language, "gitOperationInProgress", operation = operation.as_str()))
                         }))
                         .when(changes.branch.divergence.is_some_and(|(ahead, behind)| ahead > 0 && behind > 0), |row| {
-                            row.child(div().pt_2().text_sm().child("Históricos divergentes. Integre os commits remotos antes do push."))
+                            row.child(div().pt_2().text_sm().child(crate::i18n::message!(language, "divergedHistory")))
                         })
                         .child(div().pt_2().child(Input::new(&self.git_commit_message)))
                         .child(
@@ -1028,7 +1035,7 @@ impl Workspace {
                                 .flex_wrap()
                                 .child(
                                     crate::ui::action_button("stage-all")
-                                        .label("Stage all")
+                                        .label(crate::i18n::message!(language, "stageAll"))
                                         .small()
                                         .disabled(
                                             self.git_mutating
@@ -1044,7 +1051,7 @@ impl Workspace {
                                 )
                                 .child(
                                     crate::ui::action_button("commit-index")
-                                        .label("Commit")
+                                        .label(crate::i18n::message!(language, "commitChanges"))
                                         .small()
                                         .disabled(
                                             self.git_mutating
@@ -1066,7 +1073,7 @@ impl Workspace {
                                 )
                                 .child(
                                     crate::ui::action_button("fetch-worktree")
-                                        .label("Fetch")
+                                        .label(crate::i18n::message!(language, "gitFetch"))
                                         .small()
                                         .disabled(self.git_mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1079,7 +1086,7 @@ impl Workspace {
                                 )
                                 .child(
                                     crate::ui::action_button("push-worktree")
-                                        .label("Push")
+                                        .label(crate::i18n::message!(language, "gitPush"))
                                         .small()
                                         .disabled(
                                             self.git_mutating || changes.branch.upstream.is_none(),
@@ -1100,7 +1107,7 @@ impl Workspace {
                                 .border_color(rgb(BORDER))
                                 .text_xs()
                                 .text_color(rgb(MUTED))
-                                .child(format!("Arquivos alterados · {}", changes.files.len())),
+                                .child(crate::i18n::message!(language, "changedFiles", count = changes.files.len() as f64)),
                         )
                         .children(changes.files.iter().enumerate().map(|(index, file)| {
                             let stage = file.path.clone();
@@ -1124,22 +1131,22 @@ impl Workspace {
                                         this.filter_git_diff(Some(diff.clone()), window, cx);
                                     })))
                                 .when_some(file.stats, |row, stats| match stats {
-                                    crate::git::LineStats::Binary => row.child(div().text_xs().text_color(rgb(MUTED)).child("Binário")),
+                                    crate::git::LineStats::Binary => row.child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "binaryFile"))),
                                     crate::git::LineStats::Text(added, removed) => row
                                         .when(added > 0, |row| row.child(div().text_xs().text_color(rgb(crate::theme::SUCCESS)).child(format!("+{added}"))))
                                         .when(removed > 0, |row| row.child(div().text_xs().text_color(rgb(ERROR)).child(format!("-{removed}")))),
                                 })
                                 .when(file.untracked, |row| {
-                                    row.child(div().text_xs().text_color(rgb(MUTED)).child("Novo"))
+                                    row.child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "newFile")))
                                 })
                                 .when(file.conflicted, |row| {
                                     row.child(
-                                        div().text_xs().text_color(rgb(ERROR)).child("Conflito"),
+                                        div().text_xs().text_color(rgb(ERROR)).child(crate::i18n::message!(language, "gitConflict")),
                                     )
                                 })
                                 .when(file.unstaged, |row| {
                                     row.child(
-                                        crate::ui::icon_control(("stage-file", index), LucideIcon::Plus, "Stage").tooltip("Stage")
+                                        crate::ui::icon_control(("stage-file", index), LucideIcon::Plus, crate::i18n::message!(language, "stageFile")).tooltip(crate::i18n::message!(language, "stageFile"))
                                             .small()
                                             .disabled(self.git_mutating)
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1153,7 +1160,7 @@ impl Workspace {
                                 })
                                 .when(file.staged, |row| {
                                     row.child(
-                                        crate::ui::icon_control(("unstage-file", index), LucideIcon::Minus, "Unstage").tooltip("Unstage")
+                                        crate::ui::icon_control(("unstage-file", index), LucideIcon::Minus, crate::i18n::message!(language, "unstageFile")).tooltip(crate::i18n::message!(language, "unstageFile"))
                                             .small()
                                             .disabled(self.git_mutating)
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1179,11 +1186,11 @@ impl Workspace {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .child(format!("Diff · {}", path.display())),
+                                        .child(crate::i18n::message!(language, "fileDiff", path = path.to_string_lossy().into_owned())),
                                 )
                                 .child(
                                     crate::ui::action_button("show-all-git-diffs")
-                                        .label("Todos os arquivos")
+                                        .label(crate::i18n::message!(language, "allFiles"))
                                         .small()
                                         .disabled(self.git_mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1193,15 +1200,15 @@ impl Workspace {
                         }))
                         .children(
                             [
-                                ("Staged", changes.staged.as_str()),
-                                ("Unstaged", changes.unstaged.as_str()),
+                                (crate::i18n::message!(language, "stagedFiles"), changes.staged.as_str()),
+                                (crate::i18n::message!(language, "unstagedFiles"), changes.unstaged.as_str()),
                             ]
                             .into_iter()
                             .map(|(label, text)| {
                                 div().py_2().child(div().child(label)).child(
                                     div().text_sm().font_family("monospace").child(
                                         if text.is_empty() {
-                                            "Sem alterações".into()
+                                            crate::i18n::message!(language, "noChanges")
                                         } else {
                                             text.to_owned()
                                         },

@@ -388,11 +388,11 @@ fn parse_changed_files(records: &[u8]) -> io::Result<Vec<ChangedFile>> {
 fn pending_operation(git_dir: &Path) -> io::Result<Option<&'static str>> {
     for (marker, operation) in [
         ("rebase-merge", "Rebase"),
-        ("rebase-apply", "Rebase ou aplicação de patches"),
+        ("rebase-apply", "rebase-apply"),
         ("MERGE_HEAD", "Merge"),
         ("CHERRY_PICK_HEAD", "Cherry-pick"),
         ("REVERT_HEAD", "Revert"),
-        ("sequencer", "Sequência de commits"),
+        ("sequencer", "sequencer"),
         ("BISECT_START", "Bisect"),
     ] {
         if git_dir.join(marker).try_exists()? {

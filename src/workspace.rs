@@ -248,7 +248,10 @@ impl Workspace {
         let account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
         let rename_account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
         let git_commit_message =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Mensagem do commit"));
+            cx.new(|cx| {
+                let language = crate::i18n::Language::resolve(layout.language);
+                InputState::new(window, cx).placeholder(crate::i18n::message!(language, "gitCommitMessage"))
+            });
         let clone_inputs = ["URL do repositório", "Nome da pasta"]
             .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
         let project_preferences_inputs = [
