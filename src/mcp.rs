@@ -5,7 +5,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use crate::diagnostics;
+use crate::{
+    diagnostics,
+    provider::{Capability, DelegationTarget},
+};
 use serde_json::{Value, json};
 
 pub fn serve() -> io::Result<()> {
@@ -29,11 +32,11 @@ pub fn serve() -> io::Result<()> {
             Some("ping") => json!({}),
             Some("tools/list") => json!({"tools": [
                 {"name":"list_agents","description":"List other Angelos agents, availability and current conversation, repository and branch. Pass the returned thread_id when delegating to that conversation.","inputSchema":{"type":"object","properties":{}}},
-                {"name":"get_usage","description":"Read Codex usage for all Angelos profiles (including yourself), or only your own. Reports limit windows, resets, snapshot freshness and current-conversation tokens. Refreshes missing or stale limits by default.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
+                {"name":"get_usage","description":"Read provider usage for all Angelos profiles (including yourself), or only your own; profiles whose provider reports no usage say so. Reports limit windows, resets, snapshot freshness and current-conversation tokens. Refreshes missing or stale limits by default.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
                 {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["agent","message"]}},
                 {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
-                {"name":"send_to_agent","description":"Send a task to another Angelos agent using its configured Codex account and wait for its response.","inputSchema":{
+                {"name":"send_to_agent","description":"Send a task to another Angelos agent using its configured provider account and wait for its response.","inputSchema":{
                     "type":"object",
                     "properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
                     "required":["agent","message"]
@@ -78,6 +81,10 @@ enum State {
 pub(crate) struct DelegationControl(Mutex<State>);
 
 impl DelegationControl {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(State::Pending))
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|error| error.into_inner())
     }
@@ -106,7 +113,7 @@ impl DelegationControl {
         *self.state() = State::Running(turn.into());
     }
 
-    fn cancel(&self) -> io::Result<()> {
+    pub(crate) fn cancel(&self) -> io::Result<()> {
         let mut state = self.state();
         match *state {
             State::Pending | State::Queued => {
@@ -208,9 +215,9 @@ fn queue_delegation(
     let agent = argument(params, "agent")?.to_owned();
     let body = argument(params, "message")?.to_owned();
     let (source, destination) = resolve_destination(params)?;
-    let thread = destination.thread.clone();
+    let thread = destination.conversation().to_owned();
     let trace = uuid::Uuid::new_v4().to_string();
-    let control = Arc::new(DelegationControl(Mutex::new(State::Pending)));
+    let control = Arc::new(DelegationControl::new());
     let sender = source.name.clone();
     let source_id = source.id.clone();
     let request_id = id.clone();
@@ -224,7 +231,7 @@ fn queue_delegation(
                 "rpc_id": request_id, "tool": "queue_delegation", "sender": source_id,
                 "recipient": recipient, "message_bytes": body.len()
             }));
-            let result = crate::live::send_to(destination, &sender, &body, Some(&control));
+            let result = destination.send(&sender, &body, Some(&control));
             diagnostics::event("mcp.result", json!({
                 "rpc_id": request_id, "ok": result.is_ok(), "elapsed_ms": started.elapsed().as_millis(),
                 "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))
@@ -294,18 +301,34 @@ fn audited_invoke(id: &Value, params: &Value) -> io::Result<String> {
 
 fn participants() -> io::Result<(crate::accounts::Account, Vec<crate::accounts::Account>)> {
     let home = env::var_os("ANGELOS_AGENT")
-        .ok_or_else(|| io::Error::other("Execute pela sessão Codex aberta no Angelos."))?;
+        .ok_or_else(|| io::Error::other("Execute pela sessão aberta no Angelos."))?;
     let mut agents = crate::accounts::accounts()?;
     let index = agents
         .iter()
-        .position(|agent| agent.home.as_os_str() == home)
+        .position(|agent| agent.home == std::path::Path::new(&home))
         .ok_or_else(|| io::Error::other("Perfil de origem não encontrado."))?;
     Ok((agents.remove(index), agents))
 }
 
+/// The open conversation of `agent`, or why it cannot receive delegations.
+fn capture_target(agent: &crate::accounts::Account) -> io::Result<Box<dyn DelegationTarget>> {
+    capture_target_in(crate::provider::registry(), agent)
+}
+
+pub(crate) fn capture_target_in(
+    registry: &crate::provider::Registry,
+    agent: &crate::accounts::Account,
+) -> io::Result<Box<dyn DelegationTarget>> {
+    registry
+        .require(&agent.provider, Capability::Delegation)?
+        .delegation()
+        .ok_or_else(|| io::Error::other("Delegação indisponível."))?
+        .capture(&agent.home)
+}
+
 fn resolve_destination(
     params: &Value,
-) -> io::Result<(crate::accounts::Account, crate::live::Destination)> {
+) -> io::Result<(crate::accounts::Account, Box<dyn DelegationTarget>)> {
     let name = argument(params, "agent")?;
     let (sender, agents) = participants()?;
     let mut matches = agents.iter().filter(|agent| agent.name == name);
@@ -315,17 +338,17 @@ fn resolve_destination(
     if matches.next().is_some() {
         return Err(io::Error::other("Mais de um agente tem esse nome."));
     }
-    let destination = crate::live::Destination::capture(&target.home)?;
+    let destination = capture_target(target)?;
     let expected = params["arguments"]
         .get("thread_id")
         .map(|_| argument(params, "thread_id"))
         .transpose()?;
-    destination.check_thread(expected)?;
+    destination.check_conversation(expected)?;
     Ok((sender, destination))
 }
 
 fn get_usage(params: &Value) -> io::Result<String> {
-    use crate::{live::Destination, usage};
+    use crate::usage;
 
     let args = &params["arguments"];
     let own_only = match args.get("scope").and_then(Value::as_str) {
@@ -350,9 +373,25 @@ fn get_usage(params: &Value) -> io::Result<String> {
     let agents = std::iter::once(sender).chain(others.into_iter().filter(|_| !own_only));
     let rows: Vec<_> = agents
         .map(|agent| {
-            let destination = Destination::capture(&agent.home).ok();
-            let thread = destination.as_ref().map(|target| target.thread.as_str());
-            let mut snapshot = usage::read(&agent.home, thread);
+            let adapter = crate::provider::registry().resolve(&agent.provider);
+            let source = adapter.as_ref().ok().and_then(|adapter| adapter.usage());
+            let Some(source) = source else {
+                // Report why instead of an empty row that looks like missing data.
+                let unavailable = match adapter {
+                    Ok(adapter) => adapter.unsupported(Capability::Usage),
+                    Err(error) => error,
+                };
+                return json!({
+                    "agent": agent.name,
+                    "provider": agent.provider,
+                    "is_self": agent.id == sender_id,
+                    "usage_supported": false,
+                    "unavailable_reason": unavailable.to_string(),
+                });
+            };
+            let mut thread = source.usage_conversation(&agent.home);
+            let mut session_open = thread.is_some() || source.session_open(&agent.home);
+            let mut snapshot = usage::read(&agent.home, thread.as_deref());
             let mut refresh_failed = false;
             if refresh
                 && snapshot
@@ -360,13 +399,22 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     .as_ref()
                     .is_none_or(|limits| limits.stale(usage::now()))
             {
-                refresh_failed = usage::refresh(&agent.home, true).is_err();
-                snapshot = usage::read(&agent.home, thread);
+                let result = if session_open {
+                    source.refresh_open_session(&agent.home, true)
+                } else {
+                    source.refresh_closed_profile(&agent.home, true)
+                };
+                refresh_failed = result.is_err();
+                thread = source.usage_conversation(&agent.home);
+                session_open = thread.is_some() || source.session_open(&agent.home);
+                snapshot = usage::read(&agent.home, thread.as_deref());
             }
             json!({
                 "agent": agent.name,
+                "provider": agent.provider,
+                "usage_supported": true,
                 "is_self": agent.id == sender_id,
-                "session_open": destination.is_some(),
+                "session_open": session_open,
                 "thread_id": thread,
                 "limits": snapshot.limits.as_ref().map(|limits| limits.report(usage::now())),
                 "refresh_failed": refresh_failed,
@@ -385,9 +433,27 @@ fn invoke(params: &Value) -> io::Result<String> {
             let rows = agents
                 .into_iter()
                 .map(|agent| {
-                    let context = crate::live::Destination::capture(&agent.home)
-                        .and_then(|dest| dest.context());
-                    let mut row = json!({"agent":agent.name, "available":context.is_ok()});
+                    let registry = crate::provider::registry();
+                    let context = capture_target(&agent).and_then(|target| target.context());
+                    let mut row = json!({
+                        "agent": agent.name,
+                        "provider": agent.provider,
+                        "available": context.is_ok(),
+                        "can_use_angelos_mcp": registry.supports(&agent.provider, Capability::McpTools),
+                    });
+                    // A structured reason tells the caller the agent cannot take delegations.
+                    if let Err(error) = &context {
+                        let reason = crate::provider::unavailable_in(error)
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| "O agente não tem uma conversa disponível para receber delegações.".into());
+                        row["unavailable_reason"] = json!(reason);
+                        if let Some(id) = registry.resolve(&agent.provider).ok()
+                            .and_then(|adapter| adapter.usage())
+                            .and_then(|source| source.usage_conversation(&agent.home))
+                        {
+                            row["thread_id"] = json!(id);
+                        }
+                    }
                     if let Ok(Value::Object(context)) = context {
                         row.as_object_mut().unwrap().extend(context);
                     }
@@ -399,8 +465,8 @@ fn invoke(params: &Value) -> io::Result<String> {
         Some("send_to_agent") => {
             let body = argument(params, "message")?;
             let (sender, destination) = resolve_destination(params)?;
-            let thread = destination.thread.clone();
-            let messages = crate::live::send_to(destination, &sender.name, body, None)?;
+            let thread = destination.conversation().to_owned();
+            let messages = destination.send(&sender.name, body, None)?;
             if messages.is_empty() {
                 return Err(io::Error::other("O agente terminou sem resposta."));
             }

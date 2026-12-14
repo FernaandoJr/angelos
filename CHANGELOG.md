@@ -2,14 +2,34 @@
 
 ## Unreleased
 
-- Adjust a focused terminal with Ctrl+Plus, Ctrl+Minus, and Ctrl+0. Each split pane keeps its own font zoom until it closes.
-- Set persistent interface zoom in Appearance. The same shortcuts adjust the interface when focus is outside a terminal.
+## v0.1.0
 
-- Configure prompt input capabilities per CLI. Codex supports multiline input and can insert dropped file paths or paths to temporary clipboard images.
-- Search terminal output as you type, with case sensitivity, regular expressions, and keyboard navigation.
-- Split terminals beside or below the current pane, switch focus with a shortcut, and expand one pane temporarily.
-- Save commands and prompts globally or per project and insert them from the terminal context menu.
-- Queue input for each PTY off the UI thread. Terminal settings also offer optional OSC 52 clipboard writes.
+Angelos now brings six coding-agent CLIs into one workspace, with account management in **Settings > Providers**.
+
+### Added
+
+- **Claude Code.** Sign in through the browser, resume a saved conversation in its workspace, and delegate tasks through Angelos MCP. Angelos can install Claude Code from Settings on Windows and Linux.
+- **OpenCode.** Connect through the native CLI, resume saved conversations, and receive delegated work in the conversation already open in the terminal. Angelos can report conversation tokens supplied by OpenCode.
+- **Grok Build preview.** Sign in through the browser, resume a conversation, and view the subscription quota and reset time reported by Grok.
+- **GitHub Copilot CLI preview.** Sign in through GitHub, resume conversations, and view conversation token counts.
+- **Google Antigravity preview.** Connect through the CLI with profile-scoped MCP registration. Authenticated session resume and model-initiated MCP calls are pending validation.
+
+### Improved
+
+- **Provider settings.** Provider cards show capabilities, documentation, and expandable accounts. Add accounts in a dialog, rename them inline, and check a profile from its header. Email addresses appear for providers that report them.
+- **Local account removal.** A confirmation dialog displays progress while Angelos removes the selected local profile, including stored credentials, conversations, and account preferences.
+- **Usage popover.** Switch between remaining and used quota in the header, or open Provider settings through **Manage accounts**.
+- **Zoom.** Set interface and terminal zoom directly with numeric inputs or adjust them in 10-percentage-point steps.
+
+### Fixed
+
+- **Codex five-hour windows.** When enabled, the automatic check can start an idle window in the background at startup or during use, including with the account's chat closed. It checks the current quota before sending.
+- **Workspace terminal paths.** Terminal processes use native paths, avoiding verbose Windows and PowerShell path prefixes.
+- **Terminal rendering.** Adjacent cells share pixel-aligned edges, reducing gaps and uneven vertical bars at fractional scaling.
+
+### Provider preview notes
+
+Codex and OpenCode can receive delegations in an open conversation. Claude Code, Grok Build, and Copilot CLI can send through Angelos MCP. Independent subscription quotas for the new connectors still need two-account validation.
 
 ## v0.0.3
 

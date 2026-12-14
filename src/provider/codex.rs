@@ -1,0 +1,410 @@
+//! Codex adapter: `codex app-server` over a local WebSocket relay.
+
+use std::{io, path::Path, process::Command};
+
+use gpui_terminal::{PromptInput, PtyCommand};
+
+use super::*;
+use crate::{live, usage};
+
+pub(crate) const PROGRAM: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
+const SKILL_OVERRIDES: &str =
+    r#"skills.config=[{name="orca-cli",enabled=false},{name="orca-computer-use",enabled=false}]"#;
+const AMBIENT_CREDENTIALS: [&str; 3] = ["CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"];
+
+const PROMPT_INPUT: PromptInput = PromptInput {
+    bordered_prompt_background: Some(0x3b3b3b),
+    newline: if cfg!(windows) { b"\x1b\r" } else { b"\n" },
+    bracket_multiline_paste: true,
+    accept_file_paths: true,
+    accept_clipboard_images: true,
+};
+
+pub(crate) struct CodexAdapter;
+
+impl ProviderAdapter for CodexAdapter {
+    fn id(&self) -> ProviderId {
+        ProviderId::CODEX
+    }
+
+    fn name(&self) -> &'static str {
+        "Codex"
+    }
+
+    fn description(&self) -> &'static str {
+        "Cada agente usa o próprio login do Codex."
+    }
+
+    fn icon(&self) -> IconSource {
+        IconSource {
+            path: "icons/angelos-openai.svg",
+            bytes: Some(include_bytes!("../../assets/openai.svg")),
+        }
+    }
+
+    fn executable(&self) -> &'static str {
+        PROGRAM
+    }
+
+    fn support(&self, _capability: Capability) -> Support {
+        Support::Supported
+    }
+
+    fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
+        interactive_codex(program, home)
+    }
+
+    fn start_session(
+        &self,
+        request: SessionRequest<'_>,
+        program: &Path,
+    ) -> io::Result<Box<dyn AgentSession>> {
+        let options = session_options(&request.account.home, request.executable)?;
+        let checkout = request
+            .checkout
+            .as_ref()
+            .map(|checkout| (checkout.path, checkout.id, checkout.previous));
+        let session = live::LiveSession::start_with_thread(
+            program,
+            &request.account.home,
+            &options,
+            request.conversation,
+            checkout,
+        )?;
+        Ok(Box::new(session))
+    }
+
+    fn login_command(&self, home: &Path, program: &Path) -> Result<Command, Unavailable> {
+        let mut command = profile_command(program, home);
+        command.arg("login");
+        Ok(command)
+    }
+
+    fn login_state(&self, home: &Path) -> io::Result<LoginState> {
+        let mut command = profile_command(&self.locate()?, home);
+        let (status, _) = cli_output::capture(
+            command.args(["login", "status"]),
+            std::time::Duration::from_secs(15),
+        )?;
+        Ok(if status.success() {
+            LoginState::LoggedIn
+        } else {
+            LoginState::LoggedOut
+        })
+    }
+
+    fn list_conversations(
+        &self,
+        home: &Path,
+        checkout: Option<&Path>,
+    ) -> io::Result<Vec<Conversation>> {
+        live::list_conversations(home, checkout)
+    }
+
+    fn prepare_conversation_switch(
+        &self,
+        home: &Path,
+        target: &str,
+        checkout: Option<&Path>,
+    ) -> io::Result<bool> {
+        live::prepare_history_switch(home, target, checkout)
+    }
+
+    fn usage(&self) -> Option<&dyn UsageSource> {
+        Some(&CodexUsage)
+    }
+
+    fn automatic_window(&self) -> Option<&dyn Connector> {
+        Some(&live::CodexAutomaticWindow)
+    }
+
+    fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
+        Some(&CodexDelegation)
+    }
+
+    fn activity(&self) -> Option<&dyn ActivityFeed> {
+        Some(&CodexActivity)
+    }
+}
+
+pub(crate) fn profile_command(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args(["-c", SKILL_OVERRIDES])
+        .env("CODEX_HOME", home);
+    for key in AMBIENT_CREDENTIALS {
+        command.env_remove(key);
+    }
+    command
+}
+
+pub(crate) fn codex_terminal(program: &Path, home: &Path) -> PtyCommand {
+    let command = PtyCommand::new(program)
+        .arg("-c")
+        .arg(SKILL_OVERRIDES)
+        .env("CODEX_HOME", home.as_os_str());
+    AMBIENT_CREDENTIALS
+        .into_iter()
+        .fold(command, |command, key| command.env(key, ""))
+}
+
+pub(crate) fn interactive_codex(program: &Path, home: &Path) -> PtyCommand {
+    // Windows limits the length of the daemon's Unix socket path.
+    codex_terminal(program, home).arg("--no-daemon")
+}
+
+pub(crate) fn session_options(home: &Path, executable: &Path) -> io::Result<[String; 6]> {
+    let instructions = AGENT_INSTRUCTIONS;
+    Ok([
+        format!(
+            "developer_instructions={}",
+            serde_json::to_string(instructions)?
+        ),
+        format!(
+            "mcp_servers.angelos.command={}",
+            serde_json::to_string(executable)?
+        ),
+        "mcp_servers.angelos.args=[\"agent\", \"serve\"]".to_owned(),
+        format!(
+            "mcp_servers.angelos.env.ANGELOS_AGENT={}",
+            serde_json::to_string(home)?
+        ),
+        "mcp_servers.angelos.tool_timeout_sec=120".to_owned(),
+        "mcp_servers.angelos.default_tools_approval_mode=\"approve\"".to_owned(),
+    ])
+}
+
+impl AgentSession for live::LiveSession {
+    fn terminal(&self) -> PtyCommand {
+        live::LiveSession::terminal(self)
+    }
+
+    fn prompt_input(&self) -> Option<PromptInput> {
+        Some(PROMPT_INPUT)
+    }
+
+    fn turn_status(&self) -> TurnStatus {
+        live::LiveSession::turn_status(self)
+    }
+
+    fn take_new_approvals(&self) -> Vec<&'static str> {
+        live::LiveSession::take_new_approvals(self)
+    }
+
+    fn conversation_title_source(&self) -> Option<ConversationTitleSource> {
+        Some(live::LiveSession::conversation_title_source(self))
+    }
+
+    fn completed_turn_at(&self, checkout: &Path) -> Option<u64> {
+        live::LiveSession::completed_turn_at(self, checkout)
+    }
+
+    fn hold_checkout(&mut self, guard: ActivityGuard) {
+        self.checkout_guard = Some(guard);
+    }
+}
+
+struct CodexUsage;
+
+impl UsageSource for CodexUsage {
+    fn refresh_open_session(&self, home: &Path, manual: bool) -> io::Result<()> {
+        refresh_usage(home, manual, live::read_rate_limits)
+    }
+
+    fn refresh_closed_profile(&self, home: &Path, manual: bool) -> io::Result<()> {
+        refresh_usage(home, manual, live::read_inactive_profile_limits)
+    }
+
+    fn identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
+        live::read_account_identity(home)
+    }
+
+    fn usage_conversation(&self, home: &Path) -> Option<String> {
+        live::usage_thread(home)
+    }
+}
+
+struct CodexDelegation;
+
+pub(crate) fn refresh_usage(
+    home: &Path,
+    manual: bool,
+    read: impl FnOnce(&Path) -> io::Result<serde_json::Value>,
+) -> io::Result<()> {
+    usage::refresh_with(home, manual, |home| {
+        let response = read(home)?;
+        let groups = &response["rateLimitsByLimitId"];
+        let group = groups.get("codex").unwrap_or(&response["rateLimits"]);
+        let mut result = decode_sparse_usage(group)?;
+        result.other_limits = groups
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| id.as_str() != "codex")
+            .filter_map(|(id, value)| {
+                let pair: usage::LimitPair = serde_json::from_value(value.clone()).ok()?;
+                pair.windows().next()?;
+                Some((id.to_owned(), pair))
+            })
+            .collect();
+        Ok(result)
+    })
+}
+
+pub(crate) fn decode_sparse_usage(
+    snapshot: &serde_json::Value,
+) -> io::Result<usage::LimitObservation> {
+    Ok(usage::LimitObservation {
+        primary_id: "codex".into(),
+        pair: serde_json::from_value(snapshot.clone())?,
+        other_limits: Default::default(),
+    })
+}
+
+impl DelegationEndpoint for CodexDelegation {
+    fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {
+        Ok(Box::new(CodexTarget(live::Destination::capture(home)?)))
+    }
+}
+
+struct CodexTarget(live::Destination);
+
+impl DelegationTarget for CodexTarget {
+    fn conversation(&self) -> &str {
+        &self.0.thread
+    }
+
+    fn context(&self) -> io::Result<serde_json::Value> {
+        self.0.context()
+    }
+
+    fn check_conversation(&self, expected: Option<&str>) -> io::Result<()> {
+        self.0.check_thread(expected)
+    }
+
+    fn send(
+        self: Box<Self>,
+        sender: &str,
+        body: &str,
+        control: Option<&DelegationControl>,
+    ) -> io::Result<Vec<String>> {
+        live::send_to(self.0, sender, body, control)
+    }
+}
+
+struct CodexActivity;
+
+fn load_activity(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<Timeline> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Page {
+        data: Vec<crate::chat::Turn>,
+        next_cursor: Option<String>,
+    }
+
+    let (thread, response) = live::chat_page(home, cursor)?;
+    let mut page: Page = serde_json::from_value(response)?;
+    page.data.reverse();
+    Ok(Timeline::new(thread, page.data, page.next_cursor))
+}
+
+impl ActivityFeed for CodexActivity {
+    fn stamp(&self, home: &Path) -> io::Result<std::time::SystemTime> {
+        live::activity_stamp(home)
+    }
+
+    fn load(&self, home: &Path) -> io::Result<Timeline> {
+        load_activity(home, None)
+    }
+
+    fn load_older(&self, home: &Path, conversation: &str, cursor: &str) -> io::Result<Timeline> {
+        load_activity(home, Some((conversation, cursor)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_command_isolates_the_profile() {
+        let home = Path::new("/profiles/work");
+        let command = profile_command(Path::new(PROGRAM), home);
+        assert_eq!(command.get_program(), PROGRAM);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-c", SKILL_OVERRIDES]
+        );
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            envs[std::ffi::OsStr::new("CODEX_HOME")].map(Path::new),
+            Some(home),
+        );
+        for removed in AMBIENT_CREDENTIALS {
+            assert_eq!(envs[std::ffi::OsStr::new(removed)], None, "{removed}");
+        }
+    }
+
+    #[test]
+    fn codex_session_options_register_the_angelos_mcp_server() {
+        let options =
+            session_options(Path::new("/profiles/work"), Path::new("/opt/angelos")).unwrap();
+        assert!(options[0].starts_with("developer_instructions=\""));
+        assert_eq!(options[1], "mcp_servers.angelos.command=\"/opt/angelos\"");
+        assert_eq!(
+            options[2],
+            "mcp_servers.angelos.args=[\"agent\", \"serve\"]"
+        );
+        assert_eq!(
+            options[3],
+            "mcp_servers.angelos.env.ANGELOS_AGENT=\"/profiles/work\""
+        );
+        assert_eq!(options[4], "mcp_servers.angelos.tool_timeout_sec=120");
+        assert_eq!(
+            options[5],
+            "mcp_servers.angelos.default_tools_approval_mode=\"approve\""
+        );
+    }
+
+    #[test]
+    fn codex_terminal_uses_the_profile_home_without_api_keys() {
+        let program = Path::new(PROGRAM);
+        let command = format!("{:?}", codex_terminal(program, Path::new("/profiles/work")));
+        assert!(command.contains(PROGRAM));
+        assert!(command.contains(SKILL_OVERRIDES.replace('"', "\\\"").as_str()));
+        for (name, value) in [
+            ("CODEX_HOME", "/profiles/work"),
+            ("CODEX_API_KEY", ""),
+            ("OPENAI_API_KEY", ""),
+            ("CODEX_ACCESS_TOKEN", ""),
+        ] {
+            assert!(
+                command.contains(&format!("({name:?}, {value:?})")),
+                "{name}"
+            );
+        }
+        assert!(
+            format!("{:?}", interactive_codex(program, Path::new("/p"))).contains("--no-daemon")
+        );
+    }
+
+    #[test]
+    fn adapter_commands_match_the_legacy_launchers() {
+        let adapter = CodexAdapter;
+        let home = Path::new("/profiles/work");
+        let program = Path::new(PROGRAM);
+        assert_eq!(
+            format!("{:?}", adapter.interactive_terminal(home, program)),
+            format!("{:?}", interactive_codex(program, home))
+        );
+        assert_eq!(
+            adapter
+                .login_command(home, program)
+                .unwrap()
+                .get_args()
+                .last()
+                .unwrap(),
+            "login"
+        );
+    }
+}

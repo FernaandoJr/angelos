@@ -9,6 +9,130 @@ use std::{
 
 #[test]
 fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("codex")
+}
+
+#[test]
+fn claude_can_delegate_to_codex_and_is_reported_as_unavailable_for_inbound_tasks()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("claude")
+}
+
+#[test]
+fn opencode_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("opencode")
+}
+
+#[test]
+fn grok_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("grok-build")
+}
+
+#[test]
+fn copilot_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("github-copilot")
+}
+
+#[test]
+fn copilot_mcp_reports_live_session_tokens_without_account_limits()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let home = fixture
+        .path()
+        .join(if cfg!(windows) { "Angelos" } else { "angelos" })
+        .join("accounts")
+        .join("copilot");
+    let id = uuid::Uuid::new_v4().to_string();
+    let session = home.join("session-state").join(&id);
+    fs::create_dir_all(&session)?;
+    fs::write(
+        home.join("account.json"),
+        json!({
+            "name": "Copilot fixture", "home": home, "provider": "github-copilot"
+        })
+        .to_string(),
+    )?;
+    fs::write(home.join("angelos-copilot-active-session"), &id)?;
+    fs::write(
+        session.join("events.jsonl"),
+        json!({
+            "type": "session.usage_record",
+            "data": {"usage": {"inputTokens": 21, "outputTokens": 4, "cacheReadTokens": 6}}
+        })
+        .to_string(),
+    )?;
+    let lock = fs::File::create(home.join("angelos-session.lock"))?;
+    lock.try_lock()?;
+    let observer = home.with_file_name("observer");
+    fs::create_dir(&observer)?;
+    fs::write(
+        observer.join("account.json"),
+        json!({
+            "name": "Observer", "home": observer, "provider": "codex"
+        })
+        .to_string(),
+    )?;
+    let data_variable = if cfg!(windows) {
+        "LOCALAPPDATA"
+    } else {
+        "XDG_DATA_HOME"
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(data_variable, fixture.path())
+        .env("ANGELOS_AGENT", home.parent().unwrap().join("./copilot"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+        "params":{"name":"get_usage","arguments":{"scope":"self"}}})
+    )?;
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line)?;
+    drop(input);
+    assert!(child.wait()?.success());
+    let response: Value = serde_json::from_str(&line)?;
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let report: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
+    let row = &report["profiles"][0];
+    assert_eq!(report["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(row["is_self"], true);
+    assert_eq!(row["session_open"], true);
+    assert_eq!(row["thread_id"], id);
+    assert_eq!(row["conversation_tokens"]["total"]["totalTokens"], 25);
+    assert!(row["limits"].is_null());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(data_variable, fixture.path())
+        .env("ANGELOS_AGENT", &observer)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({
+            "jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_agents"}
+        })
+    )?;
+    let output = child.wait_with_output()?;
+    let reply: Value = serde_json::from_slice(&output.stdout)?;
+    let report: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(report[0]["thread_id"], id);
+    assert_eq!(report[0]["available"], false);
+    assert_eq!(report[0]["can_use_angelos_mcp"], true);
+    assert!(report[0]["unavailable_reason"].is_string());
+    Ok(())
+}
+
+fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
     let data = fixture
         .path()
@@ -16,11 +140,17 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
     let accounts = data.join("accounts");
     let sender = accounts.join("sender");
     let receiver = accounts.join("receiver");
-    for home in [&sender, &receiver] {
+    let claude_target = accounts.join("z-claude");
+    for (home, provider) in [
+        (&sender, sender_provider),
+        (&receiver, "codex"),
+        (&claude_target, "claude"),
+    ] {
         fs::create_dir_all(home)?;
         fs::write(
             home.join("account.json"),
-            json!({"name":home.file_name().unwrap().to_str(), "home":home}).to_string(),
+            json!({"name":home.file_name().unwrap().to_str(), "home":home, "provider": provider})
+                .to_string(),
         )?;
     }
     let repo = fixture.path().join("repo");
@@ -49,6 +179,9 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
                     "last":{"inputTokens":6,"cachedInputTokens":2,"outputTokens":4,"reasoningOutputTokens":1,"totalTokens":10},
                     "modelContextWindow":128000}
     }).to_string())?;
+    let switched_during_refresh = sender_provider == "opencode";
+    let active_thread = receiver.join("active-thread");
+    let thread_to_switch = active_thread.clone();
     let server = std::thread::spawn(move || {
         for _ in 0..3 {
             let (socket, _) = listener.accept().unwrap();
@@ -60,6 +193,9 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
                 let request: Value =
                     serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
                 let method = request["method"].as_str().unwrap();
+                if switched_during_refresh && method == "account/rateLimits/read" {
+                    fs::write(&thread_to_switch, "switched").unwrap();
+                }
                 let reply = match method {
                     "initialize" => json!({}),
                     "initialized" => continue,
@@ -122,10 +258,30 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
     assert_eq!(own["agent"], "sender");
     assert_eq!(own["is_self"], true);
     assert!(own["limits"].is_null());
-    assert_eq!(own["refresh_failed"], true);
+    let usage_supported = matches!(
+        sender_provider,
+        "codex" | "grok-build" | "github-copilot" | "opencode"
+    );
+    assert_eq!(own["usage_supported"], usage_supported, "{own}");
+    if usage_supported {
+        assert_eq!(
+            own["refresh_failed"],
+            matches!(sender_provider, "codex" | "grok-build")
+        );
+    } else {
+        assert!(own["unavailable_reason"].is_string());
+    }
+    assert_eq!(usage["profiles"][2]["usage_supported"], false);
     let other = &usage["profiles"][1];
     assert_eq!(other["agent"], "receiver");
-    assert_eq!(other["thread_id"], "current");
+    if switched_during_refresh {
+        assert_eq!(other["thread_id"], "switched");
+        assert!(other["conversation_tokens"].is_null());
+        fs::write(active_thread, "current")?;
+    } else {
+        assert_eq!(other["thread_id"], "current");
+        assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
+    }
     assert_eq!(other["limits"]["stale"], false);
     assert_eq!(
         other["limits"]["groups"][0]["windows"][0]["remaining_percent"],
@@ -136,7 +292,6 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
         10080
     );
     assert_eq!(other["limits"]["groups"][1]["limit_id"], "other");
-    assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
     let own = call("get_usage", json!({"scope":"self","refresh":false}));
     assert_eq!(own["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(own["profiles"][0]["is_self"], true);
@@ -144,6 +299,17 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
     assert_eq!(agents[0]["branch"], "topic");
     assert_eq!(agents[0]["agent"], "receiver");
     assert_eq!(agents[0]["thread_id"], "current");
+    assert_eq!(agents[1]["agent"], "z-claude");
+    assert_eq!(agents[1]["can_use_angelos_mcp"], true);
+    assert_eq!(agents[1]["available"], false);
+    assert!(agents[1]["unavailable_reason"].is_string());
+    assert_eq!(
+        call(
+            "send_to_agent",
+            json!({"agent":"z-claude", "message":"test"})
+        )["isError"],
+        true
+    );
     for tool in ["send_to_agent", "queue_delegation"] {
         let stale = call(
             tool,

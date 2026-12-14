@@ -2,30 +2,31 @@ use crate::diagnostics;
 use serde_json::json;
 use std::{env, io, path::PathBuf};
 
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{
+    InputEvent, InputState, NumberInputEvent, NumberStep, StepAction, TextareaState,
+};
 use gpui_kit::*;
 use gpui_terminal::{PtyCommand, PtyTransport, TerminalBuilder, TerminalEvent, TerminalView};
 use uuid::Uuid;
 
 use crate::{
     accounts::{self, Account, AccountId, WorkspaceState},
-    automatic_window::{self, CheckRecord, Connector},
-    chat::{self, Timeline},
-    live::{self, Conversation, LiveSession},
+    automatic_window::{self, CheckRecord},
+    chat::Timeline,
+    live::{self, Conversation},
+    provider::{self, AgentSession, Capability, ProviderId},
     settings::SettingsPage,
     updates::{self, UpdateCheck, UpdateCheckSource},
     usage::{self, ProfileUsage},
 };
 
-const CODEX_PROMPT_INPUT: gpui_terminal::PromptInput = gpui_terminal::PromptInput {
-    bordered_prompt_background: Some(0x3b3b3b),
-    newline: if cfg!(windows) { b"\x1b\r" } else { b"\n" },
-    bracket_multiline_paste: true,
-    accept_file_paths: true,
-    accept_clipboard_images: true,
-};
-
 pub(crate) type Terminal = TerminalView<PtyTransport>;
+
+#[derive(Clone, Copy)]
+enum ZoomSurface {
+    Interface,
+    Terminal,
+}
 
 fn adjusted_zoom(current: u16, step: i8) -> u16 {
     if step == 0 {
@@ -39,7 +40,7 @@ struct CheckoutTerminal {
     project: Uuid,
     checkout: PathBuf,
     directory: PathBuf,
-    _guard: std::fs::File,
+    _guard: crate::projects::ActivityGuard,
 }
 
 actions!(
@@ -78,7 +79,7 @@ pub(crate) struct TerminalSplit {
     pub(crate) direction: SplitDirection,
     pub(crate) ratio: f32,
     pub(crate) expanded: Option<bool>,
-    _guard: Option<std::fs::File>,
+    _guard: Option<crate::projects::ActivityGuard>,
 }
 
 pub(crate) enum AgentState {
@@ -87,7 +88,7 @@ pub(crate) enum AgentState {
     },
     Ready {
         terminal: Entity<Terminal>,
-        live: LiveSession,
+        live: Box<dyn AgentSession>,
         conversation_title: Option<String>,
         turn_status: live::TurnStatus,
         _subscription: Subscription,
@@ -160,7 +161,13 @@ pub(crate) struct Workspace {
     pub(crate) settings_page: Option<SettingsPage>,
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
+    pub(crate) ui_zoom_input: Entity<InputState>,
+    pub(crate) terminal_zoom_input: Entity<InputState>,
     pub(crate) usage_schedule_error: Option<String>,
+    pub(crate) expanded_provider_account: Option<AccountId>,
+    pub(crate) deleting_provider_account: Option<AccountId>,
+    pub(crate) usage_schedule_input: Option<Entity<InputState>>,
+    pub(crate) editing_usage_window_target: bool,
     pub(crate) usage_schedule_history: std::collections::HashMap<AccountId, Vec<CheckRecord>>,
     usage_schedule_running: std::collections::HashSet<AccountId>,
     pub(crate) local_profile_name: Entity<InputState>,
@@ -173,6 +180,7 @@ pub(crate) struct Workspace {
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
+    usage_poll_running: bool,
     usage_manual: bool,
     pub(crate) usage_now: u64,
     pub(crate) inspector: Option<Inspector>,
@@ -196,7 +204,11 @@ pub(crate) struct Workspace {
     pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, String>)>,
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
-    pub(crate) editing: Option<AccountId>,
+    pub(crate) rename_account_name: Entity<InputState>,
+    /// Provider chosen for the account being added.
+    pub(crate) adding_provider: Option<ProviderId>,
+    pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), String>>,
+    pub(crate) installing_cli: std::collections::HashSet<ProviderId>,
     pub(crate) error: Option<String>,
     pub(crate) focus: FocusHandle,
     pub(crate) narrow_sidebar_open: bool,
@@ -234,6 +246,7 @@ impl Workspace {
             ),
         };
         let account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
+        let rename_account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
         let git_commit_message =
             cx.new(|cx| InputState::new(window, cx).placeholder("Mensagem do commit"));
         let clone_inputs = ["URL do repositório", "Nome da pasta"]
@@ -280,6 +293,18 @@ impl Workspace {
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
         let settings_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar configurações"));
+        let mut new_zoom_input = || {
+            cx.new(|cx| {
+                let mut input = InputState::new(window, cx).validate(|value, _| {
+                    value.len() <= 3 && value.bytes().all(|byte| byte.is_ascii_digit())
+                });
+                // Route the stepper through the same zoom logic as the shortcuts.
+                input.set_step(None::<NumberStep>, window, cx);
+                input
+            })
+        };
+        let ui_zoom_input = new_zoom_input();
+        let terminal_zoom_input = new_zoom_input();
         let local_profile_name = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Seu nome");
             input.set_value(layout.local_profile_name.clone(), window, cx);
@@ -363,7 +388,13 @@ impl Workspace {
                 settings_page: None,
                 terminal_font_picker: None,
                 settings_search,
+                ui_zoom_input,
+                terminal_zoom_input,
                 usage_schedule_error: None,
+                expanded_provider_account: None,
+                deleting_provider_account: None,
+                usage_schedule_input: None,
+                editing_usage_window_target: false,
                 usage_schedule_history: Default::default(),
                 usage_schedule_running: Default::default(),
                 local_profile_name,
@@ -380,6 +411,7 @@ impl Workspace {
                 profile_checks: Default::default(),
                 usage: Default::default(),
                 usage_refreshing: false,
+                usage_poll_running: false,
                 usage_manual: false,
                 usage_now: usage::now(),
                 inspector: None,
@@ -409,11 +441,33 @@ impl Workspace {
                 terminals: Vec::new(),
                 account_name,
                 search,
-                editing: None,
+                rename_account_name,
+                adding_provider: None,
+                provider_cli: Default::default(),
+                installing_cli: Default::default(),
                 error,
             }
         });
         entity.update(cx, |this, cx| {
+            for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
+                let input = this.zoom_input(surface).clone();
+                let current = this.zoom_percent(surface, cx);
+                this.set_zoom_percent(surface, current, window, cx);
+                cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let percent = this.entered_zoom_percent(surface, cx);
+                        this.set_zoom_percent(surface, percent, window, cx);
+                    }
+                }).detach();
+                cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                    let step = match event {
+                        NumberInputEvent::Step(StepAction::Decrement) => -1,
+                        NumberInputEvent::Step(StepAction::Increment) => 1,
+                    };
+                    let percent = adjusted_zoom(this.entered_zoom_percent(surface, cx), step);
+                    this.set_zoom_percent(surface, percent, window, cx);
+                }).detach();
+            }
             let zoom_owner = cx.weak_entity();
             cx.intercept_keystrokes(move |event, window, cx| {
                 let Some(step) = crate::welcome::zoom_step(&event.keystroke) else {
@@ -468,6 +522,7 @@ impl Workspace {
             this.schedule_workspace_scans(cx);
             Self::watch_notifications(window, cx).detach();
             this.check_updates(UpdateCheckSource::Startup, window, cx);
+            this.refresh_provider_cli(window, cx);
             if let Some(project) = this
                 .projects
                 .iter()
@@ -487,12 +542,22 @@ impl Workspace {
                 this.start_agent(&id, window, cx);
             }
             for (index, home) in homes.iter().enumerate() {
-                this.open_terminal(
-                    format!("Codex {}", index + 1),
-                    interactive_codex(home),
-                    window,
-                    cx,
-                );
+                let provider = this
+                    .accounts
+                    .iter()
+                    .find(|account| &account.home == home)
+                    .map(|account| account.provider.clone())
+                    .unwrap_or_default();
+                if let Ok(adapter) = provider::registry().resolve(&provider)
+                    && let Ok(program) = adapter.locate()
+                {
+                    this.open_terminal(
+                        format!("{} {}", adapter.name(), index + 1),
+                        adapter.interactive_terminal(home, &program),
+                        window,
+                        cx,
+                    );
+                }
             }
             if this.active.is_none() {
                 this.focus.focus(window, cx);
@@ -553,7 +618,7 @@ impl Workspace {
                         for kind in approvals {
                             let name = this
                                 .agent(id)
-                                .map_or("Codex", |account| account.name.as_str());
+                                .map_or("Agente", |account| account.name.as_str());
                             window.push_notification(
                                 Notification::warning(format!(
                                     "{name} aguarda aprovação de {kind}"
@@ -609,7 +674,7 @@ impl Workspace {
                             let AgentState::Ready { terminal, live, .. } = this.agents.get(id)? else {
                                 return None;
                             };
-                            Some((id.clone(), terminal.entity_id(), live.conversation_title_source()))
+                            Some((id.clone(), terminal.entity_id(), live.conversation_title_source()?))
                         })
                         .collect::<Vec<_>>()
                 }) else {
@@ -661,16 +726,27 @@ impl Workspace {
 
     fn check_usage_schedules(&mut self, started_at: u64, window: &Window, cx: &mut Context<Self>) {
         let now = chrono::Local::now();
-        let policy = live::CodexAutomaticWindow.policy();
         for account in &self.accounts {
             let id = &account.id;
+            if self.deleting_provider_account.as_ref() == Some(id) {
+                continue;
+            }
+            let Ok(adapter) = provider::registry()
+                .require(&account.provider, Capability::AutomaticUsageWindow)
+                .cloned()
+            else {
+                continue;
+            };
+            let Some(policy) = adapter.automatic_window().map(|window| window.policy()) else {
+                continue;
+            };
             let Some(&target) = self.layout.usage_window_targets.get(id) else { continue };
             let Some(&enabled_at) = self.layout.automatic_usage_windows.get(id) else { continue };
             let Some(slot) = automatic_window::due_slot(
                 now, target, policy.short_minutes, started_at.max(enabled_at),
             ) else { continue };
             if self.usage_schedule_history.get(id).is_some_and(|records| {
-                records.iter().any(|record| record.slot == slot && !record.retry)
+                records.iter().any(|record| !record.immediate && record.slot == slot && !record.retry)
             }) || !self.usage_schedule_running.insert(id.clone()) {
                 continue;
             }
@@ -679,14 +755,16 @@ impl Workspace {
             let home = account.home.clone();
             cx.spawn_in(window, async move |this, cx| {
                 let result = cx.background_spawn(async move {
-                    automatic_window::check_scheduled(&live::CodexAutomaticWindow, &home, slot, ready)
+                    let window = adapter.automatic_window().ok_or_else(|| io::Error::other("Janela automática indisponível."))?;
+                    automatic_window::check_scheduled(window, &home, slot, ready)
                 }).await;
-                let _ = this.update_in(cx, |this, _, cx| {
+                let _ = this.update_in(cx, |this, window, cx| {
                     this.usage_schedule_running.remove(&id);
                     match result {
                         Ok(records) => {
                             if this.usage_schedule_history.get(&id) != Some(&records) {
                                 this.usage_schedule_history.insert(id, records);
+                                window.refresh();
                                 cx.notify();
                             }
                         }
@@ -712,6 +790,7 @@ impl Workspace {
                     let profiles = this
                         .accounts
                         .iter()
+                        .filter(|account| this.deleting_provider_account.as_ref() != Some(&account.id))
                         .map(|account| {
                             let ready = matches!(
                                 this.agents.get(&account.id),
@@ -720,6 +799,7 @@ impl Workspace {
                             (
                                 account.id.clone(),
                                 account.home.clone(),
+                                account.provider.clone(),
                                 ready,
                                 (!this.layout.usage_window_targets.contains_key(&account.id))
                                     .then(|| this.layout.automatic_usage_windows.get(&account.id).copied())
@@ -727,36 +807,51 @@ impl Workspace {
                             )
                         })
                         .collect::<Vec<_>>();
+                    this.usage_poll_running = true;
                     (profiles, std::mem::take(&mut this.usage_manual))
                 }) else {
                     break;
                 };
-                let (latest, attempts, errors, account_identities) = cx
+                let (latest, attempts, errors, account_identities, window_history) = cx
                     .background_spawn(async move {
                         let mut latest = std::collections::HashMap::new();
-                        for (id, home, ready, automatic_window) in profiles {
-                            if ready && let Some(enabled_at) = automatic_window {
-                                crate::automatic_window::run_due(&live::CodexAutomaticWindow, &home, enabled_at);
-                            }
+                        let mut window_history = Vec::new();
+                        for (id, home, provider, ready, automatic_window) in profiles {
+                            let Ok(adapter) = provider::registry().resolve(&provider) else { continue };
+                            let source = adapter.usage();
                             let due = attempted.get(&id).is_none_or(|at: &u64| {
                                 now.saturating_sub(*at) >= usage::REFRESH_SECONDS
                             });
                             if manual || due {
                                 attempted.insert(id.clone(), now);
-                                let result = if ready {
-                                    if let Ok(identity) = live::read_account_identity(&home) {
-                                        identities.insert(id.clone(), identity);
+                                if let Ok(identity) = adapter.account_identity(&home) {
+                                    identities.insert(id.clone(), identity);
+                                }
+                                if let Some(source) = source {
+                                    let result = {
+                                        if ready {
+                                            source.refresh_open_session(&home, manual)
+                                        } else {
+                                            source.refresh_closed_profile(&home, manual)
+                                        }
+                                    };
+                                    match result {
+                                        Ok(()) => {
+                                            failures.remove(&id);
+                                        }
+                                        Err(error) => {
+                                            failures.insert(id.clone(), error.to_string());
+                                        }
                                     }
-                                    usage::refresh(&home, manual)
-                                } else {
-                                    usage::refresh_inactive(&home, manual)
-                                };
-                                match result {
-                                    Ok(()) => { failures.remove(&id); }
-                                    Err(error) => { failures.insert(id.clone(), error.to_string()); }
+                                    if let Some(enabled_at) = automatic_window
+                                        && let Some(connector) = adapter.automatic_window()
+                                        && let Some(records) = automatic_window::run_due(connector, &home, enabled_at)
+                                    {
+                                        window_history.push((id.clone(), records));
+                                    }
                                 }
                             }
-                            let thread = ready.then(|| live::usage_thread(&home)).flatten();
+                            let thread = source.filter(|_| ready).and_then(|source| source.usage_conversation(&home));
                             let mut value = usage::read(&home, thread.as_deref());
                             value.identity = identities.get(&id).cloned().flatten();
                             value.error = failures.get(&id).cloned();
@@ -765,19 +860,25 @@ impl Workspace {
                         identities.retain(|id, _| latest.contains_key(id));
                         attempted.retain(|id, _| latest.contains_key(id));
                         failures.retain(|id, _| latest.contains_key(id));
-                        (latest, attempted, failures, identities)
+                        (latest, attempted, failures, identities, window_history)
                     })
                     .await;
                 attempted = attempts;
                 failures = errors;
                 identities = account_identities;
                 if this
-                    .update_in(cx, |this, _, cx| {
+                    .update_in(cx, |this, window, cx| {
+                        this.usage_poll_running = false;
                         let minute_changed = this.usage_now / 60 != now / 60;
+                        let history_changed = !window_history.is_empty();
+                        this.usage_schedule_history.extend(window_history);
+                        if history_changed {
+                            window.refresh();
+                        }
                         if manual {
                             this.usage_refreshing = false;
                         }
-                        if this.usage != latest || minute_changed || manual {
+                        if this.usage != latest || minute_changed || manual || history_changed {
                             this.usage = latest;
                             this.usage_now = now;
                             cx.notify();
@@ -1061,7 +1162,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         diagnostics::event("workspace.open_agent", json!({"profile": id}));
-        if self.agent(&id).is_none() {
+        if self.agent(&id).is_none() || self.deleting_provider_account.as_ref() == Some(&id) {
             return;
         }
         let tab = Tab::Agent(id.clone());
@@ -1135,7 +1236,7 @@ impl Workspace {
                             let path = project.resolve_checkout(project.current_checkout(&session.path))?;
                             let previous = project.previous_checkout_paths(&path);
                             let mut live = start_agent(&account, thread.as_deref(), Some((&path, session.id, previous)))?;
-                            live.checkout_guard = Some(guard);
+                            live.hold_checkout(guard);
                             Ok(live)
                         } else {
                             start_agent(&account, thread.as_deref(), None)
@@ -1145,7 +1246,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
                     let state = match result {
-                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), Some(CODEX_PROMPT_INPUT), cx) {
+                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), live.prompt_input(), cx) {
                             Ok(terminal) => {
                                 if this.settings_page.is_none() && this.active == Some(Tab::Agent(id.clone())) {
                                     terminal.focus_handle(cx).focus(window, cx);
@@ -1186,6 +1287,9 @@ impl Workspace {
         let Some(AgentState::Ready { live, .. }) = self.agents.remove(id) else {
             return;
         };
+        let name = self
+            .agent(id)
+            .map_or_else(|| "agente".to_owned(), |account| provider::display_name(&account.provider));
         let id = id.clone();
         let task = cx.spawn_in(window, {
             let id = id.clone();
@@ -1194,7 +1298,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, _, cx| {
                     this.agents.insert(
                         id,
-                        AgentState::Failed("A sessão do Codex foi encerrada.".into()),
+                        AgentState::Failed(format!("A sessão do {name} foi encerrada.")),
                     );
                     cx.notify();
                 });
@@ -1291,7 +1395,7 @@ impl Workspace {
             });
             match checkout {
                 Ok((path, activity)) => {
-                    command = command.cwd(path);
+                    command = command.cwd(crate::platform::terminal_directory(&path));
                     guard = Some(activity);
                 }
                 Err(error) => {
@@ -1455,16 +1559,58 @@ impl Workspace {
         self.layout.ui_zoom_percent.unwrap_or(100).clamp(75, 160)
     }
 
-    pub(crate) fn change_ui_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
-        let current = self.ui_zoom();
-        let next = adjusted_zoom(current, step);
-        if current != next {
-            self.layout.ui_zoom_percent = Some(next);
-            self.persist(cx);
+    fn zoom_input(&self, surface: ZoomSurface) -> &Entity<InputState> {
+        match surface {
+            ZoomSurface::Interface => &self.ui_zoom_input,
+            ZoomSurface::Terminal => &self.terminal_zoom_input,
         }
     }
 
-    fn zoom_focused_surface(&mut self, step: i8, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn zoom_percent(&self, surface: ZoomSurface, cx: &App) -> u16 {
+        match surface {
+            ZoomSurface::Interface => self.ui_zoom(),
+            ZoomSurface::Terminal => self.terminal_zoom(cx),
+        }
+    }
+
+    fn entered_zoom_percent(&self, surface: ZoomSurface, cx: &App) -> u16 {
+        self.zoom_input(surface)
+            .read(cx)
+            .value()
+            .parse()
+            .unwrap_or_else(|_| self.zoom_percent(surface, cx))
+            .clamp(75, 160)
+    }
+
+    fn set_zoom_percent(
+        &mut self,
+        surface: ZoomSurface,
+        percent: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let percent = percent.clamp(75, 160);
+        let input = self.zoom_input(surface);
+        let text = percent.to_string();
+        if input.read(cx).value().as_str() != text {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        if self.zoom_percent(surface, cx) != percent {
+            match surface {
+                ZoomSurface::Interface => {
+                    self.layout.ui_zoom_percent = Some(percent);
+                    self.persist(cx);
+                }
+                ZoomSurface::Terminal => {
+                    self.layout.terminal_zoom_percent = Some(percent);
+                    self.layout.terminal_font_size = None;
+                    self.apply_terminal_preferences(cx);
+                }
+            }
+        }
+    }
+
+    fn zoom_focused_surface(&mut self, step: i8, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.settings_page.is_none()
             && !self.project_dialog_open
             && let Some(tab) = self.active.as_ref()
@@ -1483,7 +1629,7 @@ impl Workspace {
                 return true;
             }
         }
-        self.change_ui_zoom(step, cx);
+        self.set_zoom_percent(ZoomSurface::Interface, adjusted_zoom(self.ui_zoom(), step), window, cx);
         true
     }
 
@@ -1509,16 +1655,6 @@ impl Workspace {
                 (100. * f32::from(size.clamp(10, 24)) / base).round() as u16
             })
         }).clamp(75, 160)
-    }
-
-    pub(crate) fn change_terminal_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
-        let current = self.terminal_zoom(cx);
-        let next = adjusted_zoom(current, step);
-        if current != next {
-            self.layout.terminal_zoom_percent = Some(next);
-            self.layout.terminal_font_size = None;
-            self.apply_terminal_preferences(cx);
-        }
     }
 
     pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
@@ -1560,7 +1696,10 @@ impl Workspace {
                     .file_name()
                     .unwrap_or(path.as_os_str())
                     .to_string_lossy();
-                (format!("{label} · {name}"), command.cwd(path))
+                (
+                    format!("{label} · {name}"),
+                    command.cwd(crate::platform::terminal_directory(&path)),
+                )
             }
             None => (label.into(), command),
         };
@@ -1661,14 +1800,17 @@ impl Workspace {
         if self.profile_checks.get(&id).is_some_and(Option::is_none) {
             return;
         }
-        let Some(home) = self.agent(&id).map(|account| account.home.clone()) else {
+        let Some((home, provider)) = self
+            .agent(&id)
+            .map(|account| (account.home.clone(), account.provider.clone()))
+        else {
             return;
         };
         self.profile_checks.insert(id.clone(), None);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
-                .background_spawn(async move { profile_health(&home) })
+                .background_spawn(async move { profile_health(&provider, &home) })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 diagnostics::event(
@@ -1687,24 +1829,40 @@ impl Workspace {
         if self.browser_logins.get(id) == Some(&None) {
             return;
         }
-        let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
+        let Some((home, provider)) = self
+            .agent(id)
+            .map(|account| (account.home.clone(), account.provider.clone()))
+        else {
             return;
         };
         diagnostics::event("workspace.login", json!({"profile": id}));
+        let command = provider::registry()
+            .require(&provider, Capability::SignIn)
+            .and_then(|adapter| {
+                let program = adapter.locate()?;
+                adapter.login_command(&home, &program)
+            });
+        let mut command = match command {
+            Ok(command) => command,
+            Err(error) => {
+                self.error = Some(error.to_string());
+                self.browser_logins.insert(id.clone(), Some(false));
+                cx.notify();
+                return;
+            }
+        };
         self.browser_logins.insert(id.clone(), None);
         cx.notify();
         let id = id.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let mut command = accounts::codex(&home);
                     #[cfg(windows)]
                     {
                         use std::os::windows::process::CommandExt;
                         command.creation_flags(0x08000000);
                     }
                     command
-                        .arg("login")
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
@@ -2194,7 +2352,7 @@ impl Workspace {
                     )
                 }))
         {
-            self.error = Some("Encerre o Codex e feche os terminais antes de arquivar.".into());
+            self.error = Some("Encerre as sessões dos agentes e feche os terminais antes de arquivar.".into());
             cx.notify();
             return;
         }
@@ -2446,7 +2604,7 @@ impl Workspace {
                 self.open_agent(account, window, cx);
             } else {
                 self.error = Some(
-                    "Encerre a sessão ativa no Codex com /exit antes de abrir outro checkout."
+                    "Encerre a sessão ativa do agente antes de abrir outro checkout."
                         .into(),
                 );
                 cx.notify();
@@ -2461,6 +2619,10 @@ impl Workspace {
                     id,
                     project,
                     account: account.clone(),
+                    provider: self
+                        .agent(&account)
+                        .map(|account| account.provider.clone())
+                        .unwrap_or_default(),
                     path,
                 });
             id
@@ -2805,6 +2967,8 @@ impl Workspace {
         self.settings_page = Some(page);
         if page == SettingsPage::Terminal {
             self.prepare_terminal_font_picker(window, cx);
+        } else if page == SettingsPage::Providers {
+            self.refresh_provider_cli(window, cx);
         }
         self.settings_search.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -2813,8 +2977,93 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the add-account dialog for the selected provider.
+    pub(crate) fn begin_account(
+        &mut self,
+        provider: ProviderId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        self.adding_provider = Some(provider);
+        self.account_name.update(cx, |input, cx| input.set_value("", window, cx));
+        self.open_add_account_dialog(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn install_provider_cli(
+        &mut self,
+        id: ProviderId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(adapter) = provider::registry().resolve(&id) else {
+            return;
+        };
+        let Some(installer) = adapter.installer() else {
+            return;
+        };
+        if !self.installing_cli.insert(id.clone()) {
+            return;
+        }
+        diagnostics::event("provider.cli.install", json!({"provider": id}));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    if adapter.locate().is_err() {
+                        installer.run()?;
+                    }
+                    let cli = adapter.detect().map_err(|error| error.to_string())?;
+                    if cli.version.is_none() {
+                        return Err("A CLI foi encontrada, mas não respondeu à verificação de versão.".to_owned());
+                    }
+                    Ok((cli.path, cli.version))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                diagnostics::event("provider.cli.install.finished", json!({
+                    "provider": id,
+                    "ok": result.is_ok(),
+                    "error": result.as_ref().err(),
+                }));
+                this.installing_cli.remove(&id);
+                this.error = result.as_ref().err().cloned();
+                this.provider_cli.insert(id, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
+        for adapter in provider::registry().adapters() {
+            if self.installing_cli.contains(&adapter.id()) {
+                continue;
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                let found = cx
+                    .background_spawn(async {
+                        adapter
+                            .detect()
+                            .map(|cli| (cli.path, cli.version))
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    let id = adapter.id();
+                    if !this.installing_cli.contains(&id) && this.provider_cli.get(&id) != Some(&found) {
+                        this.provider_cli.insert(id, found);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     pub(crate) fn clear_account_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
+        self.adding_provider = None;
         self.account_name
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
@@ -2826,34 +3075,128 @@ impl Workspace {
             return;
         };
         self.settings_page = Some(crate::settings::SettingsPage::Providers);
+        self.set_expanded_provider_account(Some(id.clone()), window, cx);
         self.settings_search
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.editing = Some(id);
-        self.account_name.update(cx, |input, cx| {
+        self.adding_provider = None;
+        self.rename_account_name.update(cx, |input, cx| {
             input.set_value(name, window, cx);
             input.focus_handle(cx).focus(window, cx);
         });
     }
 
+    pub(crate) fn delete_provider_account(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        if self.deleting_provider_account.is_some() {
+            return;
+        }
+        let Some(account) = self.agent(&id).cloned() else { return };
+        self.deleting_provider_account = Some(id.clone());
+        self.error = None;
+        let tab = Tab::Agent(id.clone());
+        self.split_terminals.retain(|split| split.owner != tab);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let live = loop {
+                let Ok(ready) = this.update_in(cx, |this, _, _| {
+                    if this.usage_poll_running
+                        || matches!(this.agents.get(&id), Some(AgentState::Starting { .. }))
+                        || this.browser_logins.get(&id) == Some(&None)
+                        || this.profile_checks.get(&id) == Some(&None)
+                        || this.usage_schedule_running.contains(&id)
+                    {
+                        return None;
+                    }
+                    Some(match this.agents.remove(&id) {
+                        Some(AgentState::Ready { live, .. }) => Some(live),
+                        _ => None,
+                    })
+                }) else { return };
+                if let Some(live) = ready {
+                    break live;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            };
+            let result = cx.background_spawn(async move {
+                drop(live);
+                accounts::delete_account(&account)
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.deleting_provider_account = None;
+                if let Err(error) = result {
+                    this.error = Some(format!("Não foi possível excluir a conta: {error}"));
+                    cx.notify();
+                    return;
+                }
+                this.accounts.retain(|account| account.id != id);
+                this.tabs.retain(|item| item != &tab);
+                if this.active.as_ref() == Some(&tab) {
+                    this.active = this.tabs.last().cloned();
+                    this.sync_active_checkout(window, cx);
+                }
+                if this.layout.active.as_ref() == Some(&id) {
+                    this.layout.active = None;
+                }
+                this.layout.automatic_usage_windows.remove(&id);
+                this.layout.usage_window_targets.remove(&id);
+                this.layout.active_checkouts.remove(&id);
+                this.layout.checkout_sessions.retain(|session| session.account != id);
+                this.usage_schedule_history.remove(&id);
+                this.browser_logins.remove(&id);
+                this.profile_checks.remove(&id);
+                this.usage.remove(&id);
+                this.details.remove(&id);
+                this.history_rows.retain(|(account, _)| account != &id);
+                if this.expanded_provider_account.as_ref() == Some(&id) {
+                    this.set_expanded_provider_account(None, window, cx);
+                }
+                this.persist(cx);
+                if this.error.is_none() {
+                    window.close_dialog(cx);
+                }
+            });
+        }).detach();
+    }
+
+    pub(crate) fn save_account_name(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.expanded_provider_account.as_ref() != Some(id) {
+            return;
+        }
+        let Some(account) = self.accounts.iter_mut().find(|account| &account.id == id) else {
+            return;
+        };
+        let name = self.rename_account_name.read(cx).value();
+        diagnostics::event("workspace.save_account", json!({"renaming": true, "profile": id}));
+        match accounts::rename_account(account, name.as_str()) {
+            Ok(updated) => {
+                let name = updated.name.clone();
+                *account = updated;
+                self.error = None;
+                self.rename_account_name.update(cx, |input, cx| input.set_value(name, window, cx));
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn save_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        let Some(provider) = self.adding_provider.as_ref() else { return };
         diagnostics::event(
             "workspace.save_account",
-            json!({"renaming": self.editing.is_some()}),
+            json!({"renaming": false}),
         );
         let name = self.account_name.read(cx).value().to_string();
-        let previous = self.editing.as_ref().and_then(|id| self.agent(id));
-        let renaming = previous.is_some();
-        let result = match previous {
-            Some(account) => accounts::rename_account(account, &name),
-            None => accounts::new_account(&name),
-        }
+        let result = accounts::new_account(provider, &name)
         .and_then(|account| Ok((account, accounts::accounts()?)));
         match result {
             Ok((account, list)) => {
                 self.accounts = list;
                 self.error = None;
                 self.clear_account_edit(window, cx);
-                if !renaming {
+                window.close_dialog(cx);
+                self.set_expanded_provider_account(Some(account.id.clone()), window, cx);
+                if provider::registry().supports(&account.provider, Capability::SignIn) {
                     self.login(&account.id, window, cx);
                 }
             }
@@ -2951,16 +3294,23 @@ impl Workspace {
                         return None;
                     }
                     this.agent(id)
-                        .map(|account| (id.clone(), account.home.clone()))
+                        .map(|account| (id.clone(), account.home.clone(), account.provider.clone()))
                 }) else {
                     break;
                 };
-                let Some((id, home)) = selected else {
+                let Some((id, home, provider)) = selected else {
                     previous = None;
                     continue;
                 };
                 let Ok(stamp) = cx
-                    .background_spawn(async move { live::activity_stamp(&home) })
+                    .background_spawn(async move {
+                        provider::registry()
+                            .require(&provider, Capability::Activity)
+                            .map_err(io::Error::from)?
+                            .activity()
+                            .ok_or_else(|| io::Error::other("Atividade indisponível."))?
+                            .stamp(&home)
+                    })
                     .await
                 else {
                     continue;
@@ -2986,7 +3336,10 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
+        let Some((home, provider)) = self
+            .agent(id)
+            .map(|account| (account.home.clone(), account.provider.clone()))
+        else {
             return;
         };
         let details = self.details.entry(id.clone()).or_default();
@@ -3002,9 +3355,14 @@ impl Workspace {
         details.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    let feed = provider::registry()
+                        .require(&provider, Capability::Activity)
+                        .map_err(io::Error::from)?
+                        .activity()
+                        .ok_or_else(|| io::Error::other("Atividade indisponível."))?;
                     match request {
-                        Some((thread, cursor)) => chat::load_older(&home, &thread, &cursor),
-                        None => chat::load(&home),
+                        Some((thread, cursor)) => feed.load_older(&home, &thread, &cursor),
+                        None => feed.load(&home),
                     }
                 })
                 .await;
@@ -3044,6 +3402,7 @@ impl Workspace {
                 (
                     account.id.clone(),
                     account.home.clone(),
+                    account.provider.clone(),
                     self.active_checkout_path(&account.id),
                 )
             })
@@ -3054,10 +3413,10 @@ impl Workspace {
                 .background_spawn(async move {
                     profiles
                         .into_iter()
-                        .map(|(id, home, checkout)| {
+                        .map(|(id, home, provider, checkout)| {
                             (
                                 id,
-                                live::list_conversations(&home, checkout.as_deref())
+                                list_conversations(&provider, &home, checkout.as_deref())
                                     .map_err(|error| error.to_string()),
                             )
                         })
@@ -3095,13 +3454,19 @@ impl Workspace {
             }
             Some(AgentState::Ready { .. }) => {
                 let home = account.home.clone();
+                let provider = account.provider.clone();
                 self.history_switch_pending = true;
                 self.error = None;
                 cx.spawn_in(window, async move |this, cx| {
                     let target = thread.clone();
                     let result = cx
                         .background_spawn(async move {
-                            live::prepare_history_switch(&home, &target, checkout.as_deref())
+                            provider::registry()
+                                .require(&provider, Capability::ListConversations)
+                                .map_err(io::Error::from)
+                                .and_then(|adapter| {
+                                    adapter.prepare_conversation_switch(&home, &target, checkout.as_deref())
+                                })
                         })
                         .await;
                     let Ok(previous) = this.update_in(cx, |this, window, cx| match result {
@@ -3160,7 +3525,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         diagnostics::event("workspace.find_conversations", json!({"profile": id}));
-        let Some(home) = self.agent(id).map(|account| account.home.clone()) else {
+        let Some((home, provider)) = self
+            .agent(id)
+            .map(|account| (account.home.clone(), account.provider.clone()))
+        else {
             return;
         };
         let checkout = self.active_checkout_path(id);
@@ -3169,7 +3537,7 @@ impl Workspace {
         details.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(
-                    async move { live::list_conversations(&home, checkout.as_deref()) },
+                    async move { list_conversations(&provider, &home, checkout.as_deref()) },
                 )
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -3198,36 +3566,21 @@ impl Workspace {
     }
 }
 
-fn interactive_codex(home: &std::path::Path) -> PtyCommand {
-    // Windows limits the length of the daemon's Unix socket path.
-    codex_terminal(home).arg("--no-daemon")
-}
-
 fn start_agent(
     account: &Account,
     thread: Option<&str>,
     checkout: Option<(&std::path::Path, Uuid, &[PathBuf])>,
-) -> io::Result<LiveSession> {
-    let instructions = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
-    let executable = env::current_exe()?;
-    let config = [
-        format!(
-            "developer_instructions={}",
-            serde_json::to_string(instructions)?
-        ),
-        format!(
-            "mcp_servers.angelos.command={}",
-            serde_json::to_string(&executable)?
-        ),
-        "mcp_servers.angelos.args=[\"agent\", \"serve\"]".to_owned(),
-        format!(
-            "mcp_servers.angelos.env.ANGELOS_AGENT={}",
-            serde_json::to_string(&account.home)?
-        ),
-        "mcp_servers.angelos.tool_timeout_sec=120".to_owned(),
-        "mcp_servers.angelos.default_tools_approval_mode=\"approve\"".to_owned(),
-    ];
-    LiveSession::start_with_thread(&account.home, &config, thread, checkout)
+) -> io::Result<Box<dyn AgentSession>> {
+    provider::registry().start_session(provider::SessionRequest {
+        account,
+        conversation: thread,
+        checkout: checkout.map(|(path, id, previous)| provider::CheckoutRequest {
+            path,
+            id,
+            previous,
+        }),
+        executable: &env::current_exe()?,
+    })
 }
 fn launch_editor(
     editor: &crate::accounts::EditorApp,
@@ -3248,16 +3601,6 @@ fn launch_editor(
         let _ = child.wait();
     });
     Ok(())
-}
-
-fn codex_terminal(home: &std::path::Path) -> PtyCommand {
-    PtyCommand::new(crate::platform::CODEX)
-        .arg("-c")
-        .arg(accounts::SKILL_OVERRIDES)
-        .env("CODEX_HOME", home.as_os_str())
-        .env("CODEX_API_KEY", "")
-        .env("OPENAI_API_KEY", "")
-        .env("CODEX_ACCESS_TOKEN", "")
 }
 
 fn terminal(
@@ -3281,42 +3624,25 @@ fn terminal(
         .map_err(|error| format!("Falha ao abrir terminal: {error}"))
 }
 
-fn profile_health(home: &std::path::Path) -> io::Result<String> {
-    let mut version = accounts::codex(home);
-    let mut login = accounts::codex(home);
-    let mut list = std::process::Command::new(env::current_exe()?);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        for command in [&mut version, &mut login, &mut list] {
-            command.creation_flags(0x08000000);
-        }
+fn list_conversations(
+    provider: &ProviderId,
+    home: &std::path::Path,
+    checkout: Option<&std::path::Path>,
+) -> io::Result<Vec<Conversation>> {
+    provider::registry()
+        .require(provider, Capability::ListConversations)?
+        .list_conversations(home, checkout)
+}
+
+fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<String> {
+    let adapter = provider::registry().resolve(provider)?;
+    let version = adapter.detect()?.version.ok_or_else(|| io::Error::other(format!("Não foi possível identificar a versão do {}.", adapter.name())))?;
+    if !adapter.support(Capability::SignIn).is_supported() {
+        return Ok(format!("{version} · Login gerenciado pela CLI"));
     }
-    let version = version.arg("--version").output()?;
-    if !version.status.success() {
-        return Err(io::Error::other(
-            "Não foi possível identificar a versão do Codex.",
-        ));
-    }
-    let logged_in = login.args(["login", "status"]).output()?.status.success();
-    let output = list
-        .args(["agent", "list"])
-        .env("ANGELOS_AGENT", home)
-        .output()?;
-    let list_ok =
-        output.status.success() && serde_json::from_slice::<Vec<String>>(&output.stdout).is_ok();
-    Ok(format!(
-        "{} · {} · {}",
-        String::from_utf8_lossy(&version.stdout).trim(),
-        if logged_in {
-            "Login ativo"
-        } else {
-            "Login indisponível"
-        },
-        if list_ok {
-            "Listagem de agentes disponível"
-        } else {
-            "Falha na listagem de agentes"
-        }
-    ))
+    let login = match adapter.login_state(home)? {
+        provider::LoginState::LoggedIn => "Login ativo",
+        provider::LoginState::LoggedOut => "Login indisponível",
+    };
+    Ok(format!("{version} · {login}"))
 }

@@ -2,7 +2,7 @@ use gpui_icons::LucideIcon;
 use gpui_kit::component::{
     Disableable, Icon, IndexPath, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    input::{Input, Textarea},
+    input::{Input, InputState, NumberInput, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
@@ -52,7 +52,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
         &[(
             SettingsPage::Providers,
             LucideIcon::Plug,
-            "codex contas login navegador perfil renomear autenticação",
+            "contas login navegador perfil renomear autenticação",
         )],
     ),
     (
@@ -209,13 +209,23 @@ impl Workspace {
     }
     pub(crate) fn settings_view(&self, page: SettingsPage, cx: &Context<Self>) -> impl IntoElement {
         let query = fold(self.settings_search.read(cx).value().trim());
+        let provider_names = crate::provider::registry()
+            .adapters()
+            .map(|adapter| adapter.name())
+            .collect::<Vec<_>>()
+            .join(" ");
         let groups = GROUPS
             .iter()
             .filter_map(|(heading, entries)| {
                 let rows: Vec<_> = entries
                     .iter()
                     .filter(|(item, _, keywords)| {
-                        let haystack = fold(&format!("{} {keywords}", item.title()));
+                        let names = if *item == SettingsPage::Providers {
+                            provider_names.as_str()
+                        } else {
+                            ""
+                        };
+                        let haystack = fold(&format!("{} {keywords} {names}", item.title()));
                         query.split_whitespace().all(|word| haystack.contains(word))
                     })
                     .map(|(item, icon, _)| {
@@ -229,6 +239,8 @@ impl Workspace {
                                 this.settings_page = Some(item);
                                 if item == SettingsPage::Terminal {
                                     this.prepare_terminal_font_picker(window, cx);
+                                } else if item == SettingsPage::Providers && item != page {
+                                    this.refresh_provider_cli(window, cx);
                                 }
                                 crate::diagnostics::event(
                                     "workspace.settings.page",
@@ -1329,7 +1341,7 @@ impl Workspace {
                 .child(
                     setting_row(
                         "Aprovação pendente",
-                        "Exibir um aviso quando o Codex pedir uma decisão no terminal.",
+                        "Exibir um aviso quando um agente pedir uma decisão no terminal.",
                     )
                     .child(
                         choice("notify-approval", self.layout.notify_approval_pending)
@@ -1390,9 +1402,9 @@ impl Workspace {
                 .into_any_element(),
             SettingsPage::Appearance => section("Aparência")
                 .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
-                    .child(zoom_buttons(self.ui_zoom(), Workspace::change_ui_zoom, cx)))
+                    .child(zoom_number_input(&self.ui_zoom_input, "Zoom da interface")))
                 .child(
-                    setting_row("Indicador de uso", "Mostrar os limites do Codex no rodapé.")
+                    setting_row("Indicador de uso", "Mostrar o uso dos agentes no rodapé.")
                         .child(
                             choice("toggle-status-usage", !self.layout.hide_usage_bar).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1405,7 +1417,7 @@ impl Workspace {
                 .child(
                     setting_row(
                         "Percentual de uso",
-                        "Escolha como apresentar o limite do Codex.",
+                        "Escolha como apresentar os limites informados pelos provedores.",
                     )
                     .child(
                         div().flex().gap_1().children(
@@ -1471,7 +1483,7 @@ impl Workspace {
                         "Zoom do terminal",
                         "Ajusta a escala dos terminais. Com um painel em foco, Ctrl +, Ctrl − e Ctrl 0 ajustam apenas aquele painel.",
                     )
-                    .child(zoom_buttons(self.terminal_zoom(cx), Workspace::change_terminal_zoom, cx)),
+                    .child(zoom_number_input(&self.terminal_zoom_input, "Zoom do terminal")),
                 )
                 .child({
                     let style = self.terminal_view_style(cx);
@@ -1534,7 +1546,7 @@ impl Workspace {
                 .child(setting_row("Versão do Angelos", env!("CARGO_PKG_VERSION")))
                 .child(setting_row(
                     "MCP do Angelos",
-                    "Descoberta de agentes, envio e fila de delegações nas sessões Codex.",
+                    "Descoberta de agentes, envio e fila de delegações nos provedores compatíveis.",
                 ))
                 .child(setting_row(
                     "Logs locais",
@@ -1612,23 +1624,16 @@ fn section(title: &'static str) -> Div {
     )
 }
 
-fn zoom_buttons(
-    percent: u16,
-    change: fn(&mut Workspace, i8, &mut Context<Workspace>),
-    cx: &Context<Workspace>,
-) -> Div {
-    div().flex().items_center().gap_2().children(
-        [("Diminuir zoom", "−", -1), ("Restaurar zoom", "", 0), ("Aumentar zoom", "+", 1)]
-            .into_iter()
-            .map(|(id, label, step)| {
-                let label = if step == 0 { format!("{percent}%") } else { label.to_owned() };
-                crate::ui::action_button(id)
-                    .small()
-                    .label(label)
-                    .tooltip(id)
-                    .on_click(cx.listener(move |this, _, _, cx| change(this, step, cx)))
-            }),
-    )
+fn zoom_number_input(input: &Entity<InputState>, label: &'static str) -> Div {
+    div()
+        .w(crate::theme::ui_rem(112.))
+        .flex_shrink_0()
+        .child(
+            NumberInput::new(input)
+                .small()
+                .accessibility_label(label)
+                .suffix(div().text_xs().text_color(rgb(MUTED)).child("%")),
+        )
 }
 
 fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) -> Div {
