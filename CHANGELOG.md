@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## v0.4.1
+## v0.5.0
 
 Angelos has a new logo and a built-in app icon picker.
 
