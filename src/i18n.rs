@@ -45,21 +45,19 @@ impl Language {
         preference.unwrap_or_else(|| {
             *SYSTEM.get_or_init(|| {
                 let locale = sys_locale::get_locale().unwrap_or_default();
-                match locale
-                    .split(['-', '_'])
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "pt" => Self::Portuguese,
-                    "fr" => Self::French,
-                    "it" => Self::Italian,
-                    "es" => Self::Spanish,
-                    _ => Self::English,
-                }
+                Self::from_system_locale(&locale)
             })
         })
+    }
+
+    fn from_system_locale(locale: &str) -> Self {
+        match locale.trim().split(['-', '_', '.', '@']).next() {
+            Some(code) if code.eq_ignore_ascii_case("pt") => Self::Portuguese,
+            Some(code) if code.eq_ignore_ascii_case("fr") => Self::French,
+            Some(code) if code.eq_ignore_ascii_case("it") => Self::Italian,
+            Some(code) if code.eq_ignore_ascii_case("es") => Self::Spanish,
+            _ => Self::English,
+        }
     }
 
     pub(crate) fn code(self) -> &'static str {
@@ -273,6 +271,30 @@ mod tests {
                 Some((message.id.name.to_owned(), names))
             })
             .collect()
+    }
+
+    #[test]
+    fn locale_resolution_handles_regional_and_posix_forms() {
+        for (locale, expected) in [
+            ("pt_BR.UTF-8", Language::Portuguese),
+            ("fr-CA", Language::French),
+            (" IT_it ", Language::Italian),
+            ("es@traditional", Language::Spanish),
+            ("es.UTF-8", Language::Spanish),
+            ("de-DE", Language::English),
+            ("C.UTF-8", Language::English),
+            ("", Language::English),
+        ] {
+            assert_eq!(Language::from_system_locale(locale), expected, "{locale}");
+        }
+
+        for language in Language::ALL {
+            assert_eq!(Language::resolve(Some(language)), language);
+            assert_eq!(
+                serde_json::from_value::<Language>(serde_json::json!(language.code())).unwrap(),
+                language,
+            );
+        }
     }
 
     #[test]
