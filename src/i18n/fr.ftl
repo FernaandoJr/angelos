@@ -545,6 +545,9 @@ freePlan = Gratuit
 shortDaysAndHours = { $days } j { $hours } h
 shortHoursAndMinutes = { $hours } h { $minutes } m
 
+codexServerStartFailed = Impossible de démarrer le serveur Codex. { $detail }
+emptyConversationId = L’identifiant de la conversation est vide.
+codexConversationNotConfirmed = Codex n’a pas encore confirmé la conversation ouverte dans cet onglet.
 codexConversationUnavailable = Impossible de reprendre la conversation Codex. Réessayez ou choisissez une conversation existante. { $detail }
 codexConversationCheckoutUnavailable = La conversation appartient à une autre copie de travail ou son dossier est indisponible.
 codexChooseConversation = L’historique contient plusieurs conversations. Choisissez celle à reprendre.

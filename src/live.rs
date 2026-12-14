@@ -293,8 +293,10 @@ impl LiveSession {
                             "error_kind": format!("{:?}", error.kind()),
                         }),
                     );
-                    return Err(io::Error::other(format!(
-                        "Falha ao iniciar Codex: {error}. {log}"
+                    return Err(io::Error::other(crate::i18n::UiError::with_arg(
+                        "codexServerStartFailed",
+                        "detail",
+                        format!("{error}. {log}"),
                     )));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(60)),
@@ -630,9 +632,9 @@ pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Ve
 fn read_thread_id(path: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(id) if !id.trim().is_empty() => Ok(Some(id.trim().to_owned())),
-        Ok(_) => Err(io::Error::new(
+        Ok(_) => Err(crate::i18n::io_message(
             io::ErrorKind::InvalidData,
-            "ID de conversa vazio.",
+            "emptyConversationId",
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -660,7 +662,7 @@ impl Endpoint {
 
     fn active_thread(&self) -> io::Result<String> {
         read_thread_id(&self.active_thread_path())?.ok_or_else(|| {
-            io::Error::other("O Codex ainda não confirmou a conversa aberta nesta aba.")
+            crate::i18n::io_message(io::ErrorKind::Other, "codexConversationNotConfirmed")
         })
     }
 
