@@ -547,3 +547,4 @@ codexConversationUnavailable = Impossibile riprendere la conversazione Codex. Ri
 codexConversationCheckoutUnavailable = La conversazione appartiene a un’altra copia di lavoro oppure la sua cartella non è disponibile.
 codexChooseConversation = La cronologia contiene più conversazioni. Scegli quale riprendere.
 conversationChangedReloadHistory = La conversazione aperta è cambiata. Ricarica la cronologia.
+gitPreviewTruncated = Anteprima troncata.

@@ -1242,11 +1242,11 @@ impl Workspace {
                         }))
                         .children(
                             [
-                                (crate::i18n::message!(language, "stagedFiles"), changes.staged.as_str()),
-                                (crate::i18n::message!(language, "unstagedFiles"), changes.unstaged.as_str()),
+                                (crate::i18n::message!(language, "stagedFiles"), changes.staged.as_str(), changes.staged_truncated),
+                                (crate::i18n::message!(language, "unstagedFiles"), changes.unstaged.as_str(), changes.unstaged_truncated),
                             ]
                             .into_iter()
-                            .map(|(label, text)| {
+                            .map(|(label, text, truncated)| {
                                 div().py_2().child(div().child(label)).child(
                                     div().text_sm().font_family("monospace").child(
                                         if text.is_empty() {
@@ -1255,7 +1255,12 @@ impl Workspace {
                                             text.to_owned()
                                         },
                                     ),
-                                )
+                                ).when(truncated, |preview| {
+                                    preview.child(
+                                        div().text_xs().text_color(rgb(MUTED))
+                                            .child(crate::i18n::message!(language, "gitPreviewTruncated")),
+                                    )
+                                })
                             }),
                         ),
                 })

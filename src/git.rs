@@ -137,6 +137,8 @@ pub(crate) struct Changes {
     pub(crate) branch: BranchStatus,
     pub(crate) staged: String,
     pub(crate) unstaged: String,
+    pub(crate) staged_truncated: bool,
+    pub(crate) unstaged_truncated: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -447,14 +449,16 @@ pub(crate) fn changes(path: &Path, file: Option<&Path>) -> io::Result<Changes> {
     let previous = file
         .and_then(|file| files.iter().find(|row| row.path == file))
         .and_then(|row| row.previous.as_deref());
-    let staged = read_diff(path, true, file, previous)?;
-    let unstaged = read_diff(path, false, file, previous)?;
+    let (staged, staged_truncated) = read_diff(path, true, file, previous)?;
+    let (unstaged, unstaged_truncated) = read_diff(path, false, file, previous)?;
     Ok(Changes {
         operation: pending_operation(&discover_path(path, "--git-dir")?)?,
         files,
         branch,
         staged,
         unstaged,
+        staged_truncated,
+        unstaged_truncated,
     })
 }
 
@@ -463,7 +467,7 @@ fn read_diff(
     staged: bool,
     file: Option<&Path>,
     previous: Option<&Path>,
-) -> io::Result<String> {
+) -> io::Result<(String, bool)> {
     const LIMIT: u64 = 128 * 1024;
     let mut args = [
         "--no-pager",
@@ -506,11 +510,7 @@ fn read_diff(
     } else if !status.success() {
         return Err(io::Error::other(crate::i18n::UiError::with_arg("gitQueryFailed", "detail", status.to_string())));
     }
-    let mut text = String::from_utf8_lossy(&output).into_owned();
-    if truncated {
-        text.push_str("\n… Prévia truncada.");
-    }
-    Ok(text)
+    Ok((String::from_utf8_lossy(&output).into_owned(), truncated))
 }
 
 impl Repository {

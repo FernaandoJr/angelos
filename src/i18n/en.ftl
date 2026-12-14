@@ -547,3 +547,4 @@ codexConversationUnavailable = Could not resume the Codex conversation. Try agai
 codexConversationCheckoutUnavailable = The conversation belongs to another checkout or its directory is unavailable.
 codexChooseConversation = There is more than one conversation in the history. Choose the conversation to resume.
 conversationChangedReloadHistory = The open conversation changed. Reload the history.
+gitPreviewTruncated = Preview truncated.

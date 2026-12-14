@@ -547,3 +547,4 @@ codexConversationUnavailable = Impossible de reprendre la conversation Codex. R�
 codexConversationCheckoutUnavailable = La conversation appartient à une autre copie de travail ou son dossier est indisponible.
 codexChooseConversation = L’historique contient plusieurs conversations. Choisissez celle à reprendre.
 conversationChangedReloadHistory = La conversation ouverte a changé. Rechargez l’historique.
+gitPreviewTruncated = Aperçu tronqué.
