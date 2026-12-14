@@ -2,7 +2,38 @@
 
 ## Unreleased
 
-- **AI theme proposals.** Ask a connected agent for a theme or a revision, then review the draft in the Appearance editor.
+## v0.3.0
+
+Design separate light and dark themes for Angelos and ask a connected agent to draft a palette.
+
+### Added
+
+- **Custom theme library.** Create, edit, duplicate, and delete themes in Settings > Appearance. Import and export versioned JSON files to share palettes.
+- **Independent light and dark palettes.** Pick a theme for each mode. System follows the OS and applies the matching palette.
+- **Theme editor.** Choose a light or dark base in the editor, then adjust colors in a two-column grid with a workspace preview. Reset individual colors to their inherited values, or customize the terminal palette separately.
+- **AI theme proposals.** Choose a connected agent and describe the theme you want. Angelos MCP returns a draft for review in the theme editor.
+
+### Improved
+
+- **Appearance settings.** Theme cards preview their palette, and the mode selector appears beside its label. Agent permissions also use a segmented selector.
+- **Profile settings.** Name and email changes save automatically after a short pause or when you leave the field. Email validation remains active.
+
+### Fixed
+
+- **Theme editor layout.** The color form scrolls independently, and the terminal palette switch has room for its focus outline.
+- **Theme consistency.** Custom palettes style component states such as selection and hover. The shared terminal renderer improves text contrast in light themes.
+
+### Also included since v0.2.0
+
+- Built-in light and dark desktop themes and a System option.
+- A shared approval preference for managed agent sessions, applied through each provider's CLI.
+- A segmented usage display and a rewritten quick start covering providers and MCP delegation.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
 
 ## v0.2.1
 
