@@ -210,10 +210,7 @@ fn parse_login_state(stdout: &[u8]) -> io::Result<LoginState> {
     match status["loggedIn"].as_bool() {
         Some(true) => Ok(LoginState::LoggedIn),
         Some(false) => Ok(LoginState::LoggedOut),
-        None => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "A CLI do Claude Code não informou o estado do login.",
-        )),
+        None => Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeLoginStatusMissing")),
     }
 }
 
@@ -256,19 +253,13 @@ fn select_conversation(
 ) -> io::Result<(uuid::Uuid, bool)> {
     let parse = |text: &str| {
         uuid::Uuid::parse_str(text.trim()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "ID de conversa do Claude inválido.",
-            )
+            crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidClaudeConversation")
         })
     };
     if let Some(requested) = requested {
         let id = parse(requested)?;
         if !transcript_exists(home, id, cwd, previous)? {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "Conversa do Claude indisponível neste perfil.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::NotFound, "claudeConversationUnavailable"));
         }
         return Ok((id, true));
     }

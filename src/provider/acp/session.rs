@@ -86,25 +86,16 @@ pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
     if let Some(requested) = request.conversation
         && !saved.as_ref().is_some_and(|saved| requested == saved.id)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "A conversa não pertence a este perfil e workspace.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationOutsideProfile"));
     }
     if let Some(saved) = &saved
         && saved.cwd.canonicalize()? != canonical
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "O diretório da conversa mudou. O Angelos preservou o histórico.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationFolderChanged"));
     }
     let (id, terminal, resource) = launch(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
     if id.is_empty() || id.starts_with('-') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "A CLI retornou uma sessão inválida.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidCliSession"));
     }
     if saved.is_none() {
         let saved = Binding {

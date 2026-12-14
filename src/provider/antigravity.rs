@@ -60,9 +60,7 @@ impl ProviderAdapter for Antigravity {
         match status.code() {
             Some(0) => Ok(LoginState::LoggedIn),
             Some(1) => Ok(LoginState::LoggedOut),
-            _ => Err(io::Error::other(
-                "A CLI não conseguiu verificar o login do Antigravity.",
-            )),
+            _ => Err(crate::i18n::io_message(io::ErrorKind::Other, "antigravityLoginCheckFailed")),
         }
     }
 
@@ -89,10 +87,7 @@ impl ProviderAdapter for Antigravity {
             {
                 configure_mcp(home, executable, &crate::platform::data_dir()?)
             } else {
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "A CLI do Antigravity não oferece retomada via ACP.",
-                ))
+                Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "antigravityResumeUnavailable"))
             }
         })
     }

@@ -124,10 +124,7 @@ impl Client {
             timeout,
         )?;
         if result.protocol_version != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Versão do ACP incompatível.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "incompatibleAcpVersion"));
         }
         Ok(result)
     }
@@ -160,7 +157,7 @@ impl Client {
                         io::Error::new(io::ErrorKind::TimedOut, "Tempo limite do ACP.")
                     }
                     RecvTimeoutError::Disconnected => {
-                        io::Error::new(io::ErrorKind::UnexpectedEof, "Sessão ACP encerrada.")
+                        crate::i18n::io_message(io::ErrorKind::UnexpectedEof, "acpSessionEnded")
                     }
                 })??;
             if message.get("method").is_some() {
@@ -179,10 +176,7 @@ impl Client {
             }
             let code = message["error"]["code"].as_i64().unwrap_or(-32603);
             if code == -32000 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Faça login no perfil do provedor antes de abrir a sessão.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::PermissionDenied, "providerSignInRequired"));
             }
             return Err(io::Error::other(format!(
                 "A operação ACP {method} falhou (código {code})."
@@ -228,10 +222,7 @@ fn read_frame(input: &mut impl BufRead) -> io::Result<Value> {
     let mut line = Vec::new();
     input.take(MAX_FRAME as u64).read_until(b'\n', &mut line)?;
     if line.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "Sessão ACP encerrada.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::UnexpectedEof, "acpSessionEnded"));
     }
     if line.last() != Some(&b'\n') {
         return Err(io::Error::new(

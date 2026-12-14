@@ -208,7 +208,7 @@ pub(crate) struct Workspace {
     pub(crate) rename_account_name: Entity<InputState>,
     /// Provider chosen for the account being added.
     pub(crate) adding_provider: Option<ProviderId>,
-    pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), String>>,
+    pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), UiError>>,
     pub(crate) installing_cli: std::collections::HashSet<ProviderId>,
     pub(crate) error: Option<String>,
     pub(crate) focus: FocusHandle,
@@ -3004,11 +3004,11 @@ impl Workspace {
             let result = cx
                 .background_spawn(async move {
                     if adapter.locate().is_err() {
-                        installer.run()?;
+                        installer.run().map_err(UiError::External)?;
                     }
-                    let cli = adapter.detect().map_err(|error| error.to_string())?;
+                    let cli = adapter.detect().map_err(UiError::Provider)?;
                     if cli.version.is_none() {
-                        return Err("A CLI foi encontrada, mas não respondeu à verificação de versão.".to_owned());
+                        return Err(UiError::Message { key: "cliVersionCheckFailed", argument: None });
                     }
                     Ok((cli.path, cli.version))
                 })
@@ -3017,10 +3017,11 @@ impl Workspace {
                 diagnostics::event("provider.cli.install.finished", json!({
                     "provider": id,
                     "ok": result.is_ok(),
-                    "error": result.as_ref().err(),
+                    "error": result.as_ref().err().map(ToString::to_string),
                 }));
                 this.installing_cli.remove(&id);
-                this.error = result.as_ref().err().cloned();
+                let language = crate::i18n::Language::resolve(this.layout.language);
+                this.error = result.as_ref().err().map(|error| error.localized(language));
                 this.provider_cli.insert(id, result);
                 cx.notify();
             });
@@ -3039,7 +3040,7 @@ impl Workspace {
                         adapter
                             .detect()
                             .map(|cli| (cli.path, cli.version))
-                            .map_err(|error| error.to_string())
+                            .map_err(UiError::Provider)
                     })
                     .await;
                 let _ = this.update_in(cx, |this, _, cx| {

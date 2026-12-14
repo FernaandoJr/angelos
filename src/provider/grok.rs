@@ -154,10 +154,7 @@ fn parse_identity(stdout: &[u8]) -> io::Result<LoginState> {
             Ok(LoginState::LoggedIn)
         }
         serde_json::Value::Null if about.get("userEmail").is_some() => Ok(LoginState::LoggedOut),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Estado do login do Grok inválido.",
-        )),
+        _ => Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidGrokLoginStatus")),
     }
 }
 
