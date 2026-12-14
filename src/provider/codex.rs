@@ -31,8 +31,8 @@ impl ProviderAdapter for CodexAdapter {
         "Codex"
     }
 
-    fn description(&self) -> &'static str {
-        "Cada agente usa o próprio login do Codex."
+    fn description_key(&self) -> &'static str {
+        "codexDescription"
     }
 
     fn icon(&self) -> IconSource {

@@ -29,8 +29,8 @@ impl ProviderAdapter for Copilot {
         "GitHub Copilot"
     }
 
-    fn description(&self) -> &'static str {
-        "Prévia da CLI do GitHub Copilot. Faça login pelo navegador e reabra a mesma conversa no perfil. O isolamento entre duas contas reais e os limites ainda estão em validação."
+    fn description_key(&self) -> &'static str {
+        "copilotDescription"
     }
 
     fn icon(&self) -> IconSource {

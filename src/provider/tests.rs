@@ -115,8 +115,8 @@ mod fake_provider {
             "Fake CLI"
         }
 
-        fn description(&self) -> &'static str {
-            "Provedor de teste."
+        fn description_key(&self) -> &'static str {
+            "codexDescription"
         }
 
         fn icon(&self) -> IconSource {

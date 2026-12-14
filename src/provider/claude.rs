@@ -49,8 +49,8 @@ impl ProviderAdapter for ClaudeAdapter {
         "Claude Code"
     }
 
-    fn description(&self) -> &'static str {
-        "Usa a CLI do Claude Code instalada. Cada conta tem uma pasta de configuração própria e faz login no navegador."
+    fn description_key(&self) -> &'static str {
+        "claudeDescription"
     }
 
     fn icon(&self) -> IconSource {

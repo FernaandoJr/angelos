@@ -119,6 +119,19 @@ impl Capability {
         }
     }
 
+    pub(crate) fn label_key(self) -> &'static str {
+        match self {
+            Self::SignIn => "signIn",
+            Self::ResumeConversation => "resumeConversation",
+            Self::ListConversations => "listConversations",
+            Self::Activity => "activity",
+            Self::Usage => "usageAndLimits",
+            Self::AutomaticUsageWindow => "automaticUsageWindow",
+            Self::McpTools => "useAngelosMcp",
+            Self::Delegation => "receiveDelegations",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::SignIn => "Login",
@@ -306,7 +319,7 @@ pub trait ProviderAdapter: Send + Sync {
     fn id(&self) -> ProviderId;
     fn name(&self) -> &'static str;
     /// One sentence for the Providers settings page.
-    fn description(&self) -> &'static str;
+    fn description_key(&self) -> &'static str;
     fn icon(&self) -> IconSource;
     /// Program name looked up on `PATH`.
     fn executable(&self) -> &'static str;

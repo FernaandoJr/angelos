@@ -18,8 +18,8 @@ impl ProviderAdapter for Antigravity {
     fn name(&self) -> &'static str {
         "Google Antigravity"
     }
-    fn description(&self) -> &'static str {
-        "Prévia da CLI do Antigravity. O login usa o navegador. Conversas autenticadas e limites por conta ainda estão em validação."
+    fn description_key(&self) -> &'static str {
+        "antigravityDescription"
     }
     fn icon(&self) -> IconSource {
         IconSource {

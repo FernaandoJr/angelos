@@ -2,7 +2,7 @@
 
 Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
 
-Migrated so far: language preference, Settings navigation, workspace welcome screen, usage popover, and conversation token summary. Provider forms, project dialogs, remaining settings, notifications, and user-facing errors still need migration and review.
+Migrated so far: language preference, Settings navigation, workspace welcome screen, usage popover, conversation token summary, and the provider page’s account controls, dialogs, capability labels, and descriptions. Provider capability reasons, project dialogs, remaining settings, notifications, and user-facing errors still need migration and review.
 
 ## Implementation plan
 

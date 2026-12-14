@@ -28,8 +28,8 @@ impl ProviderAdapter for OpenCode {
         "OpenCode"
     }
 
-    fn description(&self) -> &'static str {
-        "Prévia para OpenCode 1.x. Use /connect no terminal do agente para configurar o modelo e a conta. O Angelos ainda não verifica a cobrança ou os limites."
+    fn description_key(&self) -> &'static str {
+        "opencodeDescription"
     }
 
     fn icon(&self) -> IconSource {

@@ -22,8 +22,8 @@ impl ProviderAdapter for Grok {
         "Grok Build"
     }
 
-    fn description(&self) -> &'static str {
-        "Prévia para a CLI unificada do Grok Build 2.x. Cada perfil usa seu próprio GROK_HOME e faz login no navegador."
+    fn description_key(&self) -> &'static str {
+        "grokDescription"
     }
 
     fn icon(&self) -> IconSource {

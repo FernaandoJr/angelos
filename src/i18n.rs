@@ -128,6 +128,13 @@ fn catalogs_cover_the_same_keys_and_format_named_plurals() {
     for language in Language::ALL {
         assert_eq!(keys(CATALOGS[0]), keys(CATALOGS[language as usize]));
         let catalog = Catalog::new(language);
+        let mut account = FluentArgs::new();
+        account.set("account", "Renée & Co");
+        assert!(
+            catalog
+                .format("confirmAccountDeletion", Some(&account))
+                .is_some_and(|text| text.contains("Renée & Co"))
+        );
         for count in [0, 1, 2] {
             let mut args = FluentArgs::new();
             args.set("count", count);
