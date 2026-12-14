@@ -523,3 +523,6 @@ opencodeDelegationTimeout = The OpenCode delegation timed out.
 opencodeInvalidConversationData = Invalid OpenCode conversation.
 opencodeTerminalClosed = The OpenCode terminal is closed.
 openEditorFailed = Could not open the editor. { $detail }
+
+terminalQueryTooLong = The search query exceeds { $limit } bytes.
+terminalInvalidPattern = Invalid regular expression.

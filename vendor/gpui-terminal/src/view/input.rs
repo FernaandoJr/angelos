@@ -14,7 +14,7 @@ use crate::{
 impl<T: Transport> TerminalView<T> {
     /// Finds and selects a match in the current terminal buffer.
     pub fn find_text(&mut self, query: &str, backwards: bool, regex: bool, match_case: bool,
-                     restart: bool, cx: &mut Context<Self>) -> std::result::Result<Option<(usize, usize)>, String> {
+                     restart: bool, cx: &mut Context<Self>) -> std::result::Result<Option<(usize, usize)>, crate::FindError> {
         let found = self.terminal.with_grid_mut(|grid| {
             if restart {
                 grid.clear_selection();

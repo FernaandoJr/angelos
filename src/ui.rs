@@ -1693,7 +1693,14 @@ impl Workspace {
                     ),
                 )
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
-                    self.terminal_find_error.clone().unwrap_or_else(|| {
+                    self.terminal_find_error.map(|error| match error {
+                        gpui_terminal::FindError::QueryTooLong { limit } => {
+                            crate::i18n::message!(language, "terminalQueryTooLong", limit = limit)
+                        }
+                        gpui_terminal::FindError::InvalidPattern => {
+                            crate::i18n::message!(language, "terminalInvalidPattern")
+                        }
+                    }).unwrap_or_else(|| {
                         self.terminal_match
                             .map(|(index, total)| crate::i18n::message!(language, "terminalResultPosition", index = index as f64, total = total as f64))
                             .unwrap_or_else(|| crate::i18n::message!(language, "noTerminalResults"))

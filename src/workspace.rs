@@ -199,7 +199,7 @@ pub(crate) struct Workspace {
     pub(crate) terminal_find_target: Option<Entity<Terminal>>,
     pub(crate) terminal_find_case: bool,
     pub(crate) terminal_find_regex: bool,
-    pub(crate) terminal_find_error: Option<String>,
+    pub(crate) terminal_find_error: Option<gpui_terminal::FindError>,
     pub(crate) terminal_match: Option<(usize, usize)>,
     pub(crate) split_terminals: Vec<TerminalSplit>,
     pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, UiError>)>,
