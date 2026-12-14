@@ -526,3 +526,9 @@ openEditorFailed = Impossibile aprire l’editor. { $detail }
 
 terminalQueryTooLong = La ricerca supera { $limit } byte.
 terminalInvalidPattern = Espressione regolare non valida.
+
+invalidAccountName = Inserisci un nome di massimo 60 caratteri senza |.
+accountNameTaken = Esiste già un agente con questo nome.
+invalidAccountId = Identificativo dell’account non valido.
+accountFolderOutsideRoot = La cartella del profilo si trova fuori dalla directory degli account.
+writeDirectoryUnavailable = La directory di destinazione non è disponibile.

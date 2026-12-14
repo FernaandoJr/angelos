@@ -172,16 +172,13 @@ fn account_id(home: &Path) -> io::Result<AccountId> {
     home.file_name()
         .and_then(|name| name.to_str())
         .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("Identificador de conta inválido."))
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidAccountId"))
 }
 
 fn valid_name(name: &str) -> io::Result<&str> {
     let name = name.trim();
     if name.is_empty() || name.contains('|') || name.to_lowercase().len() > 60 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Informe um nome de até 60 caracteres sem |",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "invalidAccountName"));
     }
     Ok(name)
 }
@@ -192,10 +189,7 @@ pub fn rename_account(account: &Account, name: &str) -> io::Result<Account> {
         .iter()
         .any(|other| other.home != account.home && other.name.to_lowercase() == name.to_lowercase())
     {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "Já existe um agente com esse nome.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "accountNameTaken"));
     }
     let updated = Account {
         name: name.to_owned(),
@@ -217,7 +211,7 @@ fn delete_account_in(root: &Path, account: &Account) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if home.parent() != Some(root.as_path()) || account_id(&home)? != account.id {
-        return Err(io::Error::other("A pasta do perfil está fora do diretório de contas."));
+        return Err(crate::i18n::io_message(io::ErrorKind::Other, "accountFolderOutsideRoot"));
     }
     fs::remove_dir_all(home)
 }
@@ -257,7 +251,7 @@ fn save_account(account: &Account) -> io::Result<()> {
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = path
         .parent()
-        .ok_or_else(|| io::Error::other("Diretório de gravação indisponível."))?;
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "writeDirectoryUnavailable"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
@@ -289,10 +283,7 @@ pub(crate) fn create_account(
         .iter()
         .any(|account| account.name.to_lowercase() == name.to_lowercase())
     {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "Já existe um agente com esse nome.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "accountNameTaken"));
     }
     let home = root.join(
         name.to_lowercase()

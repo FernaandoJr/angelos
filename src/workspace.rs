@@ -3167,7 +3167,7 @@ impl Workspace {
                 self.error = None;
                 self.rename_account_name.update(cx, |input, cx| input.set_value(name, window, cx));
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => self.set_io_error(error),
         }
         cx.notify();
     }
@@ -3198,7 +3198,7 @@ impl Workspace {
                     "workspace.account.error",
                     json!({"kind": format!("{:?}", error.kind())}),
                 );
-                self.error = Some(error.to_string());
+                self.set_io_error(error);
             }
         }
         cx.notify();
@@ -3218,7 +3218,7 @@ impl Workspace {
             Ok(()) if account.pinned => self.open_agent(id.clone(), window, cx),
             Ok(()) => cx.notify(),
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.set_io_error(error);
                 cx.notify();
             }
         }
