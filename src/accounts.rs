@@ -43,6 +43,7 @@ pub(crate) enum TerminalLinkClick {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
+    #[serde(deserialize_with = "crate::i18n::deserialize_language_preference")]
     pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) automatic_usage_windows: std::collections::HashMap<AccountId, u64>,
     pub(crate) usage_window_targets: std::collections::HashMap<AccountId, u16>,
@@ -399,6 +400,24 @@ mod tests {
         let accounts = read_accounts(root.path())?;
         let state = load_workspace_from(root.path(), &accounts)?;
         assert_eq!(state.tabs, ["first"]);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_language_preserves_workspace_preferences_and_tabs() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        legacy_account(root.path(), "first", "First", false)?;
+        let accounts = read_accounts(root.path())?;
+        fs::write(
+            root.path().join("workspace.json"),
+            br#"{"language":"future-locale","tabs":["first"],"active":"first","local_profile_name":"Alex"}"#,
+        )?;
+
+        let state = load_workspace_from(root.path(), &accounts)?;
+        assert_eq!(state.language, None);
+        assert_eq!(state.tabs, ["first"]);
+        assert_eq!(state.active.as_deref(), Some("first"));
+        assert_eq!(state.local_profile_name, "Alex");
         Ok(())
     }
 

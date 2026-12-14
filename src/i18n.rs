@@ -65,6 +65,17 @@ impl Language {
     }
 }
 
+/// Ignore an unsupported language preference without discarding the workspace.
+pub(crate) fn deserialize_language_preference<'de, D>(
+    deserializer: D,
+) -> Result<Option<Language>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let code = Option::<String>::deserialize(deserializer)?;
+    Ok(code.and_then(|code| Language::ALL.into_iter().find(|language| language.code() == code)))
+}
+
 const CATALOGS: [&str; 5] = [
     include_str!("i18n/en.ftl"),
     include_str!("i18n/pt-BR.ftl"),
