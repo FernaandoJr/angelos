@@ -5,13 +5,14 @@ use gpui_kit::component::{
     input::{Input, InputState, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
+    tab::{Tab, TabBar},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
 use crate::{
-    accounts::UsageDisplay,
+    accounts::{AgentPermissionMode, UsageDisplay},
     i18n::{Language, UiError, translate},
-    theme::{BORDER, CANVAS, CHROME, ERROR, MUTED, SURFACE, TEXT, spacing},
+    theme::{Appearance, colors, spacing},
     updates::{self, UpdateCheck, UpdateCheckSource},
     workspace::{ShowAccounts, Workspace},
 };
@@ -21,6 +22,7 @@ pub(crate) enum SettingsPage {
     LocalProfile,
     General,
     Providers,
+    Permissions,
     Appearance,
     Shortcuts,
     Terminal,
@@ -36,6 +38,7 @@ impl SettingsPage {
             Self::LocalProfile => "profile",
             Self::General => "general",
             Self::Providers => "providers",
+            Self::Permissions => "permissions",
             Self::Appearance => "appearance",
             Self::Shortcuts => "shortcuts",
             Self::Terminal => "terminal",
@@ -50,11 +53,10 @@ impl SettingsPage {
 const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
     (
         "agents",
-        &[(
-            SettingsPage::Providers,
-            LucideIcon::Plug,
-            "providerSearch",
-        )],
+        &[
+            (SettingsPage::Providers, LucideIcon::Plug, "providerSearch"),
+            (SettingsPage::Permissions, LucideIcon::Shield, "permissionsSearch"),
+        ],
     ),
     (
         "application",
@@ -224,7 +226,7 @@ impl Workspace {
                         let owner = owner.clone();
                         menu.item(PopupMenuItem::element({
                             let label = label.clone();
-                            move |_, _| language_option(choice, label.clone())
+                            move |_, cx| language_option(cx, choice, label.clone())
                         }).accessibility_label(label).checked(choice == selected)
                             .on_click(move |_, window, cx| {
                                 let _ = owner.update(cx, |this, cx| {
@@ -309,7 +311,7 @@ impl Workspace {
                     })
                     .map(|(item, icon, _)| {
                         let item = *item;
-                        navigation_button(item.title(), *icon, translate(language, item.title(), None))
+                        navigation_button(cx, item.title(), *icon, translate(language, item.title(), None))
                             .selected(item == page)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if item == SettingsPage::History {
@@ -338,7 +340,7 @@ impl Workspace {
                             div()
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors(cx).muted))
                                 .child(translate(language, heading, None)),
                         )
                         .children(rows)
@@ -350,7 +352,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.settings(window, cx)))
             .flex()
             .size_full()
-            .bg(rgb(CANVAS))
+            .bg(rgb(colors(cx).canvas))
             .child(
                 div()
                     .w(relative(0.27))
@@ -361,11 +363,11 @@ impl Workspace {
                     .flex_col()
                     .p(spacing::SIDEBAR_INSET)
                     .gap_2()
-                    .bg(rgb(CHROME))
+                    .bg(rgb(colors(cx).chrome))
                     .border_r_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(colors(cx).border))
                     .child(
-                        navigation_button("settings-back", LucideIcon::ArrowLeft, translate(language, "backToApp", None))
+                        navigation_button(cx, "settings-back", LucideIcon::ArrowLeft, translate(language, "backToApp", None))
                             .on_click(cx.listener(|this, _, window, cx| this.settings(window, cx))),
                     )
                     .child(Input::new(&self.settings_search).aria_label(crate::i18n::message!(language, "searchSettings")))
@@ -380,7 +382,7 @@ impl Workspace {
                                     div()
                                         .px_2()
                                         .text_sm()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors(cx).muted))
                                         .child(translate(language, "noSettingsResults", None)),
                                 )
                             })
@@ -401,11 +403,11 @@ impl Workspace {
                             .p(spacing::SIDEBAR_INSET)
                             .min_h(crate::theme::ui_rem(42.))
                             .border_b_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(colors(cx).border))
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors(cx).muted))
                                     .child(format!("{}  /  {}", translate(language, "settings", None), translate(language, page.title(), None))),
                             )
                             .child(
@@ -436,7 +438,7 @@ impl Workspace {
                                     .gap_3()
                                     .children(self.error.iter().map(|error| {
                                         div()
-                                            .text_color(rgb(crate::theme::ERROR))
+                                            .text_color(rgb(colors(cx).error))
                                             .child(error.localized(language))
                                     }))
                                     .child(self.settings_content(page, cx)),
@@ -490,7 +492,7 @@ impl Workspace {
                     }
                     Err(error) => div()
                         .text_sm()
-                        .text_color(rgb(crate::theme::ERROR))
+                        .text_color(rgb(colors(cx).error))
                         .child(format!("{} · {}", account.name, error.localized(language)))
                         .into_any_element(),
                 })
@@ -525,7 +527,7 @@ impl Workspace {
                 body.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors(cx).muted))
                         .child(crate::i18n::message!(language, "noConversations")),
                 )
             })
@@ -565,15 +567,15 @@ impl Workspace {
                                             .zip(self.project_preferences_inputs.iter())
                                             .map(
                                                 |((label, help), input)| {
-                                                    setting_row(label.clone(), help).child(
+                                                    setting_row(cx, label.clone(), help).child(
                                                         div().w(crate::theme::ui_rem(240.)).child(Input::new(input).aria_label(label)),
                                                     )
                                                 },
                                             ),
                                         )
-                                    .child(div().px_3().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "optionalProjectFields")))
+                                    .child(div().px_3().text_xs().text_color(rgb(colors(cx).muted)).child(crate::i18n::message!(language, "optionalProjectFields")))
                                     .child(self.project_agent_setting(cx))
-                                    .child(setting_row(crate::i18n::message!(language, "scanWorkspaces"), crate::i18n::message!(language, "scanWorkspacesHelp"))
+                                    .child(setting_row(cx, crate::i18n::message!(language, "scanWorkspaces"), crate::i18n::message!(language, "scanWorkspacesHelp"))
                                         .child(div().flex().gap_1().children([
                                             (None, if self.layout.scan_workspaces { crate::i18n::message!(language, "inheritYes") } else { crate::i18n::message!(language, "inheritNo") }),
                                             (Some(true), crate::i18n::message!(language, "yes")), (Some(false), crate::i18n::message!(language, "no"))
@@ -584,7 +586,7 @@ impl Workspace {
                                                     cx.notify();
                                                 }))
                                         }))))
-                                    .child(setting_row(crate::i18n::message!(language, "externalWorktrees"), crate::i18n::message!(language, "externalWorktreesHelp"))
+                                    .child(setting_row(cx, crate::i18n::message!(language, "externalWorktrees"), crate::i18n::message!(language, "externalWorktreesHelp"))
                                         .child(div().flex().gap_1().children([
                                             (None, if self.layout.project_defaults.hide_external.unwrap_or(false) { crate::i18n::message!(language, "inheritHidden") } else { crate::i18n::message!(language, "inheritVisible") }),
                                             (Some(true), crate::i18n::message!(language, "hidden")), (Some(false), crate::i18n::message!(language, "visible"))
@@ -636,7 +638,7 @@ impl Workspace {
                                         } else {
                                             branch.to_owned()
                                         };
-                                        setting_row(record.name.as_deref().unwrap_or(branch).to_owned(), description)
+                                        setting_row(cx, record.name.as_deref().unwrap_or(branch).to_owned(), description)
                                             .when(!missing, |row| row.child(crate::ui::action_button(SharedString::from(format!("remove-branch-{id}")))
                                                 .label(if confirming { crate::i18n::message!(language, "confirmDeletion") } else { crate::i18n::message!(language, "deleteMergedBranch") })
                                                 .small().disabled(self.archive_busy)
@@ -646,7 +648,7 @@ impl Workspace {
                                                 .on_click(cx.listener(move |this, _, window, cx| this.apply_archive(project.clone(), Some(preview.clone()), window, cx))))
                                     }))
                                     .when(self.show_archived && self.archived_checkouts.is_empty(), |panel| {
-                                        panel.child(div().text_sm().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "noArchivedWorkspaces")))
+                                        panel.child(div().text_sm().text_color(rgb(colors(cx).muted)).child(crate::i18n::message!(language, "noArchivedWorkspaces")))
                                     }))
 
                             })
@@ -681,7 +683,7 @@ impl Workspace {
                             div()
                                 .p(spacing::PANEL_INSET)
                                 .text_sm()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors(cx).muted))
                                 .child(crate::i18n::message!(language, "archivePreservation")),
                         )
                         .when(self.archive_busy, |panel| {
@@ -693,11 +695,11 @@ impl Workspace {
                                 ArchiveStatus::Blocked(reason) => reason.localized(language),
                                 ArchiveStatus::Archived => crate::i18n::message!(language, "archived"),
                             };
-                            setting_row(row.title.clone(), row.path.display().to_string()).child(
+                            setting_row(cx, row.title.clone(), row.path.display().to_string()).child(
                                 div()
                                     .text_xs()
                                     .max_w(crate::theme::ui_rem(200.))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(colors(cx).muted))
                                     .child(status),
                             )
                         }))
@@ -747,6 +749,7 @@ impl Workspace {
             )
             .collect::<Vec<_>>();
         setting_row(
+            cx,
             crate::i18n::message!(language, "defaultAgent"),
             crate::i18n::message!(language, "defaultAgentHelp"),
         )
@@ -775,7 +778,7 @@ impl Workspace {
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors(cx).muted))
                     .child(crate::i18n::message!(language, "terminalSnippetsHelp")),
             )
             .child(Input::new(&self.snippet_name).aria_label(crate::i18n::message!(language, "snippetName")))
@@ -842,7 +845,7 @@ impl Workspace {
                             )
                     },
                 );
-                setting_row(item.label.clone(), scope).child(
+                setting_row(cx, item.label.clone(), scope).child(
                     crate::ui::action_button((
                         ElementId::from("remove-snippet"),
                         SharedString::from(id.to_string()),
@@ -878,8 +881,8 @@ impl Workspace {
             div()
                 .rounded_lg()
                 .border_1()
-                .border_color(rgb(BORDER))
-                .bg(rgb(SURFACE))
+                .border_color(rgb(colors(cx).border))
+                .bg(rgb(colors(cx).surface))
                 .p_3()
                 .child(
                     div()
@@ -893,7 +896,7 @@ impl Workspace {
                                 .flex_col()
                                 .gap_1()
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::message!(language, "apps")))
-                                .child(div().text_xs().text_color(rgb(MUTED)).child(
+                                .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(
                                     crate::i18n::message!(language, "openInHelp"),
                                 )),
                         )
@@ -942,7 +945,7 @@ impl Workspace {
                         .enumerate()
                         .map(|(index, app)| {
                             let command = app.command.clone();
-                            setting_row(app.name.clone(), app.command.display().to_string()).child(
+                            setting_row(cx, app.name.clone(), app.command.display().to_string()).child(
                                 crate::ui::action_button(("remove-editor-app", index))
                                     .small()
                                     .ghost()
@@ -1028,12 +1031,12 @@ impl Workspace {
                     div()
                         .text_xs()
                         .truncate()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors(cx).muted))
                         .child(path.display().to_string()),
                 )
                 .child(match result {
                     None => div().child(crate::i18n::message!(language, "loadingCheckout")),
-                    Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.localized(language))
+                    Some(Err(error)) => div().text_color(rgb(colors(cx).error)).child(error.localized(language))
                         .child(crate::ui::action_button("retry-git").label(crate::i18n::message!(language, "refresh")).small()
                             .on_click(cx.listener(|this, _, window, cx| this.reload_git_preview(window, cx)))),
                     Some(Ok(changes)) => div()
@@ -1052,11 +1055,11 @@ impl Workspace {
                                     changes.branch.name.clone()
                                 })
                                 .children(changes.branch.upstream.iter().map(|upstream| {
-                                    div().text_color(rgb(MUTED)).child(upstream.clone())
+                                    div().text_color(rgb(colors(cx).muted)).child(upstream.clone())
                                 }))
                                 .children(changes.branch.divergence.map(|(ahead, behind)| {
                                     div()
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(colors(cx).muted))
                                         .child(crate::i18n::message!(language, "gitDivergence", ahead = ahead, behind = behind))
                                 }))
                                 .child(
@@ -1159,9 +1162,9 @@ impl Workspace {
                             div()
                                 .p(spacing::CONTROL_INSET)
                                 .border_t_1()
-                                .border_color(rgb(BORDER))
+                                .border_color(rgb(colors(cx).border))
                                 .text_xs()
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(colors(cx).muted))
                                 .child(crate::i18n::message!(language, "changedFiles", count = changes.files.len() as f64)),
                         )
                         .children(changes.files.iter().enumerate().map(|(index, file)| {
@@ -1175,28 +1178,28 @@ impl Workspace {
                                 .child(Icon::default().path(LucideIcon::FileText.asset_path()).size(px(13.)))
                                 .child(div().id(("diff-file", index)).flex_1().min_w_0().flex().items_center().gap_1()
                                     .text_xs().cursor_pointer().rounded_md().p(spacing::CONTROL_INSET)
-                                    .when(self.git_diff_file.as_ref() == Some(&file.path), |row| row.bg(rgb(SURFACE)))
-                                    .hover(|row| row.bg(rgb(SURFACE)))
+                                    .when(self.git_diff_file.as_ref() == Some(&file.path), |row| row.bg(rgb(colors(cx).surface)))
+                                    .hover(|row| row.bg(rgb(colors(cx).surface)))
                                     .child(div().truncate().child(file.path.file_name().unwrap_or_default().to_string_lossy().into_owned()))
                                     .when_some(file.previous.as_deref().or_else(|| file.path.parent()).filter(|path| !path.as_os_str().is_empty()), |row, path| {
                                         let location = if file.previous.is_some() { format!("← {}", path.display()) } else { path.display().to_string() };
-                                        row.child(div().truncate().text_color(rgb(MUTED)).child(location))
+                                        row.child(div().truncate().text_color(rgb(colors(cx).muted)).child(location))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.filter_git_diff(Some(diff.clone()), window, cx);
                                     })))
                                 .when_some(file.stats, |row, stats| match stats {
-                                    crate::git::LineStats::Binary => row.child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "binaryFile"))),
+                                    crate::git::LineStats::Binary => row.child(div().text_xs().text_color(rgb(colors(cx).muted)).child(crate::i18n::message!(language, "binaryFile"))),
                                     crate::git::LineStats::Text(added, removed) => row
-                                        .when(added > 0, |row| row.child(div().text_xs().text_color(rgb(crate::theme::SUCCESS)).child(crate::i18n::message!(language, "gitLinesAdded", count = added))))
-                                        .when(removed > 0, |row| row.child(div().text_xs().text_color(rgb(ERROR)).child(crate::i18n::message!(language, "gitLinesRemoved", count = removed)))),
+                                        .when(added > 0, |row| row.child(div().text_xs().text_color(rgb(colors(cx).success)).child(crate::i18n::message!(language, "gitLinesAdded", count = added))))
+                                        .when(removed > 0, |row| row.child(div().text_xs().text_color(rgb(colors(cx).error)).child(crate::i18n::message!(language, "gitLinesRemoved", count = removed)))),
                                 })
                                 .when(file.untracked, |row| {
-                                    row.child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "newFile")))
+                                    row.child(div().text_xs().text_color(rgb(colors(cx).muted)).child(crate::i18n::message!(language, "newFile")))
                                 })
                                 .when(file.conflicted, |row| {
                                     row.child(
-                                        div().text_xs().text_color(rgb(ERROR)).child(crate::i18n::message!(language, "gitConflict")),
+                                        div().text_xs().text_color(rgb(colors(cx).error)).child(crate::i18n::message!(language, "gitConflict")),
                                     )
                                 })
                                 .when(file.unstaged, |row| {
@@ -1270,7 +1273,7 @@ impl Workspace {
                                     ),
                                 ).when(truncated, |preview| {
                                     preview.child(
-                                        div().text_xs().text_color(rgb(MUTED))
+                                        div().text_xs().text_color(rgb(colors(cx).muted))
                                             .child(crate::i18n::message!(language, "gitPreviewTruncated")),
                                     )
                                 })
@@ -1284,30 +1287,22 @@ impl Workspace {
         let language = Language::resolve(self.layout.language);
         section(crate::i18n::message!(language, "profile"))
             .child(
-                setting_row(crate::i18n::message!(language, "profileName"), crate::i18n::message!(language, "profileNameHelp")).child(
+                setting_row(cx, crate::i18n::message!(language, "profileName"), crate::i18n::message!(language, "profileNameHelp")).child(
                     div().w(rems(12.)).child(Input::new(&self.local_profile_name).aria_label(crate::i18n::message!(language, "profileName"))),
                 ),
             )
             .child(
-                setting_row(crate::i18n::message!(language, "profileEmail"), crate::i18n::message!(language, "profileEmailHelp")).child(
+                setting_row(cx, crate::i18n::message!(language, "profileEmail"), crate::i18n::message!(language, "profileEmailHelp")).child(
                     div().w(rems(12.)).child(Input::new(&self.local_profile_email).aria_label(crate::i18n::message!(language, "profileEmail"))),
                 ),
             )
             .child(
-                div().flex().justify_end().child(
-                    crate::ui::action_button("save-local-profile")
-                        .small()
-                        .label(crate::i18n::message!(language, "save"))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_local_profile(cx))),
-                ),
-            )
-            .child(
-                setting_row(crate::i18n::message!(language, "profilePhoto"), crate::i18n::message!(language, "profilePhotoHelp")).child(
+                setting_row(cx, crate::i18n::message!(language, "profilePhoto"), crate::i18n::message!(language, "profilePhotoHelp")).child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(self.local_profile_avatar(rems(2.5)))
+                        .child(self.local_profile_avatar(cx, rems(2.5)))
                         .child(
                             crate::ui::action_button("choose-local-profile-photo")
                                 .small()
@@ -1341,11 +1336,11 @@ impl Workspace {
                 ),
             )
             .when_some(self.local_profile_error.as_ref(), |section, error| {
-                section.child(div().text_sm().text_color(rgb(ERROR)).child(error.localized(language)))
+                section.child(div().text_sm().text_color(rgb(colors(cx).error)).child(error.localized(language)))
             })
     }
 
-    fn save_local_profile(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_local_profile(&mut self, cx: &mut Context<Self>) {
         let name = self.local_profile_name.read(cx).value().trim().to_owned();
         let email = self.local_profile_email.read(cx).value().trim().to_owned();
         if !email.is_empty()
@@ -1356,6 +1351,13 @@ impl Workspace {
         {
             self.local_profile_error = Some(crate::local_profile::ProfileError::InvalidEmail);
             cx.notify();
+            return;
+        }
+        if name == self.layout.local_profile_name && email == self.layout.local_profile_email {
+            if matches!(self.local_profile_error, Some(crate::local_profile::ProfileError::InvalidEmail)) {
+                self.local_profile_error = None;
+                cx.notify();
+            }
             return;
         }
         let previous_name = std::mem::replace(&mut self.layout.local_profile_name, name);
@@ -1414,14 +1416,84 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn set_appearance(&mut self, appearance: Appearance, window: &Window, cx: &mut Context<Self>) {
+        self.layout.appearance = appearance;
+        self.apply_theme_choice(window, cx);
+    }
+
+    fn appearance_picker(&self, cx: &Context<Self>, language: Language) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appTheme", None)))
+            .child(
+                TabBar::new("appearance-mode")
+                    .segmented()
+                    .last_empty_space(div())
+                    .children(Appearance::MODES.map(|mode| {
+                        Tab::new().label(translate(language, mode.label(), None)).cursor_pointer()
+                    }))
+                    .selected_index(Appearance::MODES.iter().position(|mode| *mode == self.layout.appearance).unwrap_or(1))
+                    .on_click(cx.listener(|this, index: &usize, window, cx| {
+                        if let Some(mode) = Appearance::MODES.get(*index) {
+                            this.set_appearance(*mode, window, cx);
+                        }
+                    })),
+            )
+    }
+
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
         let language = Language::resolve(self.layout.language);
         match page {
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
+            SettingsPage::Permissions => section(translate(language, "permissions", None))
+                .child(
+                    setting_row(
+                        cx,
+                        translate(language, "agentPermissionMode", None),
+                        translate(language, "agentPermissionModeHelp", None),
+                    )
+                    .child(
+                        TabBar::new("agent-permission-mode")
+                            .segmented()
+                            .last_empty_space(div())
+                            .children(["agentPermissionAsk", "agentPermissionYolo"].map(|label| {
+                                Tab::new()
+                                    .label(translate(language, label, None))
+                                    .cursor_pointer()
+                            }))
+                            .selected_index(usize::from(
+                                self.layout.agent_permission_mode == AgentPermissionMode::Yolo,
+                            ))
+                            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                                let modes = [AgentPermissionMode::Ask, AgentPermissionMode::Yolo];
+                                if let Some(&mode) = modes.get(*index)
+                                    && this.layout.agent_permission_mode != mode
+                                {
+                                    this.layout.agent_permission_mode = mode;
+                                    this.persist(cx);
+                                    crate::diagnostics::event(
+                                        "workspace.permissions.changed",
+                                        serde_json::json!({"mode": mode}),
+                                    );
+                                }
+                            })),
+                    ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(colors(cx).muted))
+                        .child(translate(language, "agentPermissionYoloHelp", None)),
+                )
+                .into_any_element(),
             SettingsPage::History => self.history_view(cx).into_any_element(),
             SettingsPage::Notifications => section(crate::i18n::message!(language, "delegations"))
                 .child(
                     setting_row(
+                        cx,
                         crate::i18n::message!(language, "notifyDelegationDone"),
                         crate::i18n::message!(language, "notifyDelegationDoneHelp"),
                     )
@@ -1441,6 +1513,7 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
+                        cx,
                         crate::i18n::message!(language, "notifyDelegationFailed"),
                         crate::i18n::message!(language, "notifyDelegationFailedHelp"),
                     )
@@ -1460,6 +1533,7 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
+                        cx,
                         crate::i18n::message!(language, "notifyApprovalPending"),
                         crate::i18n::message!(language, "notifyApprovalHelp"),
                     )
@@ -1478,6 +1552,7 @@ impl Workspace {
             SettingsPage::General => section(crate::i18n::message!(language, "startupAndProjects"))
                 .child(
                     setting_row(
+                        cx,
                         crate::i18n::message!(language, "restoreTabs"),
                         crate::i18n::message!(language, "restoreTabsHelp"),
                     )
@@ -1493,14 +1568,14 @@ impl Workspace {
                 )
                 .children([crate::i18n::message!(language, "baseRef"), crate::i18n::message!(language, "worktreeFolder"), crate::i18n::message!(language, "branchPrefix")]
                     .into_iter().zip(&self.default_inputs).map(|(label, input)| {
-                        setting_row(label.clone(), crate::i18n::message!(language, "newWorkspaceDefault"))
+                        setting_row(cx, label.clone(), crate::i18n::message!(language, "newWorkspaceDefault"))
                             .child(div().w(crate::theme::ui_rem(245.)).child(Input::new(input).aria_label(label)))
                     }))
                 .child(div().flex().justify_end().child(crate::ui::action_button("save-project-defaults")
                     .label(crate::i18n::message!(language, "saveDefaults")).small().on_click(cx.listener(|this, _, window, cx| {
                         this.save_project_defaults(window, cx);
                     }))))
-                .child(setting_row(crate::i18n::message!(language, "hideExternalWorktrees"), crate::i18n::message!(language, "projectOverrideHelp"))
+                .child(setting_row(cx, crate::i18n::message!(language, "hideExternalWorktrees"), crate::i18n::message!(language, "projectOverrideHelp"))
                     .child(choice(language, "global-hide-external", self.layout.project_defaults.hide_external.unwrap_or(false))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.layout.project_defaults.hide_external = Some(!this.layout.project_defaults.hide_external.unwrap_or(false));
@@ -1511,7 +1586,7 @@ impl Workspace {
                                 }
                             }
                         }))))
-                .child(setting_row(crate::i18n::message!(language, "scanWorkspaces"), crate::i18n::message!(language, "scanWorkspacesDefaultHelp"))
+                .child(setting_row(cx, crate::i18n::message!(language, "scanWorkspaces"), crate::i18n::message!(language, "scanWorkspacesDefaultHelp"))
                     .child(choice(language, "scan-workspaces", self.layout.scan_workspaces)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.scan_workspaces = !this.layout.scan_workspaces;
@@ -1523,10 +1598,12 @@ impl Workspace {
             SettingsPage::Appearance => section(translate(
                 Language::resolve(self.layout.language), "appearance", None,
             ))
-                .child(setting_row(crate::i18n::message!(language, "interfaceZoom"), crate::i18n::message!(language, "interfaceZoomHelp"))
-                    .child(zoom_number_input(&self.ui_zoom_input, language, "interfaceZoom")))
+                .child(self.appearance_picker(cx, language))
+                .child(self.custom_theme_settings(cx, language))
+                .child(setting_row(cx, crate::i18n::message!(language, "interfaceZoom"), crate::i18n::message!(language, "interfaceZoomHelp"))
+                    .child(zoom_number_input(cx, &self.ui_zoom_input, language, "interfaceZoom")))
                 .child(
-                    setting_row(crate::i18n::message!(language, "usageIndicator"), crate::i18n::message!(language, "usageIndicatorHelp"))
+                    setting_row(cx, crate::i18n::message!(language, "usageIndicator"), crate::i18n::message!(language, "usageIndicatorHelp"))
                         .child(
                             choice(language, "toggle-status-usage", !self.layout.hide_usage_bar).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1538,35 +1615,40 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
+                        cx,
                         crate::i18n::message!(language, "usagePercentage"),
                         crate::i18n::message!(language, "usagePercentageHelp"),
                     )
                     .child(
-                        div().flex().gap_1().children(
-                            [
-                                (crate::i18n::message!(language, "remainingQuota"), UsageDisplay::Remaining),
-                                (crate::i18n::message!(language, "usedQuota"), UsageDisplay::Used),
-                            ]
-                            .into_iter()
-                            .map(|(label, mode)| {
-                                crate::ui::action_button(("settings-usage-display", usize::from(mode == UsageDisplay::Used)))
-                                    .label(label)
-                                    .ghost()
-                                    .small()
-                                    .selected(self.layout.usage_display == mode)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.layout.usage_display = mode;
-                                        this.persist(cx);
-                                    }))
-                            }),
-                        ),
+                        TabBar::new("settings-usage-display")
+                            .segmented()
+                            .small()
+                            .last_empty_space(div())
+                            .child(Tab::new().label(crate::i18n::message!(language, "remainingQuota")).cursor_pointer())
+                            .child(Tab::new().label(crate::i18n::message!(language, "usedQuota")).cursor_pointer())
+                            .selected_index(usize::from(self.layout.usage_display == UsageDisplay::Used))
+                            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                                this.layout.usage_display = [UsageDisplay::Remaining, UsageDisplay::Used][*index];
+                                this.persist(cx);
+                            })),
                     ),
                 )
                 .into_any_element(),
             SettingsPage::Terminal => section(crate::i18n::message!(language, "terminal"))
+                .child(setting_row(
+                    cx,
+                    translate(language, "terminalFollowTheme", None),
+                    translate(language, "terminalFollowThemeHelp", None),
+                ).child(
+                    choice(language, "terminal-follow-theme", !self.layout.terminal_independent_palette)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.layout.terminal_independent_palette = !this.layout.terminal_independent_palette;
+                            this.apply_terminal_preferences(cx);
+                        })),
+                ))
                 .when(cfg!(windows), |section| {
                     section.child(
-                        setting_row(crate::i18n::message!(language, "defaultShell"), crate::i18n::message!(language, "defaultShellHelp")).child(
+                        setting_row(cx, crate::i18n::message!(language, "defaultShell"), crate::i18n::message!(language, "defaultShellHelp")).child(
                             div().flex().gap_1().children(
                                 [("PowerShell", false), ("CMD", true)].into_iter().map(
                                     |(label, cmd)| {
@@ -1587,6 +1669,7 @@ impl Workspace {
                 })
                 .child(
                     setting_row(
+                        cx,
                         crate::i18n::message!(language, "terminalFont"),
                         crate::i18n::message!(language, "terminalFontHelp"),
                     )
@@ -1602,15 +1685,16 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
+                        cx,
                         crate::i18n::message!(language, "terminalZoom"),
                         crate::i18n::message!(language, "terminalZoomHelp"),
                     )
-                    .child(zoom_number_input(&self.terminal_zoom_input, language, "terminalZoom")),
+                    .child(zoom_number_input(cx, &self.terminal_zoom_input, language, "terminalZoom")),
                 )
                 .child({
                     let style = self.terminal_view_style(cx);
                     let palette = style.palette;
-                    div().mt_3().p_3().rounded_md().border_1().border_color(rgb(BORDER))
+                    div().mt_3().p_3().rounded_md().border_1().border_color(rgb(colors(cx).border))
                         .font_family(style.font_family).text_size(style.font_size)
                         .bg(rgb(palette.background)).text_color(rgb(palette.foreground))
                         .child(div().child("$ cargo test  |  0123456789"))
@@ -1619,7 +1703,7 @@ impl Workspace {
                             div().size(px(14.)).rounded_sm().bg(rgb(color))
                         })))
                 })
-                .child(setting_row(crate::i18n::message!(language, "terminalLinkClick"), crate::i18n::message!(language, "terminalLinkClickHelp"))
+                .child(setting_row(cx, crate::i18n::message!(language, "terminalLinkClick"), crate::i18n::message!(language, "terminalLinkClickHelp"))
                     .child(div().flex().flex_wrap().gap_1().children([
                         (crate::i18n::message!(language, "showLinkOptions"), crate::accounts::TerminalLinkClick::Menu),
                         (crate::i18n::message!(language, "openLinkDirectly"), crate::accounts::TerminalLinkClick::Open),
@@ -1632,7 +1716,7 @@ impl Workspace {
                                 this.apply_terminal_preferences(cx);
                             }))
                     }))))
-                .child(setting_row(crate::i18n::message!(language, "terminalClipboard"), crate::i18n::message!(language, "terminalClipboardHelp"))
+                .child(setting_row(cx, crate::i18n::message!(language, "terminalClipboard"), crate::i18n::message!(language, "terminalClipboardHelp"))
                     .child(choice(language, "terminal-osc52", self.layout.terminal_clipboard_writes)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.terminal_clipboard_writes = !this.layout.terminal_clipboard_writes;
@@ -1662,19 +1746,21 @@ impl Workspace {
                             "Shift" => translate(language, "keyboardShift", None),
                             _ => key.to_owned(),
                         }).collect::<Vec<_>>().join(" + ");
-                        setting_row(translate(language, label, None), "")
-                            .child(div().text_sm().text_color(rgb(MUTED)).child(binding))
+                        setting_row(cx, translate(language, label, None), "")
+                            .child(div().text_sm().text_color(rgb(colors(cx).muted)).child(binding))
                     }),
                 )
                 .into_any_element(),
             SettingsPage::Updates => self.updates_view(cx).into_any_element(),
             SettingsPage::Diagnostics => section(crate::i18n::message!(language, "environment"))
-                .child(setting_row(crate::i18n::message!(language, "angelosVersion"), env!("CARGO_PKG_VERSION")))
+                .child(setting_row(cx, crate::i18n::message!(language, "angelosVersion"), env!("CARGO_PKG_VERSION")))
                 .child(setting_row(
+                    cx,
                     crate::i18n::message!(language, "angelosMcp"),
                     crate::i18n::message!(language, "angelosMcpHelp"),
                 ))
                 .child(setting_row(
+                    cx,
                     crate::i18n::message!(language, "localLogs"),
                     if cfg!(windows) {
                         "%LOCALAPPDATA% / Angelos / logs".to_owned()
@@ -1695,19 +1781,19 @@ impl Workspace {
         let (message, color) = match &self.update_check {
             UpdateCheck::Ready => (
                 crate::i18n::message!(language, "updatesHelp"),
-                MUTED,
+                colors(cx).muted,
             ),
-            UpdateCheck::Checking => (crate::i18n::message!(language, "checkingGitHub"), MUTED),
-            UpdateCheck::Current => (crate::i18n::message!(language, "upToDate"), MUTED),
+            UpdateCheck::Checking => (crate::i18n::message!(language, "checkingGitHub"), colors(cx).muted),
+            UpdateCheck::Current => (crate::i18n::message!(language, "upToDate"), colors(cx).muted),
             UpdateCheck::Available(release) => {
-                (crate::i18n::message!(language, "versionAvailable", version = release.tag_name.as_str()), TEXT)
+                (crate::i18n::message!(language, "versionAvailable", version = release.tag_name.as_str()), colors(cx).text)
             }
-            UpdateCheck::Failed(error) => (crate::i18n::translate(language, error, None), ERROR),
+            UpdateCheck::Failed(error) => (crate::i18n::translate(language, error, None), colors(cx).error),
         };
         let checking = matches!(self.update_check, UpdateCheck::Checking);
         section(crate::i18n::message!(language, "angelosUpdates"))
             .child(
-                setting_row(crate::i18n::message!(language, "installedVersion"), updates::INSTALLED).child(
+                setting_row(cx, crate::i18n::message!(language, "installedVersion"), updates::INSTALLED).child(
                     crate::ui::action_button("check-for-updates")
                         .label(crate::i18n::message!(language, "checkForUpdates"))
                         .small()
@@ -1745,7 +1831,37 @@ impl Workspace {
     }
 }
 
-fn language_option(language: Option<Language>, label: String) -> Div {
+pub(crate) fn theme_card(id: impl Into<ElementId>, name: String, preview: Div, selected: bool) -> Button {
+    crate::ui::action_button(id)
+        .ghost()
+        .selected(selected)
+        .h_auto()
+        .p_2()
+        .accessibility_label(name.clone())
+        .tooltip(name.clone())
+        .child(div().flex().flex_col().items_center().gap_2().w_24()
+            .child(preview)
+            .child(div().w_full().text_center().truncate().text_sm().child(name)))
+}
+
+pub(crate) fn theme_thumbnail(colors: &crate::theme::Colors) -> Div {
+    div()
+        .w_24()
+        .h_12()
+        .flex()
+        .rounded_md()
+        .overflow_hidden()
+        .border_1()
+        .border_color(rgb(colors.border))
+        .bg(rgb(colors.canvas))
+        .child(div().w_6().h_full().border_r_1().border_color(rgb(colors.border)).bg(rgb(colors.chrome)))
+        .child(div().flex_1().flex().flex_col().gap_1().p_1()
+            .child(div().w_8().h_2().rounded_sm().bg(rgb(colors.selected)))
+            .child(div().flex_1().rounded_sm().bg(rgb(colors.surface)).p_1()
+                .child(div().w_6().h(px(2.)).rounded_full().bg(rgb(colors.text)))))
+}
+
+fn language_option(cx: &App, language: Option<Language>, label: String) -> Div {
     div()
         .w_full()
         .cursor_pointer()
@@ -1757,7 +1873,7 @@ fn language_option(language: Option<Language>, label: String) -> Div {
         })
         .when(language.is_none(), |row| {
             row.child(div().flex().items_center().justify_center().size(rems(1.)).child(
-                Icon::default().path(LucideIcon::Globe.asset_path()).size(px(14.)).text_color(rgb(MUTED)),
+                Icon::default().path(LucideIcon::Globe.asset_path()).size(px(14.)).text_color(rgb(colors(cx).muted)),
             ))
         })
         .child(label)
@@ -1773,7 +1889,8 @@ fn section(title: impl Into<SharedString>) -> Div {
     )
 }
 
-fn zoom_number_input(input: &Entity<InputState>, language: Language, label: &str) -> Div {
+fn zoom_number_input(cx: &App, input: &Entity<InputState>, language: Language, label: &str) -> Div {
+    let colors = colors(cx);
     let step_down = crate::i18n::message!(language, "zoomDecrease");
     let step_up = crate::i18n::message!(language, "zoomIncrease");
     div()
@@ -1782,7 +1899,7 @@ fn zoom_number_input(input: &Entity<InputState>, language: Language, label: &str
         .flex_shrink_0()
         .rounded_md()
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(colors.border))
         .child(
             gpui_kit::base::NumberInput::new(input)
                 .size_full()
@@ -1791,23 +1908,23 @@ fn zoom_number_input(input: &Entity<InputState>, language: Language, label: &str
                     button.accessibility_label(step_down)
                         .flex().items_center().justify_center().min_w_6().h_full()
                         .cursor_pointer()
-                        .hover(|button| button.bg(rgb(BORDER)))
-                        .child(gpui_icons::lucide(LucideIcon::Minus).size(px(12.)).text_color(rgb(TEXT)))
+                        .hover(|button| button.bg(rgb(colors.border)))
+                        .child(gpui_icons::lucide(LucideIcon::Minus).size(px(12.)).text_color(rgb(colors.text)))
                 })
                 .input(Input::new(input).small().appearance(false).h_full()
                     .text_align(TextAlign::Center)
-                    .suffix(div().text_xs().text_color(rgb(MUTED)).child("%")))
+                    .suffix(div().text_xs().text_color(rgb(colors.muted)).child("%")))
                 .increment_button(move |button| {
                     button.accessibility_label(step_up)
                         .flex().items_center().justify_center().min_w_6().h_full()
                         .cursor_pointer()
-                        .hover(|button| button.bg(rgb(BORDER)))
-                        .child(gpui_icons::lucide(LucideIcon::Plus).size(px(12.)).text_color(rgb(TEXT)))
+                        .hover(|button| button.bg(rgb(colors.border)))
+                        .child(gpui_icons::lucide(LucideIcon::Plus).size(px(12.)).text_color(rgb(colors.text)))
                 }),
         )
 }
 
-fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) -> Div {
+fn setting_row(cx: &App, title: impl Into<SharedString>, help: impl Into<SharedString>) -> Div {
     let title = title.into();
     let help = help.into();
     div()
@@ -1818,9 +1935,9 @@ fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) ->
         .p(spacing::PANEL_INSET)
         .rounded_md()
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(SURFACE))
-        .text_color(rgb(TEXT))
+        .border_color(rgb(colors(cx).border))
+        .bg(rgb(colors(cx).surface))
+        .text_color(rgb(colors(cx).text))
         .child(
             div()
                 .min_w_0()
@@ -1829,7 +1946,7 @@ fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) ->
                 .gap_1()
                 .child(div().text_sm().child(title))
                 .when(!help.is_empty(), |row| {
-                    row.child(div().text_xs().text_color(rgb(MUTED)).child(help))
+                    row.child(div().text_xs().text_color(rgb(colors(cx).muted)).child(help))
                 }),
         )
 }
@@ -1884,7 +2001,7 @@ mod tests {
     }
 }
 
-fn navigation_button(id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
+fn navigation_button(cx: &App, id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
     let label = label.into();
     crate::ui::action_button(id)
         .ghost()
@@ -1901,7 +2018,7 @@ fn navigation_button(id: &'static str, icon: LucideIcon, label: impl Into<Shared
                     gpui_icons::lucide(icon)
                         .size(px(14.))
                         .flex_shrink_0()
-                        .text_color(rgb(MUTED)),
+                        .text_color(rgb(colors(cx).muted)),
                 )
                 .child(div().min_w_0().truncate().child(label)),
         )

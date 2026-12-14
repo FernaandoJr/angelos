@@ -84,7 +84,14 @@ impl ProviderAdapter for Grok {
         let executable = request.executable;
         let mut command = profile_command(program, home);
         command.arg("acp");
-        let terminal = self.interactive_terminal(home, program);
+        let mode = match request.permission_mode {
+            crate::accounts::AgentPermissionMode::Ask => "default",
+            crate::accounts::AgentPermissionMode::Yolo => "bypassPermissions",
+        };
+        let terminal = self
+            .interactive_terminal(home, program)
+            .arg("--permission-mode")
+            .arg(mode);
         let session =
             acp::session::open(request, command, terminal, "--resume", |initialization| {
                 if initialization.agent_capabilities.load_session
@@ -212,6 +219,7 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(parse_identity(&output.stdout)?, LoginState::LoggedOut);
         let request = SessionRequest {
+            permission_mode: Default::default(),
             account: &account,
             conversation: None,
             checkout: Some(CheckoutRequest {
@@ -259,6 +267,7 @@ mod tests {
         let start = |conversation| {
             Grok.start_session(
                 SessionRequest {
+                    permission_mode: Default::default(),
                     account: &account,
                     conversation,
                     checkout: Some(CheckoutRequest {

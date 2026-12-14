@@ -1,7 +1,7 @@
 use crate::i18n::{Language, message, translate};
 use crate::{
     projects::Project,
-    theme::{BORDER, ERROR, MUTED},
+    theme::colors,
     ui::action_button,
     workspace::Workspace,
 };
@@ -76,7 +76,7 @@ impl Workspace {
                         .children(
                             this.error
                                 .iter()
-                                .map(|e| div().text_sm().text_color(rgb(ERROR)).child(e.localized(language))),
+                                .map(|e| div().text_sm().text_color(rgb(colors(cx).error)).child(e.localized(language))),
                         );
                     (
                         translate(language, this.dialog_title().unwrap_or_default(), None),
@@ -94,6 +94,7 @@ impl Workspace {
                 let footer_owner = owner.clone();
                 dialog
                     .centered()
+                    .bg(rgb(colors(cx).surface))
                     .w(px(if wide { 640. } else { 480. }))
                     .overlay(true)
                     .keyboard(!busy)
@@ -207,7 +208,7 @@ impl Workspace {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(colors(cx).muted))
                     .child(message!(language, "projectNameCaption", name = project.name.as_str())),
             )
             .child(field(
@@ -266,10 +267,10 @@ impl Workspace {
                 form.child(
                     div()
                         .text_xs()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(colors(cx).muted))
                         .rounded_md()
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(colors(cx).border))
                         .p_2()
                         .child(div().child(r.workspace.path.display().to_string()))
                         .children(r.workspace.head.iter().map(|head| {

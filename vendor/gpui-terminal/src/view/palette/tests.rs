@@ -70,3 +70,21 @@ fn a_host_palette_replaces_the_sixteen_and_the_defaults() {
     // Beyond the sixteen, the 256-colour palette is fixed.
     assert_eq!(resolve(Color::Indexed(196), true, &host), 0xFF0000);
 }
+
+#[test]
+fn light_palette_keeps_cli_text_legible_on_default_and_explicit_surfaces() {
+    use super::{contrast, legible_foreground, luminance};
+
+    for (ink, surface) in [
+        (0x333333, 0x3b3b3b),
+        (0xffdb9e, 0xe8ebed),
+        (0xa9c8ff, 0xe8ebed),
+        (0xbde194, 0xe8ebed),
+    ] {
+        let adjusted = legible_foreground(ink, surface);
+        assert!(contrast(luminance(adjusted), luminance(surface)) >= 4.5);
+        assert_ne!(adjusted, ink);
+    }
+    assert_eq!(legible_foreground(0xf1f3f7, 0x3b3b3b), 0xf1f3f7);
+    assert_eq!(legible_foreground(0x254e9e, 0xe8ebed), 0x254e9e);
+}

@@ -148,6 +148,12 @@ impl ProviderAdapter for ClaudeAdapter {
             Some((&conversation.to_string(), resume)),
             Some(&host),
         );
+        let command = command
+            .arg("--permission-mode")
+            .arg(match request.permission_mode {
+                crate::accounts::AgentPermissionMode::Ask => "default",
+                crate::accounts::AgentPermissionMode::Yolo => "bypassPermissions",
+            });
         Ok(Box::new(ClaudeSession {
             command,
             host,
@@ -525,6 +531,7 @@ mod tests {
         for home in [first.path(), second.path()] {
             let session = ClaudeAdapter.start_session(
                 SessionRequest {
+                    permission_mode: Default::default(),
                     account: &account(home),
                     conversation: None,
                     checkout: Some(CheckoutRequest {
@@ -552,6 +559,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let account = account(home.path());
         let request = || SessionRequest {
+            permission_mode: Default::default(),
             account: &account,
             conversation: None,
             checkout: None,

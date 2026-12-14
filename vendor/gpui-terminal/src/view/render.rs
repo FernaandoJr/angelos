@@ -32,7 +32,12 @@ impl<T: Transport> Render for TerminalView<T> {
         let blink = self.focus.is_focused(_window) && _window.is_window_active()
             && self.terminal.with_grid(|grid| grid.cursor_blinks() && grid.visible_cursor().is_some());
         let show_cursor = self.show_cursor_phase(blink, cx);
-        let rows = self.terminal.with_grid(|grid| rows(grid, show_cursor, &colors, self.prompt_input.and_then(|input| input.bordered_prompt_background), self.hover_link, self.style.proportional_font));
+        let prompt_background = self.prompt_input
+            .and_then(|input| input.bordered_prompt_background)
+            .map(|background| self.style.light_prompt_background.unwrap_or(background));
+        let rows = self.terminal.with_grid(|grid| {
+            rows(grid, show_cursor, &colors, prompt_background, self.hover_link, &self.style)
+        });
         let view = cx.weak_entity();
         #[cfg(windows)]
         let native_input = (self.focus.clone(), super::native_input::NativeInput(view.clone()));
@@ -134,7 +139,7 @@ struct Span {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>, proportional_font: bool) -> Vec<Vec<Span>> {
+fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>, style: &super::TerminalStyle) -> Vec<Vec<Span>> {
     let cursor = if show_cursor { grid.visible_cursor() } else { None };
     let selection = grid.selection_range();
     let prompt = prompt_background.and_then(|background| {
@@ -173,7 +178,7 @@ fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_backgro
             }
             palette.background = *background;
         }
-        row_spans(grid, row, cursor, selection, &palette, hover.filter(|(_, y)| *y == row).and_then(|(x, _)| super::links::link_at(grid, x, row).map(|link| link.columns)), proportional_font)
+        row_spans(grid, row, cursor, selection, &palette, hover.filter(|(_, y)| *y == row).and_then(|(x, _)| super::links::link_at(grid, x, row).map(|link| link.columns)), style)
     }).collect()
 }
 
@@ -204,9 +209,10 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
 }
 
 fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
-              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>, proportional_font: bool)
+              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>, style: &super::TerminalStyle)
               -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
+    let mut last_contrast = None;
     for (column, cell) in grid.row_cells(row).enumerate() {
         // The second column of a wide character is a placeholder; the glyph
         // before it already covers it.
@@ -220,10 +226,25 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                                                    selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
                                                    colors);
         let hovered = hover.as_ref().is_some_and(|range| range.contains(&column));
-        let foreground = if hovered { 0x91bcff } else { foreground };
+        let foreground = if hovered && Some((column, row)) != cursor { colors.ansi[12] } else { foreground };
+        let foreground = if style.ensure_text_contrast && !cell.c.is_whitespace()
+            && !matches!(cell.c, '\u{2580}'..='\u{259f}')
+        {
+            let pair = (foreground, background);
+            match last_contrast {
+                Some((previous, adjusted)) if previous == pair => adjusted,
+                _ => {
+                    let adjusted = palette::legible_foreground(foreground, background);
+                    last_contrast = Some((pair, adjusted));
+                    adjusted
+                }
+            }
+        } else {
+            foreground
+        };
         let cells = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
         // Proportional glyphs need their own spans so each starts on a grid column.
-        let ascii = (!proportional_font || cell.c == ' ')
+        let ascii = (!style.proportional_font || cell.c == ' ')
             && cell.c.is_ascii() && cells == 1 && cell.zerowidth().is_none();
         let horizontal_rule = cell.c == '─' && cells == 1 && cell.zerowidth().is_none();
         match spans.last_mut() {
@@ -235,7 +256,7 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
             Some(span)
                 if !span.ascii && !span.horizontal_rule && span.cells < 2
                    && cell.c == ' ' && ascii
-                   && (!proportional_font || !span.text.is_ascii())
+                   && (!style.proportional_font || !span.text.is_ascii())
                    && span.background == background
                    && !cell.flags.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE | Flags::STRIKEOUT)
                    && Some((column, row)) != cursor

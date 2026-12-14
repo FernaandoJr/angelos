@@ -70,6 +70,7 @@ impl ProviderAdapter for CodexAdapter {
             &options,
             request.conversation,
             checkout,
+            request.permission_mode,
         )?;
         Ok(Box::new(session))
     }

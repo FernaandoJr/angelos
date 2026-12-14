@@ -4,7 +4,7 @@ use gpui_kit::{component::Icon, prelude::FluentBuilder, *};
 use crate::{diagnostics, workspace::Workspace};
 use crate::i18n::{Language, translate};
 
-use crate::theme::{BORDER, CANVAS, CHROME, HOVER, MUTED, SELECTED, SURFACE, TEXT};
+use crate::theme::colors;
 
 pub(crate) fn zoom_step(key: &Keystroke) -> Option<i8> {
     let m = key.modifiers;
@@ -34,7 +34,7 @@ pub(crate) fn workspace_shortcut(key: &Keystroke) -> bool {
             || (!m.control && m.alt && m.shift && key.key == "d"))
 }
 
-fn shortcut(label: String, direction: Option<LucideIcon>) -> Div {
+fn shortcut(cx: &App, label: String, direction: Option<LucideIcon>) -> Div {
     let cap = || {
         div()
             .h(crate::theme::ui_rem(20.))
@@ -45,15 +45,15 @@ fn shortcut(label: String, direction: Option<LucideIcon>) -> Div {
             .justify_center()
             .rounded(crate::theme::ui_rem(4.))
             .border_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(SURFACE))
+            .border_color(rgb(colors(cx).border))
+            .bg(rgb(colors(cx).surface))
             .text_size(crate::theme::ui_rem(11.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(colors(cx).muted))
     };
     let plus = || {
         div()
             .text_size(crate::theme::ui_rem(11.))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(colors(cx).muted))
             .child("+")
     };
     div()
@@ -62,7 +62,7 @@ fn shortcut(label: String, direction: Option<LucideIcon>) -> Div {
         .justify_between()
         .w_full()
         .text_size(crate::theme::ui_rem(13.))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(colors(cx).muted))
         .child(label)
         .child(
             div()
@@ -86,7 +86,7 @@ fn shortcut(label: String, direction: Option<LucideIcon>) -> Div {
         )
 }
 
-fn welcome_button(id: &'static str, icon: LucideIcon, text: String) -> Stateful<Div> {
+fn welcome_button(cx: &App, id: &'static str, icon: LucideIcon, text: String) -> Stateful<Div> {
     div()
         .id(id)
         .h(crate::theme::ui_rem(36.))
@@ -98,10 +98,10 @@ fn welcome_button(id: &'static str, icon: LucideIcon, text: String) -> Stateful<
         .cursor_pointer()
         .rounded(crate::theme::ui_rem(7.))
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(SURFACE))
-        .hover(|button| button.bg(rgb(HOVER)))
-        .active(|button| button.bg(rgb(SELECTED)))
+        .border_color(rgb(colors(cx).border))
+        .bg(rgb(colors(cx).surface))
+        .hover(|button| button.bg(rgb(colors(cx).hover)))
+        .active(|button| button.bg(rgb(colors(cx).selected)))
         .text_size(crate::theme::ui_rem(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(Icon::default().path(icon.asset_path()).size(px(14.)))
@@ -117,8 +117,8 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .bg(rgb(CANVAS))
-            .text_color(rgb(TEXT))
+            .bg(rgb(colors(cx).canvas))
+            .text_color(rgb(colors(cx).text))
             .child(
                 div()
                     .min_h_full()
@@ -137,9 +137,9 @@ impl Workspace {
                             .justify_center()
                             .rounded(crate::theme::ui_rem(16.))
                             .border_1()
-                            .border_color(rgb(BORDER))
-                            .bg(rgb(CHROME))
-                            .shadow_lg()
+                            .border_color(rgb(colors(cx).border))
+                            .bg(rgb(colors(cx).chrome))
+                            .shadow(crate::theme::Shadow::Lg.layers(cx))
                             .child(
                                 Icon::default()
                                     .path(LucideIcon::Feather.asset_path())
@@ -159,7 +159,7 @@ impl Workspace {
                             .mt(crate::theme::ui_rem(12.))
                             .text_size(crate::theme::ui_rem(13.))
                             .line_height(px(20.))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(colors(cx).muted))
                             .text_center()
                             .child(translate(language, "selectWorkspaceToStart", None)),
                     )
@@ -172,6 +172,7 @@ impl Workspace {
                             .gap(crate::theme::ui_rem(9.))
                             .child(
                                 welcome_button(
+                                    cx,
                                     "welcome-add",
                                     LucideIcon::FolderPlus,
                                     translate(language, "addProject", None),
@@ -188,6 +189,7 @@ impl Workspace {
                             )
                             .child(
                                 welcome_button(
+                                    cx,
                                     "welcome-create",
                                     LucideIcon::GitBranchPlus,
                                     translate(language, "createWorkspace", None),
@@ -205,9 +207,9 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(crate::theme::ui_rem(8.))
-                            .child(shortcut(translate(language, "createWorkspace", None), None))
-                            .child(shortcut(translate(language, "previousWorkspace", None), Some(LucideIcon::ArrowUp)))
-                            .child(shortcut(translate(language, "nextWorkspace", None), Some(LucideIcon::ArrowDown))),
+                            .child(shortcut(cx, translate(language, "createWorkspace", None), None))
+                            .child(shortcut(cx, translate(language, "previousWorkspace", None), Some(LucideIcon::ArrowUp)))
+                            .child(shortcut(cx, translate(language, "nextWorkspace", None), Some(LucideIcon::ArrowDown))),
                     ),
             )
     }

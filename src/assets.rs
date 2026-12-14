@@ -27,7 +27,18 @@ pub(crate) fn language_flag(language: crate::i18n::Language) -> Img {
 }
 
 /// Rasterize at the displayed size instead of sampling the SVG's intrinsic bitmap.
-pub(crate) fn provider_logo(path: &'static str, mark_size: Rems) -> Img {
+pub(crate) fn provider_logo(path: &'static str, mark_size: Rems, light: bool) -> Img {
+    let path = if light {
+        match path {
+            "icons/angelos-openai.svg" => "icons/angelos-openai-light.svg",
+            "icons/angelos-opencode.svg" => "icons/angelos-opencode-light.svg",
+            "icons/angelos-grok.svg" => "icons/angelos-grok-light.svg",
+            "icons/angelos-copilot.svg" => "icons/angelos-copilot-light.svg",
+            path => path,
+        }
+    } else {
+        path
+    };
     svg_image(path, mark_size, mark_size)
 }
 
@@ -74,6 +85,18 @@ impl AssetSource for AngelosAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if let Some((_, bytes)) = FLAGS.iter().find(|(name, _)| *name == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
+        }
+        let light_logo: Option<(&str, &str)> = match path {
+            "icons/angelos-openai-light.svg" => Some((include_str!("../assets/openai.svg"), "#fff")),
+            "icons/angelos-grok-light.svg" => Some((include_str!("../assets/grok.svg"), "#eeeeee")),
+            "icons/angelos-copilot-light.svg" => Some((include_str!("../assets/copilot.svg"), "#eeeeee")),
+            "icons/angelos-opencode-light.svg" => {
+                return Ok(Some(Cow::Borrowed(include_bytes!("../assets/opencode-light.svg"))));
+            }
+            _ => None,
+        };
+        if let Some((source, fill)) = light_logo {
+            return Ok(Some(Cow::Owned(source.replace(fill, "#222222").into_bytes())));
         }
         // Providers ship their own icons, so new adapters need no change here.
         for adapter in crate::provider::registry().adapters() {

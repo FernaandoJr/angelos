@@ -30,7 +30,8 @@ pub fn serve() -> io::Result<()> {
                 "serverInfo": {"name": "angelos", "version": env!("CARGO_PKG_VERSION")}
             }),
             Some("ping") => json!({}),
-            Some("tools/list") => json!({"tools": [
+            Some("tools/list") => {
+                let mut listing = json!({"tools": [
                 {"name":"list_agents","description":"List other Angelos agents, availability and current conversation, repository and branch. Pass the returned thread_id when delegating to that conversation.","inputSchema":{"type":"object","properties":{}}},
                 {"name":"get_usage","description":"Read provider usage for all Angelos profiles (including yourself), or only your own; profiles whose provider reports no usage say so. Reports limit windows, resets, snapshot freshness and current-conversation tokens. Refreshes missing or stale limits by default.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
                 {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["agent","message"]}},
@@ -41,7 +42,10 @@ pub fn serve() -> io::Result<()> {
                     "properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
                     "required":["agent","message"]
                 }}
-            ]}),
+            ]});
+                listing["tools"].as_array_mut().unwrap().extend(crate::theme_ai::tools());
+                listing
+            },
             Some("tools/call") => match call_tool(id, &request["params"], &mut jobs) {
                 Ok(text) => json!({"content":[{"type":"text","text":text}]}),
                 Err(error) => {
@@ -427,6 +431,16 @@ fn get_usage(params: &Value) -> io::Result<String> {
 
 fn invoke(params: &Value) -> io::Result<String> {
     match params["name"].as_str() {
+        Some("get_theme_context") | Some("propose_theme") => {
+            let (sender, _) = participants()?;
+            let args = &params["arguments"];
+            let result = if params["name"] == "get_theme_context" {
+                crate::theme_ai::context(&sender.id, args)?
+            } else {
+                crate::theme_ai::propose(&sender.id, args)?
+            };
+            Ok(result.to_string())
+        }
         Some("get_usage") => get_usage(params),
         Some("list_agents") => {
             let (_, agents) = participants()?;

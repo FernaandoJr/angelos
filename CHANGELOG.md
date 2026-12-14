@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+## v0.3.0
+
+Design separate light and dark themes for Angelos and ask a connected agent to draft a palette.
+
+### Added
+
+- **Custom theme library.** Create, edit, duplicate, and delete themes in Settings > Appearance. Import and export versioned JSON files to share palettes.
+- **Independent light and dark palettes.** Pick a theme for each mode. System follows the OS and applies the matching palette.
+- **Theme editor.** Choose a light or dark base in the editor, then adjust colors in a two-column grid with a workspace preview. Reset individual colors to their inherited values, or customize the terminal palette separately.
+- **AI theme proposals.** Choose a connected agent and describe the theme you want. Angelos MCP returns a draft for review in the theme editor.
+
+### Improved
+
+- **Appearance settings.** Theme cards preview their palette, and the mode selector appears beside its label. Agent permissions also use a segmented selector.
+- **Profile settings.** Name and email changes save automatically after a short pause or when you leave the field. Email validation remains active.
+
+### Fixed
+
+- **Theme editor layout.** The color form scrolls independently, and the terminal palette switch has room for its focus outline.
+- **Theme consistency.** Custom palettes style component states such as selection and hover. The shared terminal renderer improves text contrast in light themes.
+
+### Also included since v0.2.0
+
+- Built-in light and dark desktop themes and a System option.
+- A shared approval preference for managed agent sessions, applied through each provider's CLI.
+- A segmented usage display and a rewritten quick start covering providers and MCP delegation.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
+
+## v0.2.1
+
+Angelos adds desktop themes and a shared permission preference for managed agent sessions.
+
+### Added
+
+- **Desktop themes.** Choose Light, Dark, High Contrast, or System in Settings > Appearance. The choice applies immediately and persists across launches. System follows the operating system's appearance.
+- **Agent permissions.** Set an approval preference for newly opened or reopened sessions. Each supported CLI uses its native permission options, subject to provider policies.
+
+### Improved
+
+- **Terminal appearance.** Terminals can follow the desktop theme or keep the independent dark palette.
+- **Usage display settings.** Switch between Remaining and Used with a segmented control that animates the active indicator.
+- **Project documentation.** The README now includes a quick start, provider capabilities, and an MCP delegation example.
+
+### Fixed
+
+- **Light terminal contrast.** The shared renderer adjusts low-contrast CLI text while preserving backgrounds. The Codex prompt styled by Angelos also uses the light palette.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
+
 ## v0.2.0
 
 Angelos is now available in ten languages. Use the flag above your profile in the left sidebar to switch languages while you work.

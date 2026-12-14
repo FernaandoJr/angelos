@@ -24,7 +24,8 @@ use tungstenite::{
 use uuid::Uuid;
 
 use crate::{
-    accounts, diagnostics,
+    accounts::{self, AgentPermissionMode},
+    diagnostics,
     provider::{
         ProviderAdapter,
         codex::{self, CodexAdapter},
@@ -37,6 +38,61 @@ const TOKEN_ENV: &str = "ANGELOS_SESSION_TOKEN";
 const LAST_THREAD: &str = "angelos-last-thread";
 const ACTIVE_THREAD: &str = "active-thread";
 const ACTIVITY: &str = "turn-activity.json";
+
+#[derive(Clone, Copy)]
+struct CodexPermissions {
+    approval_policy: &'static str,
+    sandbox: &'static str,
+    reviewer: Option<&'static str>,
+}
+
+impl CodexPermissions {
+    fn for_mode(mode: AgentPermissionMode) -> Self {
+        match mode {
+            AgentPermissionMode::Ask => Self {
+                approval_policy: "on-request",
+                sandbox: "read-only",
+                reviewer: Some("user"),
+            },
+            AgentPermissionMode::Yolo => Self {
+                approval_policy: "never",
+                sandbox: "danger-full-access",
+                reviewer: None,
+            },
+        }
+    }
+
+    fn configure_server(self, command: &mut std::process::Command) {
+        command
+            .arg("-c")
+            .arg(format!("approval_policy={:?}", self.approval_policy));
+        command
+            .arg("-c")
+            .arg(format!("sandbox_mode={:?}", self.sandbox));
+        if let Some(reviewer) = self.reviewer {
+            command
+                .arg("-c")
+                .arg(format!("approvals_reviewer={reviewer:?}"));
+        }
+    }
+
+    fn configure_thread(self, params: &mut Value) {
+        if params.is_null() {
+            *params = json!({});
+        }
+        let Some(params) = params.as_object_mut() else {
+            return;
+        };
+        params.insert("approvalPolicy".into(), json!(self.approval_policy));
+        params.insert("sandbox".into(), json!(self.sandbox));
+        // A named permission profile and an explicit sandbox are mutually exclusive.
+        params.remove("permissions");
+        params.remove("approvalsReviewer");
+        if let Some(reviewer) = self.reviewer {
+            params.insert("approvalsReviewer".into(), json!(reviewer));
+        }
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Endpoint {
@@ -171,10 +227,12 @@ impl LiveSession {
         options: &[String],
         thread: Option<&str>,
         checkout: Option<(&Path, uuid::Uuid, &[PathBuf])>,
+        permission_mode: AgentPermissionMode,
     ) -> io::Result<Self> {
+        let permissions = CodexPermissions::for_mode(permission_mode);
         diagnostics::event(
             "codex.session.start",
-            json!({"profile": diagnostics::profile(home), "requested_thread": thread}),
+            json!({"profile": diagnostics::profile(home), "requested_thread": thread, "permission_mode": permission_mode}),
         );
         let profile_lock = fs::OpenOptions::new()
             .write(true)
@@ -240,6 +298,7 @@ impl LiveSession {
         for option in options {
             command.args(["-c", option]);
         }
+        permissions.configure_server(&mut command);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -386,6 +445,7 @@ impl LiveSession {
                     &approvals,
                     &completed_turn,
                     &turn_status,
+                    permissions,
                 )
             })?;
         live.relay = Some((stopped, task));
@@ -752,6 +812,7 @@ fn run_relay(
     approvals: &Approvals,
     completed_turn: &AtomicU64,
     turn_status: &AtomicU8,
+    permissions: CodexPermissions,
 ) {
     while !stopped.load(Ordering::Acquire) {
         match listener.accept() {
@@ -767,6 +828,7 @@ fn run_relay(
                     approvals,
                     completed_turn,
                     turn_status,
+                    permissions,
                 ) && !stopped.load(Ordering::Acquire)
                 {
                     diagnostics::event(
@@ -804,6 +866,7 @@ fn relay_terminal(
     approvals: &Approvals,
     completed_turn: &AtomicU64,
     turn_status: &AtomicU8,
+    permissions: CodexPermissions,
 ) -> io::Result<()> {
     let bearer = format!(
         "Bearer {}",
@@ -836,6 +899,7 @@ fn relay_terminal(
 
     let mut selection_requests = Vec::new();
     let mut selected: Option<TrackedThread> = None;
+    let mut apply_launch_permissions = true;
     let mut checkpoint_id = None;
     let mut next_checkpoint = None;
     while !stopped.load(Ordering::Acquire) {
@@ -851,13 +915,18 @@ fn relay_terminal(
                 let _guard = endpoint.binding_lock()?;
                 endpoint.clear_binding()?;
                 selection_requests.push(id.clone());
+                // The TUI can supply its own defaults, and resume can inherit
+                // an older policy. Apply the app's preset on the first selection.
+                if apply_launch_permissions {
+                    permissions.configure_thread(&mut request["params"]);
+                }
                 if let (Some(thread), Some(cwd)) = (relocate_thread, cwd)
                     && request["method"] == "thread/resume"
                     && request["params"]["threadId"] == thread
                 {
                     request["params"]["cwd"] = json!(crate::platform::terminal_directory(cwd));
-                    message = Message::Text(request.to_string().into());
                 }
+                message = Message::Text(request.to_string().into());
             }
             if !forward_frame(&mut server, message)? {
                 break;
@@ -886,6 +955,17 @@ fn relay_terminal(
                     if let Some(id) = record["id"].as_str()
                         && cwd.is_none_or(|cwd| thread_in_checkout(record, cwd))
                     {
+                        if apply_launch_permissions {
+                            apply_launch_permissions = false;
+                            let result = &response["result"];
+                            diagnostics::event("codex.permissions.applied", json!({
+                                "profile": diagnostics::profile(home), "thread": id,
+                                "requested_approval_policy": permissions.approval_policy,
+                                "requested_sandbox": permissions.sandbox,
+                                "approval_policy": result["approvalPolicy"].as_str(),
+                                "sandbox": result["sandbox"]["type"].as_str(),
+                            }));
+                        }
                         if let Some(path) = record["path"]
                             .as_str()
                             .map(Path::new)
@@ -1873,6 +1953,55 @@ impl<'a> Rpc<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_launch_sets_permissions_on_the_server_and_in_the_thread() {
+        let mut resume = json!({
+            "threadId": "existing-thread", "cwd": "checkout", "model": "test-model",
+            "approvalPolicy": "on-request", "permissions": {"id":"workspace"},
+            "approvalsReviewer": "auto_review",
+        });
+        let yolo = CodexPermissions::for_mode(AgentPermissionMode::Yolo);
+        yolo.configure_thread(&mut resume);
+        assert_eq!(
+            resume,
+            json!({
+                "threadId": "existing-thread", "cwd": "checkout", "model": "test-model",
+                "approvalPolicy": "never", "sandbox": "danger-full-access",
+            })
+        );
+        let mut command = std::process::Command::new("codex");
+        yolo.configure_server(&mut command);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "-c",
+                r#"approval_policy="never""#,
+                "-c",
+                r#"sandbox_mode="danger-full-access""#
+            ]
+        );
+
+        let ask = CodexPermissions::for_mode(AgentPermissionMode::Ask);
+        ask.configure_thread(&mut resume);
+        assert_eq!(resume["approvalPolicy"], "on-request");
+        assert_eq!(resume["sandbox"], "read-only");
+        assert_eq!(resume["approvalsReviewer"], "user");
+        assert_eq!(resume["threadId"], "existing-thread");
+        let mut command = std::process::Command::new("codex");
+        ask.configure_server(&mut command);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "-c",
+                r#"approval_policy="on-request""#,
+                "-c",
+                r#"sandbox_mode="read-only""#,
+                "-c",
+                r#"approvals_reviewer="user""#
+            ]
+        );
+    }
 
     #[test]
     fn inactive_usage_probe_only_reads_limits() -> io::Result<()> {
