@@ -2120,7 +2120,18 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let path = match picker.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                _ => None,
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.error = Some(UiError::with_arg(
+                            "folderPickerFailed",
+                            "detail",
+                            error.to_string(),
+                        ));
+                        cx.notify();
+                    });
+                    return;
+                }
             };
             let Some(path) = path else { return };
             let result = cx
