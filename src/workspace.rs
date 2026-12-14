@@ -2797,7 +2797,7 @@ impl Workspace {
                     None => None,
                 },
                 Ok(Ok(None)) | Err(_) => None,
-                Ok(Err(error)) => Some(Err(crate::i18n::UiError::External(error.to_string()))),
+                Ok(Err(error)) => Some(Err(UiError::with_arg("folderPickerFailed", "detail", error.to_string()))),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.clone_in_progress = None;
@@ -2849,7 +2849,7 @@ impl Workspace {
                     .map_err(crate::i18n::UiError::from)
                 }
                 Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => Err(crate::i18n::UiError::External(error.to_string())),
+                Ok(Err(error)) => Err(UiError::with_arg("folderPickerFailed", "detail", error.to_string())),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {

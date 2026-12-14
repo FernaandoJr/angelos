@@ -395,6 +395,7 @@ missingWorktreeBranch = Saisissez une branche et, pour une nouvelle branche, sa 
 archiveRequiresClosedSessions = Terminez les sessions des agents et fermez les terminaux avant d’archiver.
 closeAgentBeforeCheckout = Terminez la session active de l’agent avant d’ouvrir une autre copie de travail.
 cloneRequiresUrlAndFolder = Saisissez l’URL et le nom du dossier.
+folderPickerFailed = Impossible d’ouvrir la fenêtre de sélection de dossier. { $detail }
 selectGitRepository = Sélectionner un dépôt Git
 waitForAgentSession = Attendez le démarrage de la session.
 accountDeletionFailed = Impossible de supprimer le compte. { $detail }

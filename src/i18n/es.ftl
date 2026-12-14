@@ -395,6 +395,7 @@ missingWorktreeBranch = Introduce una rama y, para una rama nueva, la referencia
 archiveRequiresClosedSessions = Termina las sesiones de los agentes y cierra las terminales antes de archivar.
 closeAgentBeforeCheckout = Termina la sesión activa del agente antes de abrir otra copia de trabajo.
 cloneRequiresUrlAndFolder = Introduce la URL y el nombre de la carpeta.
+folderPickerFailed = No se pudo abrir el selector de carpetas. { $detail }
 selectGitRepository = Seleccionar un repositorio Git
 waitForAgentSession = Espera a que se inicie la sesión.
 accountDeletionFailed = No se pudo eliminar la cuenta. { $detail }

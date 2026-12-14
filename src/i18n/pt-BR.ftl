@@ -395,6 +395,7 @@ missingWorktreeBranch = Informe a branch e, para uma branch nova, a referência 
 archiveRequiresClosedSessions = Encerre as sessões dos agentes e feche os terminais antes de arquivar.
 closeAgentBeforeCheckout = Encerre a sessão ativa do agente antes de abrir outro checkout.
 cloneRequiresUrlAndFolder = Informe a URL e o nome da pasta.
+folderPickerFailed = Não foi possível abrir o seletor de pastas. { $detail }
 selectGitRepository = Selecionar repositório Git
 waitForAgentSession = Aguarde a sessão iniciar.
 accountDeletionFailed = Não foi possível excluir a conta. { $detail }

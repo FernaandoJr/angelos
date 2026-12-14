@@ -395,6 +395,7 @@ missingWorktreeBranch = Enter a branch and, for a new branch, the base ref.
 archiveRequiresClosedSessions = End agent sessions and close terminals before archiving.
 closeAgentBeforeCheckout = End the active agent session before opening another checkout.
 cloneRequiresUrlAndFolder = Enter the URL and folder name.
+folderPickerFailed = Could not open the folder picker. { $detail }
 selectGitRepository = Select a Git repository
 waitForAgentSession = Wait for the session to start.
 accountDeletionFailed = Could not delete the account. { $detail }
