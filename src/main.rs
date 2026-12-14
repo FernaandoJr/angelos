@@ -42,7 +42,7 @@ fn main() -> io::Result<()> {
         }
         return accounts::agent_cli(args);
     }
-    let language = i18n::Language::resolve(None);
+    let language = i18n::Language::resolve(accounts::saved_language());
     if let Err(error) = run_desktop(args, language) {
         let detail = i18n::UiError::from(error).localized(language);
         eprintln!("{}", i18n::message!(language, "appOpenFailed", detail = detail));

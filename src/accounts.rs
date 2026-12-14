@@ -111,12 +111,20 @@ pub fn load_workspace(accounts: &[Account]) -> io::Result<WorkspaceState> {
     load_workspace_from(&root()?, accounts)
 }
 
+pub(crate) fn saved_language() -> Option<crate::i18n::Language> {
+    read_workspace_state(&root().ok()?).ok()?.language
+}
+
+fn read_workspace_state(root: &Path) -> io::Result<WorkspaceState> {
+    match fs::read(root.join("workspace.json")) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(WorkspaceState::default()),
+        Err(error) => Err(error),
+    }
+}
+
 fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<WorkspaceState> {
-    let mut state = match fs::read(root.join("workspace.json")) {
-        Ok(bytes) => serde_json::from_slice::<WorkspaceState>(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => WorkspaceState::default(),
-        Err(error) => return Err(error),
-    };
+    let mut state = read_workspace_state(root)?;
     let exists = |id: &AccountId| accounts.iter().any(|account| &account.id == id);
     let mut seen = std::collections::HashSet::new();
     state
