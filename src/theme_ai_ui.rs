@@ -398,6 +398,15 @@ impl ThemeBrief {
     }
 }
 
+fn theme_agent_label(account: &Account, cx: &App) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(crate::ui::provider_icon(cx, &account.provider))
+        .child(account.name.clone())
+}
+
 impl Render for ThemeBrief {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = self.language;
@@ -417,18 +426,15 @@ impl Render for ThemeBrief {
                 )))
                 .into_any_element();
         }
-        let account_label = |account: &Account| {
-            let provider = registry()
-                .resolve(&account.provider)
-                .map_or("Angelos", |adapter| adapter.name());
-            format!("{} · {provider}", account.name)
-        };
         let selected = self
             .accounts
             .iter()
             .find(|account| Some(&account.id) == self.selected.as_ref());
         let can_send = selected.is_some() && valid_brief(&self.brief.read(cx).value());
-        let account_label_now = selected.map_or_else(|| t(language, "themeAiAgent"), account_label);
+        let account_label = selected.map_or_else(
+            || t(language, "themeAiAgent"),
+            |account| account.name.clone().into(),
+        );
         let owner = cx.weak_entity();
         let agent_owner = owner.clone();
         let accounts = self.accounts.clone();
@@ -457,21 +463,32 @@ impl Render for ThemeBrief {
                     .child(
                         action_button("theme-ai-agent")
                             .small()
-                            .label(account_label_now)
+                            .accessibility_label(account_label.to_owned())
+                            .when_some(selected, |button, account| {
+                                button.child(theme_agent_label(account, cx))
+                            })
+                            .when(selected.is_none(), |button| button.label(account_label))
                             .disabled(accounts.is_empty())
                             .dropdown_menu(move |menu, _, _| {
                                 accounts.iter().fold(menu, |menu, account| {
                                     let id = account.id.clone();
                                     let owner = agent_owner.clone();
+                                    let account = account.clone();
+                                    let label = account.name.clone();
                                     menu.item(
-                                        PopupMenuItem::new(account_label(account))
-                                            .checked(selected_id.as_ref() == Some(&id))
-                                            .on_click(move |_, _, cx| {
+                                        PopupMenuItem::element(move |_, cx| {
+                                            theme_agent_label(&account, cx)
+                                        })
+                                        .accessibility_label(label)
+                                        .checked(selected_id.as_ref() == Some(&id))
+                                        .on_click(
+                                            move |_, _, cx| {
                                                 let _ = owner.update(cx, |this, cx| {
                                                     this.selected = Some(id.clone());
                                                     cx.notify();
                                                 });
-                                            }),
+                                            },
+                                        ),
                                     )
                                 })
                             }),

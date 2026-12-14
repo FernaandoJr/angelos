@@ -179,50 +179,56 @@ impl Workspace {
                         let export = owner.clone();
                         let delete = owner.clone();
                         let owner = owner.clone();
-                        menu.item(PopupMenuItem::new(t(language, "edit")).on_click(
-                            move |_, window, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    if let Some(file) = this
-                                        .layout
-                                        .custom_themes
-                                        .get(id)
-                                        .map(|entry| entry.file.clone())
-                                    {
-                                        this.open_theme_editor(file, Some(id), window, cx);
-                                    }
-                                });
-                            },
-                        ))
-                        .item(PopupMenuItem::new(t(language, "themeDuplicate")).on_click(
-                            move |_, window, cx| {
-                                let _ = duplicate.update(cx, |this, cx| {
-                                    if let Some(mut file) = this
-                                        .layout
-                                        .custom_themes
-                                        .get(id)
-                                        .map(|entry| entry.file.clone())
-                                    {
-                                        file.name = this.next_theme_name(&file.name);
-                                        this.open_theme_editor(file, None, window, cx);
-                                    }
-                                });
-                            },
-                        ))
-                        .item(PopupMenuItem::new(t(language, "themeExport")).on_click(
-                            move |_, window, cx| {
-                                let _ =
-                                    export.update(cx, |this, cx| this.export_theme(id, window, cx));
-                            },
-                        ))
+                        menu.item(
+                            PopupMenuItem::new(t(language, "edit"))
+                                .icon(Icon::default().path(LucideIcon::Pencil.asset_path()))
+                                .on_click(move |_, window, cx| {
+                                    let _ = owner.update(cx, |this, cx| {
+                                        if let Some(file) = this
+                                            .layout
+                                            .custom_themes
+                                            .get(id)
+                                            .map(|entry| entry.file.clone())
+                                        {
+                                            this.open_theme_editor(file, Some(id), window, cx);
+                                        }
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(t(language, "themeDuplicate"))
+                                .icon(Icon::default().path(LucideIcon::Copy.asset_path()))
+                                .on_click(move |_, window, cx| {
+                                    let _ = duplicate.update(cx, |this, cx| {
+                                        if let Some(mut file) = this
+                                            .layout
+                                            .custom_themes
+                                            .get(id)
+                                            .map(|entry| entry.file.clone())
+                                        {
+                                            file.name = this.next_theme_name(&file.name);
+                                            this.open_theme_editor(file, None, window, cx);
+                                        }
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(t(language, "themeExport"))
+                                .icon(Icon::default().path(LucideIcon::Download.asset_path()))
+                                .on_click(move |_, window, cx| {
+                                    let _ = export
+                                        .update(cx, |this, cx| this.export_theme(id, window, cx));
+                                }),
+                        )
                         .separator()
                         .item(
-                            PopupMenuItem::new(t(language, "delete")).on_click(
-                                move |_, window, cx| {
+                            PopupMenuItem::new(t(language, "delete"))
+                                .icon(Icon::default().path(LucideIcon::Trash2.asset_path()))
+                                .on_click(move |_, window, cx| {
                                     let _ = delete.update(cx, |this, cx| {
                                         this.confirm_theme_removal(id, window, cx)
                                     });
-                                },
-                            ),
+                                }),
                         )
                     }),
                 ),
@@ -612,7 +618,7 @@ impl ThemeEditor {
         }
     }
 
-    fn color_row(
+    fn color_card(
         &self,
         token: ColorToken,
         picker: &Entity<ColorPickerState>,
@@ -622,7 +628,7 @@ impl ThemeEditor {
         let inherited = token.get(self.original.base.colors());
         let customized = picker_value(picker, inherited, true, cx) != inherited;
         let label = t(self.language, token.label());
-        field_row(label.clone(), cx)
+        color_card_surface(label.clone(), cx)
             .child(
                 crate::ui::icon_control(
                     ("reset-theme-color", token as usize),
@@ -636,7 +642,7 @@ impl ThemeEditor {
                     });
                 }),
             )
-            .child(ColorPicker::new(picker).small().accessibility_label(label))
+            .child(ColorPicker::new(picker).accessibility_label(label))
     }
 
     fn terminal_fields(&self, cx: &Context<Self>) -> Div {
@@ -661,7 +667,7 @@ impl ThemeEditor {
             )
             .when(self.terminal_enabled, |panel| {
                 panel
-                    .children(
+                    .child(color_cards(
                         [
                             "themeColorCanvas",
                             "themeColorText",
@@ -673,7 +679,7 @@ impl ThemeEditor {
                         .map(|(index, key)| {
                             let label = t(language, key);
                             let picker = self.terminal[index].clone();
-                            field_row(label.clone(), cx)
+                            color_card_surface(label.clone(), cx)
                                 .child(
                                     crate::ui::icon_control(
                                         ("reset-terminal-color", index),
@@ -689,9 +695,9 @@ impl ThemeEditor {
                                         }
                                     }),
                                 )
-                                .child(ColorPicker::new(&picker).small().accessibility_label(label))
+                                .child(ColorPicker::new(&picker).accessibility_label(label))
                         }),
-                    )
+                    ))
                     .child(
                         div()
                             .text_xs()
@@ -844,14 +850,12 @@ impl Render for ThemeEditor {
                                     .aria_label(t(language, "themeName")),
                             ),
                     )
-                    .child(
-                        div().flex().flex_col().gap_1().children(
-                            self.colors
-                                .iter()
-                                .filter(|(token, _)| basic(*token))
-                                .map(|(token, state)| self.color_row(*token, state, cx)),
-                        ),
-                    )
+                    .child(color_cards(
+                        self.colors
+                            .iter()
+                            .filter(|(token, _)| basic(*token))
+                            .map(|(token, state)| self.color_card(*token, state, cx)),
+                    ))
                     .child(
                         Accordion::new("theme-extra-colors")
                             .small()
@@ -860,9 +864,9 @@ impl Render for ThemeEditor {
                             .item(|item| {
                                 item.title(t(language, "themeAdvanced"))
                                     .open(self.show_advanced)
-                                    .child(div().flex().flex_col().gap_1().children(
+                                    .child(color_cards(
                                         self.colors.iter().filter(|(token, _)| !basic(*token)).map(
-                                            |(token, state)| self.color_row(*token, state, cx),
+                                            |(token, state)| self.color_card(*token, state, cx),
                                         ),
                                     ))
                             })
@@ -955,16 +959,32 @@ impl Render for ThemeEditor {
     }
 }
 
-fn field_row(label: String, cx: &App) -> Div {
+fn color_cards(cards: impl IntoIterator<Item = Div>) -> Div {
+    let mut cards = cards.into_iter();
     div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .children(std::iter::from_fn(move || {
+            let first = cards.next()?;
+            let second = cards.next().unwrap_or_else(|| div().flex_1());
+            Some(div().flex().gap_2().child(first).child(second))
+        }))
+}
+
+fn color_card_surface(label: String, cx: &App) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
         .flex()
         .items_center()
         .gap_2()
-        .px_2()
-        .py_1()
+        .p_2()
         .rounded_md()
+        .border_1()
+        .border_color(rgb(colors(cx).border))
         .bg(rgb(colors(cx).surface))
-        .child(div().flex_1().text_sm().child(label))
+        .child(div().flex_1().min_w_0().text_sm().child(label))
 }
 
 fn picker_value(picker: &Entity<ColorPickerState>, fallback: u32, preview: bool, cx: &App) -> u32 {
