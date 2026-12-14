@@ -282,6 +282,10 @@ pub(crate) fn terminal_style(
         theme.mono_font_size * (f32::from(zoom) / 100.),
     )
     .palette(terminal_palette(follow_appearance.then(|| appearance(cx))));
+    if follow_appearance && appearance(cx) == Appearance::Light {
+        style.light_prompt_background = Some(LIGHT.selected);
+        style.ensure_text_contrast = true;
+    }
     style.proportional_font = family.is_some_and(|name| !is_monospace(name, cx));
     style
 }

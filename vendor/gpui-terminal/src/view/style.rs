@@ -40,6 +40,8 @@ pub struct TerminalStyle {
     pub input_failed: SharedString,
     pub clipboard_writes: bool,
     pub palette:     TerminalPalette,
+    pub light_prompt_background: Option<u32>,
+    pub ensure_text_contrast: bool,
 }
 
 impl TerminalStyle {
@@ -61,7 +63,9 @@ impl TerminalStyle {
                image_failed: "Could not prepare the image.".into(),
                input_failed: "Could not send input to the terminal.".into(),
                clipboard_writes: false,
-               palette: TerminalPalette::default() }
+               palette: TerminalPalette::default(),
+               light_prompt_background: None,
+               ensure_text_contrast: false }
     }
 
     /// This style in `palette` instead - a host's theme, say.
