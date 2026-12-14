@@ -568,3 +568,7 @@ homeDirectoryUnavailable = The home directory is unavailable.
 
 appOpenFailed = Could not open Angelos. { $detail }
 invalidStartupDirectories = Specify up to two distinct Codex directories.
+
+usagePercentageDetail = { $mode } { $percentage }
+accountUsageTooltip = { $provider } · { $account } · { $detail }
+accountEmailAndPlan = { $email } / { $plan }

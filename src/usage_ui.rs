@@ -49,29 +49,22 @@ impl Workspace {
             || message!(language, "agentUsage"),
             |account| {
                 let name = provider::display_name(&account.provider);
-                if limits.is_none()
+                let detail = if limits.is_none()
                     && let Some(tokens) = usage.and_then(|usage| usage.tokens.as_ref())
                 {
-                    return format!(
-                        "{name} · {} · {}",
-                        account.name,
-                        message!(language, "tokenCount", count = tokens.total.total_tokens)
-                    );
-                }
-                if provider::registry().supports(&account.provider, Capability::Usage) {
-                    format!(
-                        "{name} · {} · {} {}",
-                        account.name,
-                        display.label(language),
-                        percentage
+                    message!(language, "tokenCount", count = tokens.total.total_tokens)
+                } else if provider::registry().supports(&account.provider, Capability::Usage) {
+                    message!(
+                        language, "usagePercentageDetail",
+                        mode = display.label(language), percentage = percentage.as_str(),
                     )
                 } else {
-                    format!(
-                        "{name} · {} · {}",
-                        account.name,
-                        message!(language, "usageUnavailable")
-                    )
-                }
+                    message!(language, "usageUnavailable")
+                };
+                message!(
+                    language, "accountUsageTooltip",
+                    provider = name, account = account.name.as_str(), detail = detail,
+                )
             },
         );
         let title = crate::ui::action_button("usage-button")
@@ -300,7 +293,7 @@ impl Workspace {
         let plan = identity.and_then(|identity| identity.plan_type.as_deref());
         let caption = match (email, plan) {
             (Some(email), Some(plan)) if !email.eq_ignore_ascii_case(&account.name) => {
-                format!("{email} / {}", plan_label(language, plan))
+                message!(language, "accountEmailAndPlan", email = email, plan = plan_label(language, plan))
             }
             (Some(email), None) if !email.eq_ignore_ascii_case(&account.name) => email.to_owned(),
             (_, Some(plan)) => plan_label(language, plan),

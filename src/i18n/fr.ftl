@@ -568,3 +568,7 @@ homeDirectoryUnavailable = Le dossier personnel est indisponible.
 
 appOpenFailed = Impossible d’ouvrir Angelos. { $detail }
 invalidStartupDirectories = Indiquez jusqu’à deux dossiers Codex distincts.
+
+usagePercentageDetail = { $mode } : { $percentage }
+accountUsageTooltip = { $provider } · { $account } · { $detail }
+accountEmailAndPlan = { $email } / { $plan }
