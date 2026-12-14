@@ -48,7 +48,7 @@ fn navigation_rail(id: &'static str) -> Stateful<Div> {
         .border_color(rgb(BORDER))
 }
 
-fn rail_button(id: &'static str, icon: LucideIcon, label: &'static str) -> Button {
+fn rail_button(id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
     icon_control(id, icon, label)
         .w_full()
         .h(rems(2.))
@@ -242,6 +242,7 @@ impl Workspace {
     }
 
     fn git_sidebar(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         div()
             .w(crate::theme::ui_rem(if compact { 275. } else { 344. }))
             .flex_shrink_0()
@@ -274,7 +275,7 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Controle de versão"),
+                                    .child(crate::i18n::message!(language, "sourceControl")),
                             ),
                     )
                     .child(
@@ -468,15 +469,16 @@ impl Workspace {
     }
 
     fn git_rail(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         navigation_rail("git-rail")
             .border_l_1()
             .child(
-                rail_button("rail-git", LucideIcon::GitBranch, "Controle de versão")
+                rail_button("rail-git", LucideIcon::GitBranch, crate::i18n::message!(language, "sourceControl"))
                     .selected(self.git_preview.is_some())
                     .tooltip(if self.selected_project.is_some() {
-                        "Controle de versão"
+                        crate::i18n::message!(language, "sourceControl")
                     } else {
-                        "Selecione um projeto para abrir o Git"
+                        crate::i18n::message!(language, "selectProjectForGit")
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.git_preview.is_some() {
@@ -495,23 +497,24 @@ impl Workspace {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let query = self.search.read(cx).value().trim().to_lowercase();
         let workspace = cx.weak_entity();
         let projects = self.projects.clone();
-        let add_project = icon_control("add-project", LucideIcon::Plus, "Adicionar projeto")
-            .tooltip("Adicionar projeto")
+        let add_project = icon_control("add-project", LucideIcon::Plus, crate::i18n::message!(language, "addProject"))
+            .tooltip(crate::i18n::message!(language, "addProject"))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, _| {
                 let add_target = workspace.clone();
                 let clone_target = workspace.clone();
                 let popup = popup
-                    .item(PopupMenuItem::new("Adicionar repositório local…").on_click(
+                    .item(PopupMenuItem::new(crate::i18n::message!(language, "addLocalRepository")).on_click(
                         move |_, window, cx| {
                             let _ =
                                 add_target.update(cx, |this, cx| this.register_project(window, cx));
                         },
                     ))
                     .item(
-                        PopupMenuItem::new("Clonar por URL…").on_click(move |_, _, cx| {
+                        PopupMenuItem::new(crate::i18n::message!(language, "cloneByUrl")).on_click(move |_, _, cx| {
                             let _ = clone_target.update(cx, |this, cx| {
                                 this.clone_open = true;
                                 this.error = None;
@@ -557,7 +560,7 @@ impl Workspace {
                             .items_center()
                             .justify_between()
                             .p(spacing::SIDEBAR_INSET)
-                            .child(div().text_xs().text_color(rgb(MUTED)).child("Projetos"))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "projects")))
                             .child(add_project),
                     )
                     .children(
@@ -571,7 +574,7 @@ impl Workspace {
                             .p(spacing::SIDEBAR_INSET)
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child("Agentes"),
+                            .child(crate::i18n::message!(language, "agents")),
                     )
                     .children(
                         self.accounts
@@ -587,6 +590,7 @@ impl Workspace {
         project: &crate::projects::Project,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let id = project.id;
         let row_project = project.clone();
         let menu_project = project.clone();
@@ -667,12 +671,12 @@ impl Workspace {
                                     icon_control(
                                         SharedString::from(format!("scan-{id}")),
                                         LucideIcon::Archive,
-                                        "Revisar sugestões",
+                                        crate::i18n::message!(language, "reviewArchiveSuggestions"),
                                     )
                                     .custom(ButtonCustomVariant::new(cx))
                                     .xsmall()
                                     .label(count.to_string())
-                                    .tooltip("Revisar sugestões de arquivamento")
+                                    .tooltip(crate::i18n::message!(language, "reviewArchiveSuggestions"))
                                     .on_click(
                                         move |_, window, cx| {
                                             let _ = target.update(cx, |this, cx| {
@@ -698,11 +702,11 @@ impl Workspace {
                                         icon_control(
                                             SharedString::from(format!("project-menu-{id}")),
                                             LucideIcon::Ellipsis,
-                                            "Ações do projeto",
+                                            crate::i18n::message!(language, "projectActions"),
                                         )
                                         .custom(ButtonCustomVariant::new(cx))
                                         .xsmall()
-                                        .tooltip("Ações do projeto")
+                                        .tooltip(crate::i18n::message!(language, "projectActions"))
                                         .dropdown_menu_with_anchor(
                                             Anchor::TopRight,
                                             move |menu, _, _| {
@@ -718,7 +722,7 @@ impl Workspace {
                                                 let archive_project = menu_project.clone();
                                                 let batch_project = menu_project.clone();
                                                 menu.item(
-                                                    PopupMenuItem::new("Novo workspace…")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "newWorkspaceMenu"))
                                                         .icon(Icon::default().path(
                                                             LucideIcon::GitBranchPlus.asset_path(),
                                                         ))
@@ -734,7 +738,7 @@ impl Workspace {
                                                         }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new("Preferências…")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "preferencesMenu"))
                                                         .icon(Icon::default().path(
                                                             LucideIcon::Settings.asset_path(),
                                                         ))
@@ -754,7 +758,7 @@ impl Workspace {
                                                         }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new("Importar worktree…")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "importWorktreeMenu"))
                                                         .icon(Icon::default().path(
                                                             LucideIcon::FolderInput.asset_path(),
                                                         ))
@@ -768,7 +772,7 @@ impl Workspace {
                                                         }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new("Arquivados e ausentes…")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "archivedAndMissingMenu"))
                                                         .icon(
                                                             Icon::default().path(
                                                                 LucideIcon::Archive.asset_path(),
@@ -789,7 +793,7 @@ impl Workspace {
                                                 )
                                                 .item(
                                                     PopupMenuItem::new(
-                                                        "Revisar arquivamento em lote…",
+                                                        crate::i18n::message!(language, "reviewBatchArchiveMenu"),
                                                     )
                                                     .icon(
                                                         Icon::default().path(
@@ -807,7 +811,7 @@ impl Workspace {
                                                     }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new("Ocultar da barra lateral")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "hideFromSidebar"))
                                                         .icon(
                                                             Icon::default().path(
                                                                 LucideIcon::EyeOff.asset_path(),
@@ -843,7 +847,7 @@ impl Workspace {
                                     .px_2()
                                     .text_xs()
                                     .text_color(rgb(ERROR))
-                                    .child("Repositório indisponível")
+                                    .child(crate::i18n::message!(language, "repositoryUnavailable"))
                                     .into_any_element(),
                             ],
                             None => vec![
@@ -851,7 +855,7 @@ impl Workspace {
                                     .px_2()
                                     .text_xs()
                                     .text_color(rgb(MUTED))
-                                    .child("Carregando workspaces…")
+                                    .child(crate::i18n::message!(language, "loadingWorkspaces"))
                                     .into_any_element(),
                             ],
                         }),
