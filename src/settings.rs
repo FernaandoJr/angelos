@@ -2,7 +2,7 @@ use gpui_icons::LucideIcon;
 use gpui_kit::component::{
     Disableable, Icon, IndexPath, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    input::{Input, InputState, NumberInput, Textarea},
+    input::{Input, InputState, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
@@ -1525,7 +1525,7 @@ impl Workspace {
             ))
                 .child(self.language_setting(cx))
                 .child(setting_row(crate::i18n::message!(language, "interfaceZoom"), crate::i18n::message!(language, "interfaceZoomHelp"))
-                    .child(zoom_number_input(&self.ui_zoom_input, crate::i18n::message!(language, "interfaceZoom"))))
+                    .child(zoom_number_input(&self.ui_zoom_input, language, "interfaceZoom")))
                 .child(
                     setting_row(crate::i18n::message!(language, "usageIndicator"), crate::i18n::message!(language, "usageIndicatorHelp"))
                         .child(
@@ -1606,7 +1606,7 @@ impl Workspace {
                         crate::i18n::message!(language, "terminalZoom"),
                         crate::i18n::message!(language, "terminalZoomHelp"),
                     )
-                    .child(zoom_number_input(&self.terminal_zoom_input, crate::i18n::message!(language, "terminalZoom"))),
+                    .child(zoom_number_input(&self.terminal_zoom_input, language, "terminalZoom")),
                 )
                 .child({
                     let style = self.terminal_view_style(cx);
@@ -1752,15 +1752,35 @@ fn section(title: impl Into<SharedString>) -> Div {
     )
 }
 
-fn zoom_number_input(input: &Entity<InputState>, label: impl Into<SharedString>) -> Div {
+fn zoom_number_input(input: &Entity<InputState>, language: Language, label: &str) -> Div {
+    let step_down = crate::i18n::message!(language, "zoomDecrease");
+    let step_up = crate::i18n::message!(language, "zoomIncrease");
     div()
         .w(crate::theme::ui_rem(112.))
         .flex_shrink_0()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(BORDER))
         .child(
-            NumberInput::new(input)
-                .small()
-                .accessibility_label(label)
-                .suffix(div().text_xs().text_color(rgb(MUTED)).child("%")),
+            gpui_kit::base::NumberInput::new(input)
+                .accessibility_label(translate(language, label, None))
+                .decrement_button(move |button| {
+                    button.accessibility_label(step_down)
+                        .flex().items_center().justify_center().min_w_6()
+                        .cursor_pointer()
+                        .hover(|button| button.bg(rgb(BORDER)))
+                        .child(gpui_icons::lucide(LucideIcon::Minus).size(px(12.)))
+                })
+                .input(Input::new(input).small().appearance(false)
+                    .text_align(TextAlign::Center)
+                    .suffix(div().text_xs().text_color(rgb(MUTED)).child("%")))
+                .increment_button(move |button| {
+                    button.accessibility_label(step_up)
+                        .flex().items_center().justify_center().min_w_6()
+                        .cursor_pointer()
+                        .hover(|button| button.bg(rgb(BORDER)))
+                        .child(gpui_icons::lucide(LucideIcon::Plus).size(px(12.)))
+                }),
         )
 }
 

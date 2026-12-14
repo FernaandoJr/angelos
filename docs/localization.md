@@ -4,7 +4,7 @@ Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
 
 The branch embeds five Fluent catalogs and applies the selected locale to the desktop. The migrated surfaces include settings and search, project and workspace management, Git preview and archive review, profile and provider controls, updates, usage and token summaries, conversation activity, terminal controls, and their app-owned validation and errors.
 
-Coverage is still under review. Angelos dialogs disable the GPUI Kit close control and provide localized dismissal actions. The dependency's notification close button exposes a fixed English accessibility label. Its built-in number-input steppers use the dependency's locale tables and fall back to English for French, Italian, and Spanish. Windows desktop interaction still needs a visual pass with isolated data.
+Coverage is still under review. Angelos dialogs disable the GPUI Kit close control and provide localized dismissal actions. Zoom controls use the kit's base number input with Fluent accessibility labels for both steppers. The dependency's notification close button exposes a fixed English accessibility label. Windows desktop interaction still needs a visual pass with isolated data.
 
 ## Architecture and catalog conventions
 
