@@ -555,6 +555,9 @@ freePlan = Gratuito
 shortDaysAndHours = { $days } g { $hours } h
 shortHoursAndMinutes = { $hours } h { $minutes } m
 
+codexResponseTimedOut = Codex non ha risposto in tempo. Controlla la scheda dell’agente.
+codexBackgroundProcessEnded = Il processo Codex in background si è concluso.
+codexSessionClosed = La sessione Codex si è chiusa.
 codexServerStartFailed = Impossibile avviare il server Codex. { $detail }
 emptyConversationId = L’ID della conversazione è vuoto.
 codexConversationNotConfirmed = Codex non ha ancora confermato la conversazione aperta in questa scheda.

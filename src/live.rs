@@ -1816,9 +1816,9 @@ impl<'a> Rpc<'a> {
     fn read(&mut self) -> io::Result<Value> {
         loop {
             if Instant::now() >= self.deadline {
-                return Err(io::Error::new(
+                return Err(crate::i18n::io_message(
                     io::ErrorKind::TimedOut,
-                    "O Codex não retornou a tempo. Verifique a aba do agente.",
+                    "codexResponseTimedOut",
                 ));
             }
             let socket = match &mut self.transport {
@@ -1826,9 +1826,9 @@ impl<'a> Rpc<'a> {
                 RpcTransport::Stdio { output, .. } => {
                     let mut line = String::new();
                     if output.read_line(&mut line)? == 0 {
-                        return Err(io::Error::new(
+                        return Err(crate::i18n::io_message(
                             io::ErrorKind::UnexpectedEof,
-                            "O Codex fechou o processo em segundo plano.",
+                            "codexBackgroundProcessEnded",
                         ));
                     }
                     if let Ok(packet) = serde_json::from_str(&line) {
@@ -1840,7 +1840,7 @@ impl<'a> Rpc<'a> {
             match socket.read() {
                 Ok(Message::Text(text)) => return Ok(serde_json::from_str(&text)?),
                 Ok(Message::Close(_)) => {
-                    return Err(io::Error::other("A sessão Codex foi fechada."));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexSessionClosed"));
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
