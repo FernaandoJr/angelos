@@ -18,8 +18,9 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 
 ## Verification
 
-- Linux desktop smoke test under Xvfb with temporary app data. Opened a shell tab, printed a marker, switched from the system English locale to French in Appearance, then returned to the shell. The translated settings and workspace labels appeared immediately. The previous output stayed visible and a second command ran in the same tab. After restarting with the same temporary app data, the desktop opened in French and the persisted language was fr. This check exercised a shell, with provider session verification still pending.
+- Linux desktop smoke test under Xvfb with temporary app data. Opened a shell tab, printed a marker, switched from the system English locale to French in Appearance, then returned to the shell. The translated settings and workspace labels appeared immediately. The previous output stayed visible and a second command ran in the same tab. After restarting with the same temporary app data, the desktop opened in French and the persisted language was fr.
 
+- Linux provider-session smoke test under Xvfb with temporary data and a local CLI fixture using the normal Copilot adapter and PTY. Switched from English to French with the pinned conversation open. The tab title and sidebar changed immediately, the previous terminal output stayed visible, and the CLI echoed a new line after the switch. The provider process launched exactly once and the session ID was identical before and after. Live vendor authentication and Windows desktop interaction were outside this smoke test.
 - Exercise system-default selection, unsupported locale fallback, and restart persistence for each explicit language.
 - Switch languages with open tabs and a live agent. Verify that tab identity, terminal state, and provider session IDs survive.
 - Review provider settings, account dialogs, workspace creation, usage, and errors in every language on Windows and Linux. Check long French labels, Brazilian Portuguese accents, and singular and plural cases.
