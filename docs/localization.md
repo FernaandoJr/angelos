@@ -36,6 +36,7 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 - Linux zoom smoke test under Xvfb with temporary data. The interface zoom stepper advanced from 100% to 110%, and the saved value survived a restart. After the icon rendering fix, both icons were visible and the decrement restored 100% in the interface and workspace file.
 - The desktop-startup integration tests run the binary with each saved language on Windows and Linux. Linux also exercises system Spanish and English fallback for an unsupported system locale.
 - At commit `364150d`, `cargo test --locked --quiet` passed on Windows (107 unit, one startup, and six MCP tests) and Linux via WSL (106 unit, two startup, and six MCP tests).
+- At commit `e3a58f3`, the same suite passed 115 tests on each platform. The first Linux run reported a profile lock conflict in the Copilot session reuse test. The full Linux rerun passed without changes.
 - Exercise system-default selection, unsupported locale fallback, and restart persistence for each explicit language.
 - Repeat the provider-session smoke test on Windows. Confirm that tab identity, terminal state, and provider session IDs survive the switch.
 - Review provider settings, account dialogs, workspace creation, usage, and errors in every language on Windows and Linux. Check long French labels, Brazilian Portuguese accents, and singular and plural cases.
