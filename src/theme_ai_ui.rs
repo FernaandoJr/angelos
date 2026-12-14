@@ -485,7 +485,6 @@ impl Render for ThemeBrief {
                                         None,
                                         Some(Appearance::Light),
                                         Some(Appearance::Dark),
-                                        Some(Appearance::HighContrast),
                                     ]
                                     .into_iter()
                                     .fold(

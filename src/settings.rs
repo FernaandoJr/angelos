@@ -1418,7 +1418,6 @@ impl Workspace {
     }
 
     pub(crate) fn set_appearance(&mut self, appearance: Appearance, window: &Window, cx: &mut Context<Self>) {
-        self.layout.custom_themes.active = None;
         self.layout.appearance = appearance;
         self.apply_theme_choice(window, cx);
     }
@@ -1429,16 +1428,20 @@ impl Workspace {
             .flex_col()
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appTheme", None)))
-            .child(div().flex().flex_wrap().gap_2().children(
-                Appearance::ALL.into_iter().map(|appearance| {
-                    let label = appearance.label();
-                    let selected = self.layout.appearance == appearance && self.layout.custom_themes.active.is_none();
-                    theme_card(label, translate(language, label, None), theme_preview(appearance), selected)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.set_appearance(appearance, window, cx);
-                        }))
-                }),
-            ))
+            .child(
+                TabBar::new("appearance-mode")
+                    .segmented()
+                    .last_empty_space(div())
+                    .children(Appearance::MODES.map(|mode| {
+                        Tab::new().label(translate(language, mode.label(), None)).cursor_pointer()
+                    }))
+                    .selected_index(Appearance::MODES.iter().position(|mode| *mode == self.layout.appearance).unwrap_or(1))
+                    .on_click(cx.listener(|this, index: &usize, window, cx| {
+                        if let Some(mode) = Appearance::MODES.get(*index) {
+                            this.set_appearance(*mode, window, cx);
+                        }
+                    })),
+            )
     }
 
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
@@ -1824,19 +1827,6 @@ impl Workspace {
                 },
             )
     }
-}
-
-fn theme_preview(appearance: Appearance) -> Div {
-    if appearance == Appearance::System {
-        return div()
-            .w_24()
-            .h_12()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Icon::default().path(LucideIcon::Monitor.asset_path()));
-    }
-    theme_thumbnail(appearance.colors())
 }
 
 pub(crate) fn theme_card(id: impl Into<ElementId>, name: String, preview: Div, selected: bool) -> Button {

@@ -694,3 +694,4 @@ themeAiHelp = Jelaskan tampilan yang diinginkan. Agen mengirimkan usulan yang bi
 themeAiBrief = Jelaskan tema
 themeAiNoAgents = Tambahkan profil yang mendukung Angelos MCP untuk membuat tema.
 themeAiGenerate = Buat tema
+themeCreateAction = Buat

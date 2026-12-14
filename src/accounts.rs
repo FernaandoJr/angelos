@@ -140,6 +140,10 @@ fn read_workspace_state(root: &Path) -> io::Result<WorkspaceState> {
 
 fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<WorkspaceState> {
     let mut state = read_workspace_state(root)?;
+    state.custom_themes.migrate_selection();
+    if state.appearance == crate::theme::Appearance::HighContrast {
+        state.appearance = crate::theme::Appearance::Dark;
+    }
     let exists = |id: &AccountId| accounts.iter().any(|account| &account.id == id);
     let mut seen = std::collections::HashSet::new();
     state
@@ -563,7 +567,7 @@ mod tests {
         assert_eq!(reloaded[1].id, accounts[1].id);
         let restored = load_workspace_from(root.path(), &reloaded)?;
         assert!(restored.terminal_clipboard_writes);
-        assert_eq!(restored.appearance, crate::theme::Appearance::HighContrast);
+        assert_eq!(restored.appearance, crate::theme::Appearance::Dark);
         assert!(restored.terminal_independent_palette);
         assert_eq!(restored.terminal_link_click, TerminalLinkClick::Modifier);
         assert_eq!(

@@ -694,3 +694,4 @@ themeAiHelp = 希望の外観を説明してください。エージェントが
 themeAiBrief = テーマの説明
 themeAiNoAgents = テーマを生成するには Angelos MCP 対応のプロフィールを追加してください。
 themeAiGenerate = テーマを生成
+themeCreateAction = 作成

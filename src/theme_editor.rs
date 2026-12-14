@@ -1,6 +1,6 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable, WindowExt,
+    Disableable, Icon, Selectable, Sizable, WindowExt,
     accordion::Accordion,
     button::{Button, ButtonVariants},
     color_picker::{ColorPicker, ColorPickerState},
@@ -65,26 +65,26 @@ impl Workspace {
                             .flex()
                             .gap_2()
                             .child(
-                                control("theme-create-ai", language, "themeAiCreate").on_click(
-                                    cx.listener(|this, _, window, cx| {
+                                action_button("theme-create-ai")
+                                    .label(t(language, "themeAiCreate"))
+                                    .icon(Icon::default().path(LucideIcon::Sparkles.asset_path()))
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_theme_request(None, window, cx)
-                                    }),
-                                ),
+                                    })),
                             )
-                            .child(control("theme-import", language, "themeImport").on_click(
-                                cx.listener(|this, _, window, cx| this.import_theme(window, cx)),
-                            ))
                             .child(
-                                control("theme-create", language, "themeCreate")
+                                action_button("theme-import")
+                                    .label(t(language, "themeImport"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.import_theme(window, cx)
+                                    })),
+                            )
+                            .child(
+                                action_button("theme-create")
+                                    .label(t(language, "themeCreateAction"))
                                     .primary()
                                     .dropdown_menu(move |menu, _, _| {
-                                        [
-                                            Appearance::Light,
-                                            Appearance::Dark,
-                                            Appearance::HighContrast,
-                                        ]
-                                        .into_iter()
-                                        .fold(
+                                        [Appearance::Light, Appearance::Dark].into_iter().fold(
                                             menu,
                                             |menu, base| {
                                                 let owner = owner.clone();
@@ -119,24 +119,50 @@ impl Workspace {
                         .child(t(language, "themeEmpty")),
                 )
             })
-            .child(
-                div().flex().flex_wrap().gap_2().children(
-                    theme_list
-                        .themes
-                        .iter()
-                        .map(|entry| self.custom_theme_card(entry, language, cx)),
-                ),
-            )
-            .when(self.layout.appearance == Appearance::System, |panel| {
-                panel.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(self.system_theme_menu(Appearance::Light, language, cx))
-                        .child(self.system_theme_menu(Appearance::Dark, language, cx)),
-                )
-            })
+            .children([Appearance::Light, Appearance::Dark].map(|base| {
+                let selected = theme_list.selected(base);
+                let label = t(language, base.label());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                crate::settings::theme_card(
+                                    base.label(),
+                                    label,
+                                    crate::settings::theme_thumbnail(base.colors()),
+                                    selected.is_none(),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.layout.custom_themes.select(base, None);
+                                        this.apply_theme_choice(window, cx);
+                                    },
+                                )),
+                            )
+                            .children(
+                                theme_list
+                                    .themes
+                                    .iter()
+                                    .filter(|entry| {
+                                        (entry.file.base == Appearance::Light)
+                                            == (base == Appearance::Light)
+                                    })
+                                    .map(|entry| self.custom_theme_card(entry, language, cx)),
+                            ),
+                    )
+            }))
     }
 
     fn custom_theme_card(
@@ -147,8 +173,7 @@ impl Workspace {
     ) -> Div {
         let owner = cx.weak_entity();
         let id = entry.id;
-        let selected = self.layout.custom_themes.active == Some(id)
-            && self.layout.appearance != Appearance::System;
+        let selected = self.layout.custom_themes.selected(entry.file.base) == Some(id);
         let resolved = entry.file.resolve();
         div()
             .relative()
@@ -228,51 +253,6 @@ impl Workspace {
             )
     }
 
-    fn system_theme_menu(
-        &self,
-        slot: Appearance,
-        language: Language,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let light = slot == Appearance::Light;
-        let library = &self.layout.custom_themes;
-        let selected = if light { library.light } else { library.dark };
-        let choices = library
-            .themes
-            .iter()
-            .filter(|theme| (theme.file.base == Appearance::Light) == light)
-            .map(|theme| (Some(theme.id), theme.file.name.clone()))
-            .collect::<Vec<_>>();
-        let active = selected.and_then(|id| library.get(id)).map_or_else(
-            || t(language, "systemDefault"),
-            |theme| theme.file.name.clone(),
-        );
-        let slot_label = t(language, slot.label());
-        let owner = cx.weak_entity();
-        action_button(slot.label())
-            .small()
-            .label(format!("{slot_label} · {active}"))
-            .dropdown_menu(move |menu, _, _| {
-                std::iter::once((None, t(language, "systemDefault")))
-                    .chain(choices.iter().cloned())
-                    .fold(menu, |menu, (id, name)| {
-                        let owner = owner.clone();
-                        menu.item(PopupMenuItem::new(name).checked(selected == id).on_click(
-                            move |_, window, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    if light {
-                                        this.layout.custom_themes.light = id;
-                                    } else {
-                                        this.layout.custom_themes.dark = id;
-                                    }
-                                    this.apply_theme_choice(window, cx);
-                                });
-                            },
-                        ))
-                    })
-            })
-    }
-
     fn next_theme_name(&self, name: &str) -> String {
         if self
             .layout
@@ -296,8 +276,8 @@ impl Workspace {
 
     fn activate_theme(&mut self, id: Uuid, window: &Window, cx: &mut Context<Self>) {
         if let Some(theme) = self.layout.custom_themes.get(id) {
-            self.layout.appearance = theme.file.base;
-            self.layout.custom_themes.active = Some(id);
+            let base = theme.file.base;
+            self.layout.custom_themes.select(base, Some(id));
             self.apply_theme_choice(window, cx);
         }
     }

@@ -706,3 +706,4 @@ themeAiHelp = Descreva a aparência que você quer. O agente envia uma proposta 
 themeAiBrief = Descreva o tema
 themeAiNoAgents = Adicione um perfil com suporte ao MCP do Angelos para gerar temas.
 themeAiGenerate = Gerar tema
+themeCreateAction = Criar

@@ -694,3 +694,4 @@ themeAiHelp = 描述你想要的外观。代理会把可编辑的提案发送到
 themeAiBrief = 描述主题
 themeAiNoAgents = 添加支持 Angelos MCP 的账户以生成主题。
 themeAiGenerate = 生成主题
+themeCreateAction = 创建

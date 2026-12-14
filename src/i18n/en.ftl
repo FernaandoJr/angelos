@@ -706,3 +706,4 @@ themeAiHelp = Describe the look you want. The agent sends an editable proposal t
 themeAiBrief = Describe the theme
 themeAiNoAgents = Add a provider profile with Angelos MCP support to generate themes.
 themeAiGenerate = Generate theme
+themeCreateAction = Create

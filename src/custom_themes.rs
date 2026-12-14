@@ -278,18 +278,38 @@ impl ThemeLibrary {
         self.themes.iter().find(|theme| theme.id == id)
     }
 
+    pub fn migrate_selection(&mut self) {
+        if let Some(id) = self.active.take()
+            && let Some(theme) = self.get(id)
+        {
+            let base = theme.file.base;
+            self.slot_mut(base).get_or_insert(id);
+        }
+    }
+
+    pub fn selected(&self, base: Appearance) -> Option<Uuid> {
+        if base == Appearance::Light {
+            self.light
+        } else {
+            self.dark
+        }
+    }
+
+    pub fn select(&mut self, base: Appearance, id: Option<Uuid>) {
+        *self.slot_mut(base) = id;
+    }
+
+    fn slot_mut(&mut self, base: Appearance) -> &mut Option<Uuid> {
+        if base == Appearance::Light {
+            &mut self.light
+        } else {
+            &mut self.dark
+        }
+    }
+
     pub fn resolve(&self, appearance: Appearance, system: WindowAppearance) -> ResolvedTheme {
         let base = appearance.resolve(system);
-        let id = if appearance == Appearance::System {
-            if base == Appearance::Light {
-                self.light
-            } else {
-                self.dark
-            }
-        } else {
-            self.active
-        };
-        id.and_then(|id| self.get(id)).map_or_else(
+        self.selected(base).and_then(|id| self.get(id)).map_or_else(
             || ResolvedTheme::builtin(base),
             |theme| theme.file.resolve(),
         )
@@ -389,6 +409,35 @@ mod tests {
                 .resolve(Appearance::System, WindowAppearance::Dark)
                 .base,
             Appearance::Dark
+        );
+        let dark_id = Uuid::new_v4();
+        let mut dark = ThemeFile::new("Retrowave".into(), Appearance::Dark);
+        dark.colors.insert(ColorToken::Canvas, HexColor(0x211333));
+        library.themes.push(CustomTheme {
+            id: dark_id,
+            file: dark,
+        });
+        library.select(Appearance::Dark, Some(dark_id));
+        assert_eq!(
+            library
+                .resolve(Appearance::Dark, WindowAppearance::Light)
+                .colors
+                .canvas,
+            0x211333
+        );
+        assert_eq!(
+            library
+                .resolve(Appearance::System, WindowAppearance::Dark)
+                .colors
+                .canvas,
+            0x211333
+        );
+        assert_eq!(
+            library
+                .resolve(Appearance::Light, WindowAppearance::Dark)
+                .colors
+                .canvas,
+            0xeeeeee
         );
         library.remove(id);
         assert_eq!(library.active, None);

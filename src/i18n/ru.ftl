@@ -714,3 +714,4 @@ themeAiHelp = Опишите желаемый вид. Агент отправи�
 themeAiBrief = Описание темы
 themeAiNoAgents = Добавьте профиль с поддержкой Angelos MCP, чтобы создавать темы.
 themeAiGenerate = Создать тему
+themeCreateAction = Создать

@@ -34,13 +34,13 @@ impl ResolvedTheme {
 }
 
 impl Appearance {
-    pub(crate) const ALL: [Self; 4] = [Self::Light, Self::Dark, Self::HighContrast, Self::System];
+    pub(crate) const MODES: [Self; 3] = [Self::Light, Self::Dark, Self::System];
 
     pub(crate) fn resolve(self, system: gpui_kit::WindowAppearance) -> Self {
         use gpui_kit::WindowAppearance;
         match (self, system) {
             (Self::System, WindowAppearance::Light | WindowAppearance::VibrantLight) => Self::Light,
-            (Self::System, _) => Self::Dark,
+            (Self::System | Self::HighContrast, _) => Self::Dark,
             (choice, _) => choice,
         }
     }
@@ -453,7 +453,7 @@ mod tests {
         );
         assert_eq!(
             Appearance::HighContrast.resolve(WindowAppearance::Light),
-            Appearance::HighContrast
+            Appearance::Dark
         );
         assert_eq!(
             serde_json::to_string(&Appearance::System).unwrap(),

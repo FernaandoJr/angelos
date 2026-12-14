@@ -4,11 +4,11 @@ Custom themes extend the built-in appearance choices in Settings → Appearance.
 
 ## Interaction design
 
-- Keep the built-in previews at the top and the personal library below. Create theme opens a base-theme menu. Each library row shows a swatch and a single Apply action, with edit, duplicate, export, and delete in its menu.
+- Choose Light, Dark, or System at the top. The light and dark sections each offer a built-in palette and custom theme cards. Click a card to set that section’s palette. Create opens a base-theme menu. Each custom card has edit, duplicate, export, and delete actions.
 - Keep a sample workspace visible while the color form scrolls. The sample shows the sidebar, a tab, ANSI text, and terminal selection. Show the most frequently edited colors first. Put additional interface tokens and terminal overrides in separate collapsible sections.
 - Use GPUI Kit inputs, color pickers, menus, accordion, switch, and dialog controls. The pickers provide swatches and hex entry. Reset actions restore inherited interface colors and terminal colors. Try in app previews the draft on the real window without saving it.
 - Import opens the same editor for review. If a name already exists, Save a copy picks an available suffix and Replace theme updates the existing ID. Applied selections and System assignments refer to stable IDs. Removing a theme clears those references and falls back to the corresponding built-in theme.
-- In System mode, choose the light and dark slots independently. Light-compatible themes appear in the light slot, and dark and high-contrast themes appear in the dark slot. Terminals still honor their separate Follow app theme preference.
+- Light and Dark each remember a separate palette. System switches between those same choices as the OS appearance changes. Existing custom themes based on high contrast remain available in the dark section. Terminals still honor their separate Follow app theme preference.
 
 The layout follows [Zed's Theme Builder](https://zed.dev/blog/theme-builder) in keeping a workspace preview close to the color controls. The optional terminal override follows [Orca's separate terminal theme settings](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/terminal.mdx). A future import adapter can convert Ghostty or Warp palettes to this model without expanding the native file format. Extensions, external format converters, and marketplace integration are separate milestones.
 
@@ -38,7 +38,7 @@ The optional `terminal` object also accepts `cursor`, `selection`, and `ansi`. W
 
 ## Review checklist
 
-1. Create a custom theme from each built-in base. Edit a background, text, and focus color. Check the preview and reset individual fields.
+1. Create a custom theme from the Light and Dark bases. Edit a background, text, and focus color. Check the preview and reset individual fields.
 2. Try a draft in the app, then cancel through the button and through the window dialog controls. Confirm that the saved theme returns and open terminals retain their sessions, buffer, and per-pane zoom.
 3. Export and reimport a theme. Test a partial theme, a duplicate name, an invalid color, an unsupported version, and a malformed ANSI array. Confirm the import does not change the appearance until the user applies it.
 4. Assign separate custom palettes to System's light and dark slots. Change the OS appearance on Windows and on a Linux desktop that reports system appearance. Delete a theme used in a slot and verify the built-in fallback after restart.
