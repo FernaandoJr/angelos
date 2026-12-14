@@ -232,6 +232,30 @@ impl Workspace {
                         )
                     }),
             )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .pt(spacing::CONTROL_INSET)
+                    .child(
+                        crate::ui::action_button("usage-manage-accounts")
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .child(div().w_full().text_left().child("Gerenciar contas…"))
+                            .accessibility_label("Gerenciar contas")
+                            .on_click(move |_, window, cx| {
+                                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.show_settings_page(
+                                        crate::settings::SettingsPage::Providers,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    ),
+            )
     }
 
     fn usage_row(
