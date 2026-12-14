@@ -187,6 +187,7 @@ remove = Remove
 snippetName = Name
 commandOrPrompt = Command or prompt
 keyboard = Keyboard
+keyboardShift = Shift
 toggleSettings = Open or close Settings
 searchAgents = Search agents
 toggleSidebar = Toggle sidebar

@@ -187,6 +187,7 @@ remove = Rimuovi
 snippetName = Nome
 commandOrPrompt = Comando o prompt
 keyboard = Tastiera
+keyboardShift = Maiusc
 toggleSettings = Apri o chiudi le impostazioni
 searchAgents = Cerca agenti
 toggleSidebar = Mostra o nascondi la barra laterale

@@ -1659,6 +1659,10 @@ impl Workspace {
                     ]
                     .into_iter()
                     .map(|(label, binding)| {
+                        let binding = binding.split(" + ").map(|key| match key {
+                            "Shift" => translate(language, "keyboardShift", None),
+                            _ => key.to_owned(),
+                        }).collect::<Vec<_>>().join(" + ");
                         setting_row(translate(language, label, None), "")
                             .child(div().text_sm().text_color(rgb(MUTED)).child(binding))
                     }),

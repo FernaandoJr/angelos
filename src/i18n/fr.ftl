@@ -187,6 +187,7 @@ remove = Retirer
 snippetName = Nom
 commandOrPrompt = Commande ou invite
 keyboard = Clavier
+keyboardShift = Maj
 toggleSettings = Ouvrir ou fermer les paramètres
 searchAgents = Rechercher des agents
 toggleSidebar = Afficher ou masquer la barre latérale
