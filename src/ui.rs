@@ -1992,9 +1992,14 @@ impl Workspace {
                     .when_some(
                         crate::provider::catalog::CANDIDATES.iter().find(|candidate| candidate.id == provider),
                         |heading, candidate| heading.child(
-                            control(SharedString::from(format!("provider-docs-{provider}")), "Documentação")
-                                .icon(Icon::default().path(LucideIcon::ExternalLink.asset_path()))
-                                .on_click(move |_, _, cx| cx.open_url(candidate.documentation)),
+                            icon_control(
+                                SharedString::from(format!("provider-docs-{provider}")),
+                                LucideIcon::ExternalLink,
+                                "Documentação",
+                            )
+                            .ml_auto()
+                            .tooltip("Documentação")
+                            .on_click(move |_, _, cx| cx.open_url(candidate.documentation)),
                         ),
                     ),
             )
