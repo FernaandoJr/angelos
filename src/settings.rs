@@ -108,6 +108,19 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
     ),
 ];
 
+fn matches_settings_search(
+    language: Language,
+    page: SettingsPage,
+    keywords_key: &str,
+    provider_names: &str,
+    query: &str,
+) -> bool {
+    let title = translate(language, page.title(), None);
+    let keywords = translate(language, keywords_key, None);
+    let haystack = fold(&format!("{title} {keywords} {provider_names}"));
+    query.split_whitespace().all(|word| haystack.contains(word))
+}
+
 fn fold(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -295,9 +308,7 @@ impl Workspace {
                         } else {
                             ""
                         };
-                        let keywords = translate(language, keywords, None);
-                        let haystack = fold(&format!("{} {keywords} {names}", translate(language, item.title(), None)));
-                        query.split_whitespace().all(|word| haystack.contains(word))
+                        matches_settings_search(language, *item, keywords, names, &query)
                     })
                     .map(|(item, icon, _)| {
                         let item = *item;
@@ -1772,6 +1783,32 @@ fn choice(language: Language, id: &'static str, enabled: bool) -> Button {
 
 #[cfg(test)]
 mod tests {
+    use super::{GROUPS, SettingsPage, fold, matches_settings_search};
+    use crate::i18n::{Language, translate};
+
+    #[test]
+    fn settings_navigation_and_search_resolve_in_each_locale() {
+        for language in Language::ALL {
+            for (heading, entries) in GROUPS {
+                assert_ne!(translate(language, heading, None), *heading);
+                for (page, _, keywords) in *entries {
+                    let title = translate(language, page.title(), None);
+                    let terms = translate(language, keywords, None);
+                    assert_ne!(title, page.title());
+                    assert_ne!(terms, *keywords);
+                    assert!(matches_settings_search(language, *page, keywords, "", &fold(&title)));
+                    assert!(matches_settings_search(language, *page, keywords, "", &fold(&terms)));
+                }
+            }
+        }
+        assert!(matches_settings_search(
+            Language::French, SettingsPage::Diagnostics, "diagnosticSearch", "", "journaux",
+        ));
+        assert!(matches_settings_search(
+            Language::Spanish, SettingsPage::Appearance, "appearanceSearch", "", "idioma",
+        ));
+    }
+
     #[test]
     fn accent_free_search_matches_portuguese_settings() {
         assert_eq!(
