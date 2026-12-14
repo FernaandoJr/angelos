@@ -2,7 +2,7 @@
 
 Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
 
-Migrated so far: language preference, Settings navigation, workspace welcome screen, usage popover, conversation token summary, conversation history and delegation activity, provider account controls and capability messages, repository cloning and workspace creation forms, and delegation and approval notifications. Project management, remaining settings, and user-facing errors still need migration and review.
+Migrated so far: language preference, Settings navigation, workspace welcome screen, usage popover, conversation token summary, conversation history and delegation activity, provider account controls and capability messages, repository cloning and workspace creation forms, delegation and approval notifications, appearance and terminal settings, keyboard shortcuts and diagnostics settings, and update checks and notifications. Project management, remaining settings, and user-facing errors still need migration and review.
 
 ## Implementation plan
 

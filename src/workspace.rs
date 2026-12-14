@@ -1745,6 +1745,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 use gpui_kit::component::{WindowExt, notification::Notification};
 
+                let language = crate::i18n::Language::resolve(this.layout.language);
                 this.update_check = match result {
                     Ok(Some(release)) => {
                         diagnostics::event(
@@ -1754,15 +1755,12 @@ impl Workspace {
                         if source != UpdateCheckSource::Settings {
                             let workspace = cx.weak_entity();
                             window.push_notification(
-                                Notification::info(format!(
-                                    "Versão {} disponível",
-                                    release.tag_name
-                                ))
-                                .title("Atualização do Angelos")
+                                Notification::info(crate::i18n::message!(language, "versionAvailable", version = release.tag_name.as_str()))
+                                .title(crate::i18n::message!(language, "angelosUpdate"))
                                 .action(move |_, _, cx| {
                                     let workspace = workspace.clone();
                                     crate::ui::action_button("view-available-update")
-                                        .label("Ver atualização")
+                                        .label(crate::i18n::message!(language, "viewUpdate"))
                                         .on_click(cx.listener(move |toast, _, window, cx| {
                                             let _ = workspace.update(cx, |this, cx| {
                                                 this.show_settings_page(
@@ -1782,7 +1780,7 @@ impl Workspace {
                     Ok(None) => {
                         diagnostics::event("workspace.updates.current", json!({}));
                         if source == UpdateCheckSource::ProfileMenu {
-                            window.push_notification(Notification::success("O Angelos está atualizado."), cx);
+                            window.push_notification(Notification::success(crate::i18n::message!(language, "upToDate")), cx);
                         }
                         UpdateCheck::Current
                     }
@@ -1790,7 +1788,8 @@ impl Workspace {
                         diagnostics::event("workspace.updates.failed", json!({"reason": error}));
                         if source == UpdateCheckSource::ProfileMenu {
                             window.push_notification(
-                                Notification::warning(error).title("Falha ao verificar atualizações"),
+                                Notification::warning(crate::i18n::translate(language, error, None))
+                                    .title(crate::i18n::message!(language, "updateCheckFailed")),
                                 cx,
                             );
                         }

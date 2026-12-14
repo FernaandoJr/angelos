@@ -1618,24 +1618,25 @@ impl Workspace {
     }
 
     fn updates_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let (message, color) = match &self.update_check {
             UpdateCheck::Ready => (
-                "Consulte a última versão estável publicada no GitHub.".into(),
+                crate::i18n::message!(language, "updatesHelp"),
                 MUTED,
             ),
-            UpdateCheck::Checking => ("Consultando o GitHub…".into(), MUTED),
-            UpdateCheck::Current => ("Você está na versão mais recente.".into(), MUTED),
+            UpdateCheck::Checking => (crate::i18n::message!(language, "checkingGitHub"), MUTED),
+            UpdateCheck::Current => (crate::i18n::message!(language, "upToDate"), MUTED),
             UpdateCheck::Available(release) => {
-                (format!("Versão {} disponível.", release.tag_name), TEXT)
+                (crate::i18n::message!(language, "versionAvailable", version = release.tag_name.as_str()), TEXT)
             }
-            UpdateCheck::Failed(error) => ((*error).into(), ERROR),
+            UpdateCheck::Failed(error) => (crate::i18n::translate(language, error, None), ERROR),
         };
         let checking = matches!(self.update_check, UpdateCheck::Checking);
-        section("Atualizações do Angelos")
+        section(crate::i18n::message!(language, "angelosUpdates"))
             .child(
-                setting_row("Versão instalada", updates::INSTALLED).child(
+                setting_row(crate::i18n::message!(language, "installedVersion"), updates::INSTALLED).child(
                     crate::ui::action_button("check-for-updates")
-                        .label("Verificar atualizações")
+                        .label(crate::i18n::message!(language, "checkForUpdates"))
                         .small()
                         .disabled(checking)
                         .on_click(
@@ -1661,7 +1662,7 @@ impl Workspace {
                     section.child(
                         div().p(spacing::PANEL_INSET).child(
                             crate::ui::action_button("open-update-release")
-                                .label("Ver release")
+                                .label(crate::i18n::message!(language, "viewRelease"))
                                 .small()
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         ),

@@ -331,6 +331,7 @@ impl Workspace {
         let name = self.layout.local_profile_name.clone();
         let email = self.layout.local_profile_email.clone();
         let checking_updates = matches!(self.update_check, UpdateCheck::Checking);
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let photo = self.local_profile_photo.clone();
         let target = cx.weak_entity();
         let profiles = action_button("rail-profiles")
@@ -423,7 +424,7 @@ impl Workspace {
                 menu.separator()
                     .item(
                         profile_menu_action(
-                            if checking_updates { "Verificando atualizações…" } else { "Verificar atualizações" },
+                            crate::i18n::translate(language, if checking_updates { "checkingForUpdates" } else { "checkForUpdates" }, None),
                             LucideIcon::RefreshCw,
                             !checking_updates,
                             false,
@@ -2515,7 +2516,9 @@ impl Workspace {
     }
 }
 
-fn profile_menu_action(label: &'static str, icon: LucideIcon, enabled: bool, external: bool) -> PopupMenuItem {
+fn profile_menu_action(label: impl Into<SharedString>, icon: LucideIcon, enabled: bool, external: bool) -> PopupMenuItem {
+    let label = label.into();
+    let accessibility_label = label.clone();
     PopupMenuItem::element(move |_, _| {
         div()
             .flex()
@@ -2525,13 +2528,13 @@ fn profile_menu_action(label: &'static str, icon: LucideIcon, enabled: bool, ext
             .when(enabled, |row| {
                 row.child(div().absolute().inset_0().cursor_pointer())
             })
-            .child(div().flex_1().child(label))
+            .child(div().flex_1().child(label.clone()))
             .when(external, |row| {
                 row.child(Icon::default().path(LucideIcon::ExternalLink.asset_path())
                     .text_color(rgb(MUTED)).xsmall())
             })
     })
-    .accessibility_label(label)
+    .accessibility_label(accessibility_label)
     .icon(Icon::default().path(icon.asset_path()))
     .disabled(!enabled)
 }
