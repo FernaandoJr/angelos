@@ -677,7 +677,7 @@ impl Workspace {
                                     )
                                     .custom(ButtonCustomVariant::new(cx))
                                     .xsmall()
-                                    .label(count.to_string())
+                                    .label(message!(language, "archiveSuggestionCount", count = count))
                                     .tooltip(crate::i18n::message!(language, "reviewArchiveSuggestions"))
                                     .on_click(
                                         move |_, window, cx| {
