@@ -8,6 +8,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     switch::Switch,
+    tab::{Tab, TabBar},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 use gpui_terminal::TerminalPalette;
@@ -37,7 +38,6 @@ impl Workspace {
     }
 
     pub(crate) fn custom_theme_settings(&self, cx: &Context<Self>, language: Language) -> Div {
-        let owner = cx.weak_entity();
         let theme_list = &self.layout.custom_themes;
         div()
             .flex()
@@ -71,52 +71,18 @@ impl Workspace {
                                     .label(t(language, "themeCreateAction"))
                                     .icon(Icon::default().path(LucideIcon::Plus.asset_path()))
                                     .primary()
-                                    .dropdown_menu(move |menu, window, _| {
-                                        [Appearance::Light, Appearance::Dark].into_iter().fold(
-                                            menu.min_w(rems(5.).to_pixels(window.rem_size())),
-                                            |menu, base| {
-                                                let owner = owner.clone();
-                                                let label = t(language, base.label());
-                                                menu.item(
-                                                    PopupMenuItem::element({
-                                                        let label = label.clone();
-                                                        move |_, _| {
-                                                            div()
-                                                                .child(
-                                                                    div()
-                                                                        .absolute()
-                                                                        .inset_0()
-                                                                        .cursor_pointer(),
-                                                                )
-                                                                .child(label.clone())
-                                                        }
-                                                    })
-                                                    .accessibility_label(label)
-                                                    .icon(Icon::default().path(
-                                                        if base == Appearance::Light {
-                                                            LucideIcon::Sun.asset_path()
-                                                        } else {
-                                                            LucideIcon::Moon.asset_path()
-                                                        },
-                                                    ))
-                                                    .on_click(move |_, window, cx| {
-                                                        let _ = owner.update(cx, |this, cx| {
-                                                            let name = this.next_theme_name(&t(
-                                                                language,
-                                                                "themeNewName",
-                                                            ));
-                                                            this.open_theme_editor(
-                                                                ThemeFile::new(name, base),
-                                                                None,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }),
-                                                )
-                                            },
-                                        )
-                                    }),
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let base =
+                                            this.layout.appearance.resolve(window.appearance());
+                                        let name =
+                                            this.next_theme_name(&t(language, "themeNewName"));
+                                        this.open_theme_editor(
+                                            ThemeFile::new(name, base),
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    })),
                             ),
                     ),
             )
@@ -564,6 +530,36 @@ impl ThemeEditor {
         file
     }
 
+    fn set_base(&mut self, base: Appearance, window: &mut Window, cx: &mut Context<Self>) {
+        if self.original.base == base {
+            return;
+        }
+
+        let mut inherited = self.file(cx, false);
+        inherited.base = base;
+        inherited.terminal = None;
+        let terminal_base = terminal_values(inherited.resolve().terminal);
+        for (token, picker) in &self.colors {
+            let previous = token.get(self.original.base.colors());
+            if picker_value(picker, previous, false, cx) == previous {
+                picker.update(cx, |picker, cx| {
+                    picker.set_value(rgb(token.get(base.colors())), window, cx)
+                });
+            }
+        }
+        for (index, picker) in self.terminal.iter().enumerate() {
+            let previous = self.terminal_base[index];
+            if picker_value(picker, previous, false, cx) == previous {
+                picker.update(cx, |picker, cx| {
+                    picker.set_value(rgb(terminal_base[index]), window, cx)
+                });
+            }
+        }
+        self.terminal_base = terminal_base;
+        self.original.base = base;
+        cx.notify();
+    }
+
     fn save(&mut self, copy: bool, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut file = self.file(cx, false);
         if !ThemeFile::valid_name(&file.name) {
@@ -789,6 +785,36 @@ impl Render for ThemeEditor {
             .flex()
             .flex_col()
             .gap_3()
+            .when(self.id.is_none(), |editor| {
+                let bases = [Appearance::Light, Appearance::Dark];
+                editor.child(
+                    TabBar::new("theme-editor-base")
+                        .self_start()
+                        .segmented()
+                        .small()
+                        .last_empty_space(div())
+                        .children(
+                            bases
+                                .into_iter()
+                                .zip([LucideIcon::Sun, LucideIcon::Moon])
+                                .map(|(base, icon)| {
+                                    Tab::new()
+                                        .label(t(language, base.label()))
+                                        .icon(Icon::default().path(icon.asset_path()))
+                                        .cursor_pointer()
+                                }),
+                        )
+                        .when_some(
+                            bases.iter().position(|base| *base == file.base),
+                            |tabs, index| tabs.selected_index(index),
+                        )
+                        .on_click(cx.listener(move |this, index: &usize, window, cx| {
+                            if let Some(base) = bases.get(*index) {
+                                this.set_base(*base, window, cx);
+                            }
+                        })),
+                )
+            })
             .child(preview)
             .child(
                 div()

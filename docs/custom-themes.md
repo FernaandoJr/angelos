@@ -4,7 +4,7 @@ Custom themes extend the built-in appearance choices in Settings → Appearance.
 
 ## Interaction design
 
-- Choose Light, Dark, or System at the top. The light and dark sections each offer a built-in palette and custom theme cards. Click a card to set that section’s palette. Create opens a base-theme menu. Each custom card has edit, duplicate, export, and delete actions.
+- Choose Light, Dark, or System at the top. The light and dark sections each offer a built-in palette and custom theme cards. Click a card to set that section’s palette. Create opens the theme editor, where you can choose a light or dark base. Each custom card has edit, duplicate, export, and delete actions.
 - Keep a sample workspace visible while the color form scrolls. The sample shows the sidebar, a tab, ANSI text, and terminal selection. Show the most frequently edited colors first. Put additional interface tokens and terminal overrides in separate collapsible sections.
 - Use GPUI Kit inputs, color pickers, menus, accordion, switch, and dialog controls. The pickers provide swatches and hex entry. Reset actions restore inherited interface colors and terminal colors.
 - Import opens the same editor for review. If a name already exists, Save a copy picks an available suffix and Replace theme updates the existing ID. Applied selections and System assignments refer to stable IDs. Removing a theme clears those references and falls back to the corresponding built-in theme.
