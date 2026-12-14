@@ -291,8 +291,10 @@ impl Workspace {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar agentes"));
         let history_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
-        let settings_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Buscar configurações"));
+        let settings_search = cx.new(|cx| {
+            let language = crate::i18n::Language::resolve(layout.language);
+            InputState::new(window, cx).placeholder(crate::i18n::translate(language, "searchSettings", None))
+        });
         let mut new_zoom_input = || {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).validate(|value, _| {

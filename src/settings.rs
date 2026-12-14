@@ -33,23 +33,23 @@ pub(crate) enum SettingsPage {
 impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
-            Self::LocalProfile => "Perfil",
-            Self::General => "Geral",
-            Self::Providers => "Provedores",
-            Self::Appearance => "Aparência",
-            Self::Shortcuts => "Atalhos",
-            Self::Terminal => "Terminal",
-            Self::History => "Conversas",
-            Self::Notifications => "Notificações",
-            Self::Updates => "Atualizações",
-            Self::Diagnostics => "Diagnóstico",
+            Self::LocalProfile => "profile",
+            Self::General => "general",
+            Self::Providers => "providers",
+            Self::Appearance => "appearance",
+            Self::Shortcuts => "shortcuts",
+            Self::Terminal => "terminal",
+            Self::History => "conversations",
+            Self::Notifications => "notifications",
+            Self::Updates => "updates",
+            Self::Diagnostics => "diagnostics",
         }
     }
 }
 
 const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
     (
-        "Agentes",
+        "agents",
         &[(
             SettingsPage::Providers,
             LucideIcon::Plug,
@@ -57,7 +57,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
         )],
     ),
     (
-        "Aplicativo",
+        "application",
         &[
             (
                 SettingsPage::LocalProfile,
@@ -185,9 +185,13 @@ impl Workspace {
                             );
                             let owner = owner.clone();
                             menu.item(PopupMenuItem::new(label).checked(choice == selected)
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     let _ = owner.update(cx, |this, cx| {
                                         this.layout.language = choice;
+                                        let language = Language::resolve(choice);
+                                        this.settings_search.update(cx, |input, cx| {
+                                            input.set_placeholder(translate(language, "searchSettings", None), window, cx);
+                                        });
                                         this.persist(cx);
                                     });
                                 }))
@@ -245,6 +249,7 @@ impl Workspace {
         self.terminal_font_picker = Some(picker);
     }
     pub(crate) fn settings_view(&self, page: SettingsPage, cx: &Context<Self>) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         let query = fold(self.settings_search.read(cx).value().trim());
         let provider_names = crate::provider::registry()
             .adapters()
@@ -262,12 +267,12 @@ impl Workspace {
                         } else {
                             ""
                         };
-                        let haystack = fold(&format!("{} {keywords} {names}", item.title()));
+                        let haystack = fold(&format!("{} {keywords} {names}", translate(language, item.title(), None)));
                         query.split_whitespace().all(|word| haystack.contains(word))
                     })
                     .map(|(item, icon, _)| {
                         let item = *item;
-                        navigation_button(item.title(), *icon, item.title())
+                        navigation_button(item.title(), *icon, translate(language, item.title(), None))
                             .selected(item == page)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if item == SettingsPage::History {
@@ -297,7 +302,7 @@ impl Workspace {
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_xs()
                                 .text_color(rgb(MUTED))
-                                .child(*heading),
+                                .child(translate(language, heading, None)),
                         )
                         .children(rows)
                 })
@@ -323,7 +328,7 @@ impl Workspace {
                     .border_r_1()
                     .border_color(rgb(BORDER))
                     .child(
-                        navigation_button("settings-back", LucideIcon::ArrowLeft, "Voltar ao app")
+                        navigation_button("settings-back", LucideIcon::ArrowLeft, translate(language, "backToApp", None))
                             .on_click(cx.listener(|this, _, window, cx| this.settings(window, cx))),
                     )
                     .child(Input::new(&self.settings_search))
@@ -364,7 +369,7 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(MUTED))
-                                    .child(format!("Configurações  /  {}", page.title())),
+                                    .child(format!("{}  /  {}", translate(language, "settings", None), translate(language, page.title(), None))),
                             )
                             .child(
                                 crate::ui::icon_control(
@@ -1722,12 +1727,13 @@ mod tests {
     }
 }
 
-fn navigation_button(id: &'static str, icon: LucideIcon, label: &'static str) -> Button {
+fn navigation_button(id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
     crate::ui::action_button(id)
         .ghost()
         .small()
         .w_full()
-        .accessibility_label(label)
+        .accessibility_label(label.clone())
         .child(
             div()
                 .w_full()
