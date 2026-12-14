@@ -140,11 +140,7 @@ impl Workspace {
                             .border_color(rgb(colors(cx).border))
                             .bg(rgb(colors(cx).chrome))
                             .shadow(crate::theme::Shadow::Lg.layers(cx))
-                            .child(
-                                Icon::default()
-                                    .path(LucideIcon::Feather.asset_path())
-                                    .size(px(40.)),
-                            ),
+                            .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(40.))),
                     )
                     .child(
                         div()

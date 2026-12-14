@@ -1,4 +1,5 @@
 mod accounts;
+mod app_icon;
 mod automatic_window;
 mod local_profile;
 mod assets;

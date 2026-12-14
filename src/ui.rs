@@ -316,6 +316,7 @@ impl Workspace {
                     .gap_2()
                     .h_full()
                     .px_2()
+                    .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(16.)))
                     .child(
                         div()
                             .text_sm()

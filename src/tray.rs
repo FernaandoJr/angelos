@@ -13,10 +13,14 @@ use tray_icon::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, WAIT_OBJECT_0},
+    System::LibraryLoader::GetModuleHandleW,
     System::Threading::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
     },
-    UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindowAsync},
+    UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, SW_HIDE, SW_SHOW,
+        SendMessageW, ShowWindowAsync, WM_SETICON,
+    },
 };
 
 use crate::{
@@ -60,6 +64,8 @@ pub(crate) fn request_activation() {
 }
 
 pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let selection = crate::app_icon::selected(workspace.read(cx).layout.app_icon);
+    apply_app_icon(selection, window, cx);
     let name = activation_name();
     let event = unsafe { CreateEventW(ptr::null(), 0, 0, name.as_ptr()) };
     if event.is_null() {
@@ -76,7 +82,7 @@ pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &m
     let open = MenuItem::new(translate(language, "trayOpen", None), true, None);
     let updates = MenuItem::new(translate(language, "checkForUpdates", None), true, None);
     let quit = MenuItem::new(translate(language, "trayQuit", None), true, None);
-    let icon = build_icon(&open, &updates, &quit)
+    let icon = build_icon(&open, &updates, &quit, selection)
         .map_err(|error| {
             diagnostics::event(
                 "tray.install_failed",
@@ -116,18 +122,58 @@ fn build_icon(
     open: &MenuItem,
     updates: &MenuItem,
     quit: &MenuItem,
+    selection: u8,
 ) -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let menu = Menu::new();
     menu.append_items(&[open, updates, &PredefinedMenuItem::separator(), quit])?;
-    let image = image::load_from_memory(include_bytes!("../assets/angelos-tray.png"))?.into_rgba8();
-    let (width, height) = image.dimensions();
-    let icon = Icon::from_rgba(image.into_raw(), width, height)?;
+    let icon = tray_image(selection)?;
     Ok(TrayIconBuilder::new()
         .with_icon(icon)
         .with_tooltip("Angelos")
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()?)
+}
+
+fn tray_image(selection: u8) -> Result<Icon, Box<dyn std::error::Error>> {
+    let image = image::load_from_memory(crate::app_icon::png(selection))?
+        .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
+    Ok(Icon::from_rgba(image.into_raw(), 32, 32)?)
+}
+
+pub(crate) fn apply_app_icon(selection: u8, window: &Window, cx: &App) {
+    if let Some(hwnd) = hwnd(window) {
+        // Shared handles are owned by Windows for the lifetime of the process.
+        unsafe {
+            let module = GetModuleHandleW(ptr::null());
+            if !module.is_null() {
+                for (kind, size) in [(ICON_SMALL, 16), (ICON_BIG, 32)] {
+                    let icon = LoadImageW(
+                        module,
+                        usize::from(crate::app_icon::resource_id(selection)) as *const u16,
+                        IMAGE_ICON,
+                        size,
+                        size,
+                        LR_SHARED | LR_DEFAULTSIZE,
+                    );
+                    if !icon.is_null() {
+                        SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(tray) = cx
+        .try_global::<DesktopTray>()
+        .and_then(|tray| tray.icon.as_ref())
+        && let Err(error) = tray_image(selection).and_then(|icon| Ok(tray.set_icon(Some(icon))?))
+    {
+        diagnostics::event(
+            "tray.icon_failed",
+            serde_json::json!({"error": error.to_string()}),
+        );
+    }
 }
 
 fn hwnd(window: &Window) -> Option<HWND> {

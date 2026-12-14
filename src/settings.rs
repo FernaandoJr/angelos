@@ -1421,6 +1421,56 @@ impl Workspace {
         self.apply_theme_choice(window, cx);
     }
 
+    fn set_app_icon(&mut self, id: Option<u8>, _window: &Window, cx: &mut Context<Self>) {
+        if self.layout.app_icon != id {
+            self.layout.app_icon = id;
+            #[cfg(windows)]
+            crate::tray::apply_app_icon(crate::app_icon::selected(self.layout.app_icon), _window, cx);
+            self.persist(cx);
+        }
+    }
+
+    fn app_icon_picker(&self, cx: &Context<Self>, language: Language) -> Div {
+        let choices: Vec<_> = crate::app_icon::GROUPS
+            .into_iter()
+            .flat_map(|(style, icons)| icons.iter().map(move |&(id, color)| (id, color, style)))
+            .collect();
+        let active_icon = crate::app_icon::selected(self.layout.app_icon);
+        let current = choices.iter().position(|&(id, _, _)| id == active_icon).unwrap_or(0);
+        let previous = (current + choices.len() - 1) % choices.len();
+        let next = (current + 1) % choices.len();
+        let (_, color, style) = choices[current];
+        let caption = format!("{} · {}", translate(language, color, None), translate(language, style, None));
+        let arrow = |id, icon: LucideIcon, key, choice| {
+            let label = translate(language, key, None);
+            crate::ui::icon_control(id, icon, label)
+                .ghost()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_app_icon(Some(choice), window, cx);
+                }))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appIcon", None)))
+            .child(div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(colors(cx).border))
+                .bg(rgb(colors(cx).surface))
+                .child(div().flex().items_center().gap_3()
+                    .child(arrow("app-icon-previous", LucideIcon::ChevronLeft, "appIconPrevious", choices[previous].0))
+                    .child(crate::app_icon::preview(active_icon, rems(3.75)))
+                    .child(arrow("app-icon-next", LucideIcon::ChevronRight, "appIconNext", choices[next].0)))
+                .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(caption)))
+    }
+
     fn appearance_picker(&self, cx: &Context<Self>, language: Language) -> Div {
         div()
             .flex()
@@ -1652,6 +1702,7 @@ impl Workspace {
                             })),
                     ),
                 )
+                .child(self.app_icon_picker(cx, language))
                 .into_any_element(),
             SettingsPage::Terminal => section(crate::i18n::message!(language, "terminal"))
                 .child(setting_row(

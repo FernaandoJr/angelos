@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## v0.4.1
+
+Angelos has a new logo and a built-in app icon picker.
+
+### Added
+
+- **App icon picker.** Open Settings > Appearance and use the carousel at the bottom to browse 35 icons across Default, Glass, Normal, and Dark styles. The black-background icon is the default, and the light-background version is available beside it. Angelos remembers the selected icon across restarts.
+
+### Improved
+
+- **Angelos branding.** The welcome screen, title bar, and repository banner use the new mark. On Windows, the selection also updates the running window and system tray. The Windows executable and installer use the black-background icon by default. On Linux, the selection applies inside the app.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
+
 ## v0.4.0
 
 Angelos can keep your Windows workspace running in the system tray after you close its window.

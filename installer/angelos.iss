@@ -10,6 +10,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputBaseFilename=Angelos-{#AppVersion}-Setup
 WizardStyle=modern
+SetupIconFile=..\assets\angelos.ico
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayIcon={app}\angelos.exe
