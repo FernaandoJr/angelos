@@ -538,3 +538,7 @@ incompatibleProjectCatalog = La versione del catalogo dei progetti è incompatib
 
 terminalLinkBrowser = Browser di sistema
 terminalLinkCtrlClick = Ctrl+clic
+
+freePlan = Gratuito
+shortDaysAndHours = { $days } g { $hours } h
+shortHoursAndMinutes = { $hours } h { $minutes } m

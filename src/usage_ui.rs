@@ -300,10 +300,10 @@ impl Workspace {
         let plan = identity.and_then(|identity| identity.plan_type.as_deref());
         let caption = match (email, plan) {
             (Some(email), Some(plan)) if !email.eq_ignore_ascii_case(&account.name) => {
-                format!("{email} / {}", plan_label(plan))
+                format!("{email} / {}", plan_label(language, plan))
             }
             (Some(email), None) if !email.eq_ignore_ascii_case(&account.name) => email.to_owned(),
-            (_, Some(plan)) => plan_label(plan),
+            (_, Some(plan)) => plan_label(language, plan),
             _ => String::new(),
         };
         let stale = data.is_some_and(|usage| usage.error.is_some())
@@ -461,7 +461,11 @@ fn usage_color(used: i32, stale: bool) -> u32 {
 
 const LIMIT_COLUMN: Rems = rems(5.75);
 
-fn plan_label(plan: &str) -> String {
+fn plan_label(language: Language, plan: &str) -> String {
+    if plan.eq_ignore_ascii_case("free") {
+        return message!(language, "freePlan");
+    }
+
     let mut chars = plan.chars();
     match chars.next() {
         Some(initial) => format!("{}{}", initial.to_uppercase(), chars.as_str()),
@@ -546,10 +550,9 @@ fn short_duration(language: Language, seconds: u64) -> String {
         if hours == 0 {
             message!(language, "shortDays", count = days)
         } else {
-            format!(
-                "{} {}",
-                message!(language, "shortDays", count = days),
-                message!(language, "shortHours", count = hours)
+            message!(
+                language, "shortDaysAndHours",
+                days = days, hours = hours,
             )
         }
     } else if hours > 0 {
@@ -557,10 +560,9 @@ fn short_duration(language: Language, seconds: u64) -> String {
         if minutes == 0 {
             message!(language, "shortHours", count = hours)
         } else {
-            format!(
-                "{} {}",
-                message!(language, "shortHours", count = hours),
-                message!(language, "shortMinutes", count = minutes)
+            message!(
+                language, "shortHoursAndMinutes",
+                hours = hours, minutes = minutes,
             )
         }
     } else {
