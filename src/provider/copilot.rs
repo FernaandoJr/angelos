@@ -145,7 +145,9 @@ impl ProviderAdapter for Copilot {
             .arg(configuration);
         acp::session::open_terminal(request, terminal, |_, saved| {
             let id = match saved {
-                Some(id) => Uuid::parse_str(id).map_err(io::Error::other)?,
+                Some(id) => Uuid::parse_str(id).map_err(|_| {
+                    crate::i18n::io_message(io::ErrorKind::Other, "copilotInvalidConversation")
+                })?,
                 None => Uuid::new_v4(),
             };
             let id = id.to_string();

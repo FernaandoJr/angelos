@@ -521,6 +521,7 @@ activityUnavailable = Activité indisponible.
 
 opencodeStartupTimeout = Le serveur OpenCode n’a pas démarré.
 opencodeVersionRequired = Ce connecteur nécessite OpenCode 1.x.
+copilotInvalidConversation = Identifiant de conversation GitHub Copilot invalide.
 opencodeInvalidConversation = Identifiant de conversation OpenCode invalide.
 opencodeUnexpectedConversation = OpenCode a renvoyé une autre conversation.
 opencodeInvalidAddress = Adresse locale OpenCode invalide.
