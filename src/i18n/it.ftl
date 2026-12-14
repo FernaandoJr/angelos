@@ -500,3 +500,9 @@ cliVersionCheckFailed = La CLI è stata trovata, ma non ha risposto al controllo
 
 installerTempFileFailed = Impossibile creare un file temporaneo per il programma di installazione. { $detail }
 installerExitFailed = Il programma di installazione è terminato con { $detail }.
+
+cliManagedLogin = Accesso gestito dalla CLI
+profileSignedIn = Accesso effettuato
+profileSignedOut = Accesso non effettuato
+profileCliVersionUnavailable = Impossibile determinare la versione della CLI di { $provider }.
+profileVersionAndStatus = { $version } · { $status }

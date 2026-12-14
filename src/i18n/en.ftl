@@ -500,3 +500,9 @@ cliVersionCheckFailed = The CLI was found, but did not respond to the version ch
 
 installerTempFileFailed = Could not create a temporary installer file. { $detail }
 installerExitFailed = The installer exited with { $detail }.
+
+cliManagedLogin = Sign-in managed by the CLI
+profileSignedIn = Signed in
+profileSignedOut = Signed out
+profileCliVersionUnavailable = Could not determine the { $provider } CLI version.
+profileVersionAndStatus = { $version } · { $status }

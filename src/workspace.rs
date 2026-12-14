@@ -178,7 +178,7 @@ pub(crate) struct Workspace {
     pub(crate) local_profile_error: Option<crate::local_profile::ProfileError>,
     pub(crate) update_check: UpdateCheck,
     pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
-    pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
+    pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<Result<ProfileHealth, UiError>>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
     usage_poll_running: bool,
@@ -1804,7 +1804,7 @@ impl Workspace {
                     json!({"profile": id, "ok": result.is_ok()}),
                 );
                 this.profile_checks
-                    .insert(id, Some(result.unwrap_or_else(|error| error.to_string())));
+                    .insert(id, Some(result.map_err(UiError::from)));
                 cx.notify();
             });
         })
@@ -3095,7 +3095,7 @@ impl Workspace {
                     if this.usage_poll_running
                         || matches!(this.agents.get(&id), Some(AgentState::Starting { .. }))
                         || this.browser_logins.get(&id) == Some(&None)
-                        || this.profile_checks.get(&id) == Some(&None)
+                        || this.profile_checks.get(&id).is_some_and(Option::is_none)
                         || this.usage_schedule_running.contains(&id)
                     {
                         return None;
@@ -3627,15 +3627,38 @@ fn list_conversations(
         .list_conversations(home, checkout)
 }
 
-fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<String> {
-    let adapter = provider::registry().resolve(provider)?;
-    let version = adapter.detect()?.version.ok_or_else(|| io::Error::other(format!("Não foi possível identificar a versão do {}.", adapter.name())))?;
-    if !adapter.support(Capability::SignIn).is_supported() {
-        return Ok(format!("{version} · Login gerenciado pela CLI"));
+pub(crate) struct ProfileHealth {
+    version: String,
+    login: Option<provider::LoginState>,
+}
+
+impl ProfileHealth {
+    pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
+        use crate::i18n::{message, translate};
+
+        let status = match self.login {
+            None => "cliManagedLogin",
+            Some(provider::LoginState::LoggedIn) => "profileSignedIn",
+            Some(provider::LoginState::LoggedOut) => "profileSignedOut",
+        };
+        message!(language, "profileVersionAndStatus",
+            version = self.version.as_str(),
+            status = translate(language, status, None),
+        )
     }
-    let login = match adapter.login_state(home)? {
-        provider::LoginState::LoggedIn => "Login ativo",
-        provider::LoginState::LoggedOut => "Login indisponível",
-    };
-    Ok(format!("{version} · {login}"))
+}
+
+fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<ProfileHealth> {
+    let adapter = provider::registry().resolve(provider)?;
+    let version = adapter.detect()?.version.ok_or_else(|| {
+        io::Error::other(UiError::with_arg(
+            "profileCliVersionUnavailable",
+            "provider",
+            adapter.name().to_owned(),
+        ))
+    })?;
+    let login = adapter.support(Capability::SignIn).is_supported()
+        .then(|| adapter.login_state(home))
+        .transpose()?;
+    Ok(ProfileHealth { version, login })
 }

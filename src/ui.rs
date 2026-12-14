@@ -2256,7 +2256,11 @@ impl Workspace {
                         message!(language, "testProfile"),
                     )
                     .tooltip(check.map_or_else(|| message!(language, "testProfile"), |result| {
-                        result.clone().unwrap_or_else(|| message!(language, "checkingProfile"))
+                        match result {
+                            None => message!(language, "checkingProfile"),
+                            Some(Ok(health)) => health.localized(language),
+                            Some(Err(error)) => error.localized(language),
+                        }
                     }))
                     .flex_shrink_0()
                     .on_click(cx.listener(move |this, _, window, cx| {
