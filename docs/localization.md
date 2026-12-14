@@ -20,6 +20,8 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 
 ## Verification
 
+- At commit `5c5d00e`, Windows passed 106 unit tests and six MCP integration tests. Linux via WSL passed 105 unit tests and six MCP integration tests. On Windows, Cargo used a separate artifact directory for integration tests because the desktop application was running.
+
 - The Linux desktop executable reported invalid startup arguments in Spanish with an `es_ES.UTF-8` system locale and in English with unsupported `de_DE.UTF-8`. Both invocations used temporary app data and exited with status 1.
 
 - At commit `077da0d`, `cargo test --locked` passed on Windows (106 unit tests and six MCP integration tests) and Linux via WSL (105 unit tests and six MCP integration tests).
