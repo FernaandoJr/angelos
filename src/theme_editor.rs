@@ -65,14 +65,6 @@ impl Workspace {
                             .flex()
                             .gap_2()
                             .child(
-                                action_button("theme-create-ai")
-                                    .label(t(language, "themeAiCreate"))
-                                    .icon(Icon::default().path(LucideIcon::Sparkles.asset_path()))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_theme_request(None, window, cx)
-                                    })),
-                            )
-                            .child(
                                 action_button("theme-import")
                                     .label(t(language, "themeImport"))
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -82,6 +74,7 @@ impl Workspace {
                             .child(
                                 action_button("theme-create")
                                     .label(t(language, "themeCreateAction"))
+                                    .icon(Icon::default().path(LucideIcon::Plus.asset_path()))
                                     .primary()
                                     .dropdown_menu(move |menu, _, _| {
                                         [Appearance::Light, Appearance::Dark].into_iter().fold(
@@ -90,6 +83,13 @@ impl Workspace {
                                                 let owner = owner.clone();
                                                 menu.item(
                                                     PopupMenuItem::new(t(language, base.label()))
+                                                        .icon(Icon::default().path(
+                                                            if base == Appearance::Light {
+                                                                LucideIcon::Sun.asset_path()
+                                                            } else {
+                                                                LucideIcon::Moon.asset_path()
+                                                            },
+                                                        ))
                                                         .on_click(move |_, window, cx| {
                                                             let _ = owner.update(cx, |this, cx| {
                                                                 let name = this.next_theme_name(
@@ -898,17 +898,29 @@ impl Render for ThemeEditor {
                         })),
                     )
                     .child(
-                        control("theme-refine-ai", language, "themeAiRefine").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                let mut seed = this.file(cx, false);
-                                if !ThemeFile::valid_name(&seed.name) {
-                                    seed.name = this.original.name.clone();
-                                }
-                                let _ = this.owner.update(cx, |workspace, cx| {
-                                    workspace.open_theme_request(Some(seed), window, cx);
-                                });
-                            }),
-                        ),
+                        control(
+                            "theme-editor-ai",
+                            language,
+                            if self.id.is_some() || self.proposal.is_some() {
+                                "themeAiRefine"
+                            } else {
+                                "themeAiCreate"
+                            },
+                        )
+                        .icon(Icon::default().path(LucideIcon::Sparkles.asset_path()))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let mut seed = this.file(cx, false);
+                            if !ThemeFile::valid_name(&seed.name) {
+                                seed.name = this.original.name.clone();
+                            }
+                            let _ = this.owner.update(cx, |workspace, cx| {
+                                let revising = this.id.is_some()
+                                    || this.proposal.is_some()
+                                    || !seed.colors.is_empty()
+                                    || seed.terminal.is_some();
+                                workspace.open_theme_request(seed, revising, window, cx);
+                            });
+                        })),
                     )
                     .child(
                         div()

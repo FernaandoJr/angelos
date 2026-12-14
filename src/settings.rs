@@ -1430,6 +1430,7 @@ impl Workspace {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appTheme", None)))
             .child(
                 TabBar::new("appearance-mode")
+                    .self_start()
                     .segmented()
                     .last_empty_space(div())
                     .children(Appearance::MODES.map(|mode| {

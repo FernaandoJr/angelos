@@ -186,7 +186,8 @@ impl Workspace {
 
     pub(crate) fn open_theme_request(
         &self,
-        seed: Option<ThemeFile>,
+        seed: ThemeFile,
+        revising: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -198,7 +199,9 @@ impl Workspace {
             .collect();
         let language = Language::resolve(self.layout.language);
         let owner = cx.weak_entity();
-        let revising = seed.is_some();
+        let base = Some(seed.base);
+        let terminal = seed.terminal.is_some();
+        let seed = revising.then_some(seed);
         let editor = cx.new(|cx| {
             let brief = cx.new(|cx| {
                 TextareaState::new(window, cx).placeholder(t(language, "themeAiExample"))
@@ -208,8 +211,8 @@ impl Workspace {
                 owner,
                 language,
                 brief,
-                base: seed.as_ref().map(|theme| theme.base),
-                terminal: seed.as_ref().is_some_and(|theme| theme.terminal.is_some()),
+                base,
+                terminal,
                 seed,
                 selected: (accounts.len() == 1).then(|| accounts[0].id.clone()),
                 accounts,
@@ -368,6 +371,10 @@ impl ThemeBrief {
                             cx.write_to_clipboard(ClipboardItem::new_string(manual));
                             workspace.open_agent(account_id, window, cx);
                             if request.seed.is_none() {
+                                window.close_dialog(cx);
+                                if workspace.theme_preview.take().is_some() {
+                                    workspace.refresh_theme(window, cx);
+                                }
                                 workspace.settings_page = None;
                             }
                             window.push_notification(
@@ -481,15 +488,9 @@ impl Render for ThemeBrief {
                                     picked_base.map_or("themeAiAutoBase", Appearance::label),
                                 ))
                                 .dropdown_menu(move |menu, _, _| {
-                                    [
-                                        None,
-                                        Some(Appearance::Light),
-                                        Some(Appearance::Dark),
-                                    ]
-                                    .into_iter()
-                                    .fold(
-                                        menu,
-                                        |menu, choice| {
+                                    [None, Some(Appearance::Light), Some(Appearance::Dark)]
+                                        .into_iter()
+                                        .fold(menu, |menu, choice| {
                                             let owner = owner.clone();
                                             menu.item(
                                                 PopupMenuItem::new(t(
@@ -507,8 +508,7 @@ impl Render for ThemeBrief {
                                                     });
                                                 }),
                                             )
-                                        },
-                                    )
+                                        })
                                 }),
                         )
                     }),
