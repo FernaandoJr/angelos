@@ -1,0 +1,20 @@
+# Desktop localization
+
+Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
+
+## Implementation plan
+
+1. Add an embedded catalog for each supported locale: English, Brazilian Portuguese, French, Italian, and Spanish. Keep message keys flat under `common`. Choose a Rust message formatter with named parameters and locale-aware plural selection. English is the fallback catalog.
+2. Introduce a persisted language preference with a system-default option. Normalize system locale identifiers, resolve supported regional variants to the corresponding catalog, and fall back to English for unsupported locales. Changes refresh rendered views and GPUI component translations without recreating the window, terminals, or agent sessions.
+3. Migrate interface text by surface: shell navigation and onboarding, Settings and providers, dialogs and projects, usage and terminal controls, then notifications and validation. Keep structured errors translatable at the presentation boundary. Preserve CLI output, conversation content, paths, branch names, and external diagnostics verbatim when displayed as details.
+4. Localize dates, numbers, durations, and count-dependent messages where displayed. Pass names and other dynamic data as named arguments. Include accessibility names, placeholders, empty states, and tooltip text in the audit.
+5. Document catalog conventions and the process for adding a message. Add validation for key parity, malformed message patterns, mismatched named parameters, and missing plural fallbacks.
+
+## Verification
+
+- Exercise system-default selection, unsupported locale fallback, and restart persistence for each explicit language.
+- Switch languages with open tabs and a live agent. Verify that tab identity, terminal state, and provider session IDs survive.
+- Review provider settings, account dialogs, workspace creation, usage, and errors in every language on Windows and Linux. Check long French labels, Brazilian Portuguese accents, and singular and plural cases.
+- Audit Rust UI, dialogs, tray or notifications, component labels, and generated UI messages for hardcoded copy before closing the issue.
+
+This branch starts from the v0.1.0 development baseline. The release tag and packaging workflow are independent of this work.
