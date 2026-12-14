@@ -341,6 +341,7 @@ impl Workspace {
         let selected_project = layout
             .selected_project
             .filter(|id| projects.iter().any(|project| project.id == *id));
+        let language = crate::i18n::Language::resolve(layout.language);
         let entity = cx.new(|cx| {
             cx.observe(&history_search, |_, _, cx| cx.notify()).detach();
             cx.observe(&settings_search, |_, _, cx| cx.notify())
@@ -425,10 +426,10 @@ impl Workspace {
                 tabs,
                 active,
                 agents: Default::default(),
-                snippet_name: cx.new(|cx| InputState::new(window, cx).placeholder("Nome")),
+                snippet_name: cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::message!(language, "snippetName"))),
                 snippet_text: cx.new(|cx| {
                     TextareaState::new(window, cx)
-                        .placeholder("Comando ou prompt")
+                        .placeholder(crate::i18n::message!(language, "commandOrPrompt"))
                         .auto_grow(2, 6)
                 }),
                 snippet_project_only: false,

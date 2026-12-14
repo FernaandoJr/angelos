@@ -192,6 +192,12 @@ impl Workspace {
                                         this.settings_search.update(cx, |input, cx| {
                                             input.set_placeholder(translate(language, "searchSettings", None), window, cx);
                                         });
+                                        this.snippet_name.update(cx, |input, cx| {
+                                            input.set_placeholder(translate(language, "snippetName", None), window, cx);
+                                        });
+                                        this.snippet_text.update(cx, |input, cx| {
+                                            input.set_placeholder(translate(language, "commandOrPrompt", None), window, cx);
+                                        });
                                         this.persist(cx);
                                     });
                                 }))
@@ -724,12 +730,13 @@ impl Workspace {
     }
 
     fn terminal_snippets(&self, cx: &Context<Self>) -> Div {
-        section("Comandos e prompts rápidos")
+        let language = Language::resolve(self.layout.language);
+        section(crate::i18n::message!(language, "terminalSnippets"))
             .child(
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("Insira um texto salvo pelo menu do terminal. Revise antes de enviar."),
+                    .child(crate::i18n::message!(language, "terminalSnippetsHelp")),
             )
             .child(Input::new(&self.snippet_name))
             .child(Textarea::new(&self.snippet_text))
@@ -742,9 +749,9 @@ impl Workspace {
                         row.child(
                             crate::ui::action_button("snippet-scope")
                                 .label(if self.snippet_project_only {
-                                    "Este projeto"
+                                    crate::i18n::message!(language, "thisProject")
                                 } else {
-                                    "Global"
+                                    crate::i18n::message!(language, "globalScope")
                                 })
                                 .small()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -755,7 +762,7 @@ impl Workspace {
                     })
                     .child(
                         crate::ui::action_button("save-terminal-snippet")
-                            .label("Adicionar")
+                            .label(crate::i18n::message!(language, "add"))
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let label = this.snippet_name.read(cx).value().trim().to_owned();
@@ -784,13 +791,13 @@ impl Workspace {
             .children(self.layout.terminal_snippets.iter().map(|item| {
                 let id = item.id;
                 let scope = item.project.map_or_else(
-                    || "Global".to_owned(),
+                    || crate::i18n::message!(language, "globalScope"),
                     |project| {
                         self.projects
                             .iter()
                             .find(|item| item.id == project)
                             .map_or_else(
-                                || "Projeto indisponível".to_owned(),
+                                || crate::i18n::message!(language, "projectUnavailable"),
                                 |item| item.name.clone(),
                             )
                     },
@@ -800,7 +807,7 @@ impl Workspace {
                         ElementId::from("remove-snippet"),
                         SharedString::from(id.to_string()),
                     ))
-                    .label("Remover")
+                    .label(crate::i18n::message!(language, "remove"))
                     .small()
                     .ghost()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1447,10 +1454,10 @@ impl Workspace {
                 Language::resolve(self.layout.language), "appearance", None,
             ))
                 .child(self.language_setting(cx))
-                .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
-                    .child(zoom_number_input(&self.ui_zoom_input, "Zoom da interface")))
+                .child(setting_row(crate::i18n::message!(language, "interfaceZoom"), crate::i18n::message!(language, "interfaceZoomHelp"))
+                    .child(zoom_number_input(&self.ui_zoom_input, crate::i18n::message!(language, "interfaceZoom"))))
                 .child(
-                    setting_row("Indicador de uso", "Mostrar o uso dos agentes no rodapé.")
+                    setting_row(crate::i18n::message!(language, "usageIndicator"), crate::i18n::message!(language, "usageIndicatorHelp"))
                         .child(
                             choice("toggle-status-usage", !self.layout.hide_usage_bar).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1462,18 +1469,18 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
-                        "Percentual de uso",
-                        "Escolha como apresentar os limites informados pelos provedores.",
+                        crate::i18n::message!(language, "usagePercentage"),
+                        crate::i18n::message!(language, "usagePercentageHelp"),
                     )
                     .child(
                         div().flex().gap_1().children(
                             [
-                                ("Restante", UsageDisplay::Remaining),
-                                ("Usado", UsageDisplay::Used),
+                                (crate::i18n::message!(language, "remainingQuota"), UsageDisplay::Remaining),
+                                (crate::i18n::message!(language, "usedQuota"), UsageDisplay::Used),
                             ]
                             .into_iter()
                             .map(|(label, mode)| {
-                                crate::ui::action_button(label)
+                                crate::ui::action_button(("settings-usage-display", usize::from(mode == UsageDisplay::Used)))
                                     .label(label)
                                     .ghost()
                                     .small()
@@ -1487,10 +1494,10 @@ impl Workspace {
                     ),
                 )
                 .into_any_element(),
-            SettingsPage::Terminal => section("Terminal")
+            SettingsPage::Terminal => section(crate::i18n::message!(language, "terminal"))
                 .when(cfg!(windows), |section| {
                     section.child(
-                        setting_row("Shell padrão", "Usado ao abrir um terminal avulso.").child(
+                        setting_row(crate::i18n::message!(language, "defaultShell"), crate::i18n::message!(language, "defaultShellHelp")).child(
                             div().flex().gap_1().children(
                                 [("PowerShell", false), ("CMD", true)].into_iter().map(
                                     |(label, cmd)| {
@@ -1511,25 +1518,25 @@ impl Workspace {
                 })
                 .child(
                     setting_row(
-                        "Fonte do terminal",
-                        "Escolha uma fonte instalada no seu sistema.",
+                        crate::i18n::message!(language, "terminalFont"),
+                        crate::i18n::message!(language, "terminalFontHelp"),
                     )
                     .children(self.terminal_font_picker.iter().map(|picker| {
                         div().w(crate::theme::ui_rem(225.)).child(
                             Select::new(picker)
                                 .id("terminal-font-family")
-                                .accessibility_label("Fonte do terminal")
+                                .accessibility_label(crate::i18n::message!(language, "terminalFont"))
                                 .placeholder(self.terminal_view_style(cx).font_family)
-                                .search_placeholder("Buscar fontes instaladas"),
+                                .search_placeholder(crate::i18n::message!(language, "searchInstalledFonts")),
                         )
                     })),
                 )
                 .child(
                     setting_row(
-                        "Zoom do terminal",
-                        "Ajusta a escala dos terminais. Com um painel em foco, Ctrl +, Ctrl − e Ctrl 0 ajustam apenas aquele painel.",
+                        crate::i18n::message!(language, "terminalZoom"),
+                        crate::i18n::message!(language, "terminalZoomHelp"),
                     )
-                    .child(zoom_number_input(&self.terminal_zoom_input, "Zoom do terminal")),
+                    .child(zoom_number_input(&self.terminal_zoom_input, crate::i18n::message!(language, "terminalZoom"))),
                 )
                 .child({
                     let style = self.terminal_view_style(cx);
@@ -1543,20 +1550,20 @@ impl Workspace {
                             div().size(px(14.)).rounded_sm().bg(rgb(color))
                         })))
                 })
-                .child(setting_row("Ao clicar em um link", "Ctrl+clique abre direto no navegador.")
+                .child(setting_row(crate::i18n::message!(language, "terminalLinkClick"), crate::i18n::message!(language, "terminalLinkClickHelp"))
                     .child(div().flex().flex_wrap().gap_1().children([
-                        ("Mostrar opções", crate::accounts::TerminalLinkClick::Menu),
-                        ("Abrir direto", crate::accounts::TerminalLinkClick::Open),
-                        ("Exigir Ctrl", crate::accounts::TerminalLinkClick::Modifier),
+                        (crate::i18n::message!(language, "showLinkOptions"), crate::accounts::TerminalLinkClick::Menu),
+                        (crate::i18n::message!(language, "openLinkDirectly"), crate::accounts::TerminalLinkClick::Open),
+                        (crate::i18n::message!(language, "requireCtrl"), crate::accounts::TerminalLinkClick::Modifier),
                     ].into_iter().map(|(label, mode)| {
-                        crate::ui::action_button(label).small().ghost().label(label)
+                        crate::ui::action_button(("settings-terminal-link-click", mode as usize)).small().ghost().label(label)
                             .selected(self.layout.terminal_link_click == mode)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.layout.terminal_link_click = mode;
                                 this.apply_terminal_preferences(cx);
                             }))
                     }))))
-                .child(setting_row("Clipboard do terminal (OSC 52)", "Permite que programas no terminal copiem texto para o sistema.")
+                .child(setting_row(crate::i18n::message!(language, "terminalClipboard"), crate::i18n::message!(language, "terminalClipboardHelp"))
                     .child(choice("terminal-osc52", self.layout.terminal_clipboard_writes)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.terminal_clipboard_writes = !this.layout.terminal_clipboard_writes;
@@ -1670,7 +1677,7 @@ fn section(title: impl Into<SharedString>) -> Div {
     )
 }
 
-fn zoom_number_input(input: &Entity<InputState>, label: &'static str) -> Div {
+fn zoom_number_input(input: &Entity<InputState>, label: impl Into<SharedString>) -> Div {
     div()
         .w(crate::theme::ui_rem(112.))
         .flex_shrink_0()
