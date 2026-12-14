@@ -1747,6 +1747,8 @@ impl Workspace {
 
 fn language_option(language: Option<Language>, label: String) -> Div {
     div()
+        .w_full()
+        .cursor_pointer()
         .flex()
         .items_center()
         .gap_2()
