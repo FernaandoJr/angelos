@@ -1,4 +1,14 @@
-use std::{fs, process::Command};
+use std::{fs, path::Path, process::Command};
+
+fn invalid_startup(data: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_angelos"));
+    command
+        .env("LOCALAPPDATA", data)
+        .env("XDG_DATA_HOME", data)
+        .arg(data)
+        .arg(data);
+    command
+}
 
 #[test]
 fn startup_validation_uses_the_saved_language() -> Result<(), Box<dyn std::error::Error>> {
@@ -19,15 +29,38 @@ fn startup_validation_uses_the_saved_language() -> Result<(), Box<dyn std::error
             accounts.join("workspace.json"),
             serde_json::to_vec(&serde_json::json!({ "language": language }))?,
         )?;
-        let output = Command::new(env!("CARGO_BIN_EXE_angelos"))
-            .env("LOCALAPPDATA", data.path())
-            .env("XDG_DATA_HOME", data.path())
-            .arg(data.path())
-            .arg(data.path())
-            .output()?;
+        let output = invalid_startup(data.path()).output()?;
         let stderr = String::from_utf8(output.stderr)?;
         assert_eq!(output.status.code(), Some(1), "{language}: {stderr}");
         assert!(stderr.contains(expected), "{language}: {stderr}");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn startup_validation_resolves_system_language_without_a_saved_preference()
+-> Result<(), Box<dyn std::error::Error>> {
+    let data = tempfile::tempdir()?;
+    for (locale, expected) in [
+        (
+            "es_ES.UTF-8",
+            "Indica hasta dos carpetas de Codex distintas.",
+        ),
+        (
+            "de_DE.UTF-8",
+            "Specify up to two distinct Codex directories.",
+        ),
+    ] {
+        let output = invalid_startup(data.path())
+            .env_remove("LANGUAGE")
+            .env("LC_ALL", locale)
+            .env("LC_MESSAGES", locale)
+            .env("LANG", locale)
+            .output()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(1), "{locale}: {stderr}");
+        assert!(stderr.contains(expected), "{locale}: {stderr}");
     }
     Ok(())
 }
