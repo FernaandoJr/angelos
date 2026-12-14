@@ -1,0 +1,292 @@
+//! Grok Build unified CLI. Native sign-in and local provider state stay in GROK_HOME.
+
+use std::{ffi::OsStr, io, path::Path, process::Command};
+
+use gpui_terminal::PtyCommand;
+
+use super::{acp, *};
+
+mod mcp;
+mod usage;
+
+const ID: ProviderId = ProviderId::from_static("grok-build");
+const PROGRAM: &str = if cfg!(windows) { "grok.exe" } else { "grok" };
+
+pub(super) struct Grok;
+
+impl ProviderAdapter for Grok {
+    fn id(&self) -> ProviderId {
+        ID
+    }
+    fn name(&self) -> &'static str {
+        "Grok Build"
+    }
+
+    fn description(&self) -> &'static str {
+        "Prévia para a CLI unificada do Grok Build 2.x. Cada perfil usa seu próprio GROK_HOME e faz login no navegador."
+    }
+
+    fn icon(&self) -> IconSource {
+        IconSource {
+            path: "icons/angelos-grok.svg",
+            bytes: Some(include_bytes!("../../assets/grok.svg")),
+        }
+    }
+
+    fn executable(&self) -> &'static str {
+        PROGRAM
+    }
+
+    fn support(&self, action: Capability) -> Support {
+        match action {
+            Capability::SignIn
+            | Capability::ResumeConversation
+            | Capability::Usage
+            | Capability::McpTools => Support::Supported,
+            Capability::AutomaticUsageWindow => {
+                Support::Unsupported("a janela automática do Grok ainda está em validação")
+            }
+            _ => Support::Unsupported("o conector do Grok ainda não oferece este recurso"),
+        }
+    }
+
+    fn login_command(&self, home: &Path, program: &Path) -> Result<Command, Unavailable> {
+        let mut command = profile_command(program, home);
+        command.args(["login", "--oauth"]);
+        Ok(command)
+    }
+
+    fn login_state(&self, home: &Path) -> io::Result<LoginState> {
+        parse_identity(&usage::profile_output(&self.locate()?, home, "about")?)
+    }
+
+    fn usage(&self) -> Option<&dyn UsageSource> {
+        Some(&usage::GrokUsage)
+    }
+
+    fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
+        let mut command = PtyCommand::new(program);
+        for key in inherited_overrides() {
+            command = command.env_remove(key);
+        }
+        for (key, value) in profile_environment(home) {
+            command = command.env(key, value);
+        }
+        command
+    }
+
+    fn start_session(
+        &self,
+        request: SessionRequest<'_>,
+        program: &Path,
+    ) -> io::Result<Box<dyn AgentSession>> {
+        let home = &request.account.home;
+        let executable = request.executable;
+        let mut command = profile_command(program, home);
+        command.arg("acp");
+        let terminal = self.interactive_terminal(home, program);
+        let session =
+            acp::session::open(request, command, terminal, "--resume", |initialization| {
+                if initialization.agent_capabilities.load_session
+                    && initialization
+                        .auth_methods
+                        .iter()
+                        .any(|method| method.id == "grok.com")
+                {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Este conector requer a CLI unificada do Grok com ACP.",
+                    ))
+                }
+            })?;
+        mcp::configure(program, home, executable, &crate::platform::data_dir()?)?;
+        Ok(session)
+    }
+}
+
+fn profile_command(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    for key in inherited_overrides() {
+        command.env_remove(key);
+    }
+    command.envs(profile_environment(home));
+    command
+}
+
+fn profile_environment(home: &Path) -> [(&'static str, &OsStr); 4] {
+    [
+        ("GROK_HOME", home.as_os_str()),
+        ("GROK_DISABLE_AUTOUPDATER", OsStr::new("1")),
+        ("GROK_CLAUDE_MCPS_ENABLED", OsStr::new("0")),
+        ("GROK_CURSOR_MCPS_ENABLED", OsStr::new("0")),
+    ]
+}
+
+fn inherited_overrides() -> impl Iterator<Item = std::ffi::OsString> {
+    std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| is_override(key))
+}
+
+fn is_override(key: &OsStr) -> bool {
+    let key = key.to_string_lossy().to_ascii_uppercase();
+    key.starts_with("XAI_")
+        || key.starts_with("GROK_")
+        || key.starts_with("CURSOR_")
+        || matches!(
+            key.as_str(),
+            "OPENAI_API_KEY"
+                | "ANTHROPIC_API_KEY"
+                | "GEMINI_API_KEY"
+                | "GOOGLE_API_KEY"
+                | "OPENROUTER_API_KEY"
+                | "ANTHROPIC_AUTH_TOKEN"
+                | "CLAUDE_CODE_OAUTH_TOKEN"
+        )
+}
+
+fn parse_identity(stdout: &[u8]) -> io::Result<LoginState> {
+    let about: serde_json::Value = serde_json::from_slice(stdout)?;
+    match &about["userEmail"] {
+        serde_json::Value::String(address) if !address.trim().is_empty() => {
+            Ok(LoginState::LoggedIn)
+        }
+        serde_json::Value::Null if about.get("userEmail").is_some() => Ok(LoginState::LoggedOut),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Estado do login do Grok inválido.",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profile_login_uses_native_browser_flow_and_structured_identity() -> io::Result<()> {
+        let program = Path::new(PROGRAM);
+        let home = Path::new("/profiles/grok");
+        let command = Grok.login_command(home, program).unwrap();
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["login", "--oauth"]);
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "GROK_HOME" && value == Some(home.as_os_str()))
+        );
+        for name in [
+            "XAI_API_KEY",
+            "grok_home",
+            "GROK_LEADER_SOCKET",
+            "CURSOR_API_KEY",
+        ] {
+            assert!(is_override(OsStr::new(name)));
+        }
+        assert_eq!(
+            parse_identity(br#"{"userEmail":null}"#)?,
+            LoginState::LoggedOut
+        );
+        assert_eq!(
+            parse_identity(br#"{"userEmail":"example@example.invalid"}"#)?,
+            LoginState::LoggedIn
+        );
+        assert!(parse_identity(br#"{}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the native Grok Build binary named by ANGELOS_TEST_GROK"]
+    fn native_isolated_profile_reports_logged_out_and_requires_authentication() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let program = PathBuf::from(std::env::var_os("ANGELOS_TEST_GROK").ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "ANGELOS_TEST_GROK is required")
+        })?);
+        let account = crate::accounts::create_account(
+            &Registry::builtin(),
+            fixture.path(),
+            &ID,
+            "Grok probe",
+        )?;
+        let output = profile_command(&program, &account.home)
+            .args(["about", "--json"])
+            .output()?;
+        assert!(output.status.success());
+        assert_eq!(parse_identity(&output.stdout)?, LoginState::LoggedOut);
+        let request = SessionRequest {
+            account: &account,
+            conversation: None,
+            checkout: Some(CheckoutRequest {
+                path: fixture.path(),
+                id: uuid::Uuid::new_v4(),
+                previous: &[],
+            }),
+            executable: Path::new("angelos"),
+        };
+        let error = Grok
+            .start_session(request, &program)
+            .err()
+            .expect("unauthenticated profile must be rejected");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a disposable Grok profile authorized by its account owner"]
+    fn native_grok_account_resumes_with_its_subscription_usage() -> io::Result<()> {
+        let path = |name| -> io::Result<PathBuf> {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, name))
+        };
+        let program = path("ANGELOS_TEST_GROK")?;
+        let executable = path("ANGELOS_TEST_BINARY")?;
+        let home = path("ANGELOS_TEST_GROK_HOME")?;
+        let checkout = tempfile::tempdir()?;
+        let workspace_id = uuid::Uuid::new_v4();
+        let account = Account {
+            id: "grok-test".into(),
+            name: "Grok test".into(),
+            home,
+            provider: ID,
+            pinned: false,
+        };
+        let status = usage::profile_output(&program, &account.home, "about")?;
+        assert_eq!(parse_identity(&status)?, LoginState::LoggedIn);
+        usage::refresh_signed_profile(&program, &account.home, true)?;
+        let limits = crate::usage::read(&account.home, None)
+            .limits
+            .expect("Grok account usage");
+        assert_eq!(limits.report(0)["groups"][0]["limit_id"], "grok-build");
+        let start = |conversation| {
+            Grok.start_session(
+                SessionRequest {
+                    account: &account,
+                    conversation,
+                    checkout: Some(CheckoutRequest {
+                        path: checkout.path(),
+                        id: workspace_id,
+                        previous: &[],
+                    }),
+                    executable: &executable,
+                },
+                &program,
+            )
+        };
+        drop(start(None)?);
+        let checkpoint = account
+            .home
+            .join(format!("angelos-grok-build-{workspace_id}.json"));
+        let usage_binding: acp::session::Binding = serde_json::from_slice(&fs::read(checkpoint)?)?;
+        let session = start(Some(&usage_binding.id))?;
+        let mut doctor = profile_command(&program, &account.home);
+        doctor
+            .current_dir(checkout.path())
+            .args(["mcp", "doctor", "angelos", "--json"]);
+        let health: serde_json::Value = serde_json::from_slice(&usage::command_output(doctor)?)?;
+        assert_eq!(health["healthy_count"], 1, "{health}");
+        drop(session);
+        Ok(())
+    }
+}

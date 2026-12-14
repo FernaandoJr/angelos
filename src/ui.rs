@@ -1,12 +1,14 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Icon, Selectable, Sizable, TitleBar, WindowExt,
+    Disableable, Icon, Selectable, Sizable, TitleBar, WindowExt,
+    accordion::Accordion,
     button::{Button, ButtonCustomVariant, ButtonVariants},
-    input::Input,
+    form::{Form, field, v_form},
+    input::{Input, InputState},
     list::ListItem,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     spinner::Spinner,
-    switch::Switch,
+    checkbox::Checkbox,
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -14,7 +16,7 @@ use gpui_kit::*;
 
 use crate::accounts::{Account, AccountId};
 use crate::provider::ProviderId;
-use crate::automatic_window::{self, Outcome};
+use crate::automatic_window;
 use crate::live::TurnStatus;
 use crate::settings::SettingsPage;
 use crate::updates::{UpdateCheck, UpdateCheckSource};
@@ -1791,7 +1793,7 @@ impl Workspace {
                     )
                     .into_any_element()
             }
-            _ => message("Abrindo sessão do Codex…").into_any_element(),
+            _ => message("Abrindo sessão do agente…").into_any_element(),
         };
         div().size_full().flex().flex_col().child(
             div()
@@ -1887,7 +1889,10 @@ impl Workspace {
                             })
                             .child(match pane {
                                 Inspector::History => {
-                                    crate::chat::render(timeline).into_any_element()
+                                    let label = self.agent(id)
+                                        .and_then(|account| crate::provider::registry().resolve(&account.provider).ok())
+                                        .map_or("Agente", |adapter| adapter.name());
+                                    crate::chat::render(timeline, label).into_any_element()
                                 }
                                 Inspector::Activity => crate::chat::render_activity(
                                     timeline,
@@ -1906,6 +1911,7 @@ impl Workspace {
             .iter()
             .filter(|account| registry.resolve(&account.provider).is_err())
             .collect();
+        let planned: Vec<_> = crate::provider::catalog::planned(registry).collect();
         div().id("accounts-view").w_full().child(
             div()
                 .max_w(crate::theme::ui_rem(660.))
@@ -1919,7 +1925,30 @@ impl Workspace {
                 )
                 .when(!orphans.is_empty(), |view| {
                     view.child(self.unavailable_provider_accounts(&orphans))
-                }),
+                })
+                .when(!planned.is_empty(), |view| view.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div().font_weight(FontWeight::SEMIBOLD).child("Integrações planejadas"),
+                        )
+                        .child(div().flex().flex_wrap().gap_2().children(
+                            planned.into_iter().map(|candidate| {
+                                control(
+                                    (
+                                        ElementId::from("planned-provider"),
+                                        SharedString::from(candidate.id.to_string()),
+                                    ),
+                                    candidate.name,
+                                )
+                                .icon(Icon::default().path(LucideIcon::ExternalLink.asset_path()))
+                                .tooltip("Abrir documentação")
+                                .on_click(move |_, _, cx| cx.open_url(candidate.documentation))
+                            }),
+                        )),
+                )),
         )
     }
 
@@ -1935,31 +1964,18 @@ impl Workspace {
             .iter()
             .filter(|account| account.provider == provider)
             .collect();
-        let form_here = match &self.adding_provider {
-            Some(adding) => adding == &provider,
-            None => self
-                .editing
-                .as_ref()
-                .and_then(|id| self.agent(id))
-                .is_some_and(|account| account.provider == provider),
-        };
-        let cli = match self.provider_cli.get(&provider) {
-            Some(Ok((path, version))) => (
-                format!(
-                    "CLI encontrada: {}{}",
-                    path.display(),
-                    version.as_deref().map_or_else(String::new, |version| format!(" · {version}"))
-                ),
-                SUCCESS,
-            ),
-            Some(Err(message)) => (message.clone(), ERROR),
-            None => ("Procurando a CLI…".to_owned(), MUTED),
-        };
+        let missing = self.provider_cli.get(&provider).is_some_and(Result::is_err);
+        let installing = self.installing_cli.contains(&provider);
         div()
             .id(SharedString::from(format!("provider-{provider}")))
             .flex()
             .flex_col()
             .gap_3()
+            .p(spacing::PANEL_INSET)
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(SURFACE))
             .child(
                 div()
                     .flex()
@@ -1971,6 +1987,19 @@ impl Workspace {
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(adapter.name()),
+                    )
+                    .when_some(
+                        crate::provider::catalog::CANDIDATES.iter().find(|candidate| candidate.id == provider),
+                        |heading, candidate| heading.child(
+                            icon_control(
+                                SharedString::from(format!("provider-docs-{provider}")),
+                                LucideIcon::ExternalLink,
+                                "Documentação",
+                            )
+                            .ml_auto()
+                            .tooltip("Documentação")
+                            .on_click(move |_, _, cx| cx.open_url(candidate.documentation)),
+                        ),
                     ),
             )
             .child(
@@ -1979,21 +2008,56 @@ impl Workspace {
                     .text_color(rgb(MUTED))
                     .child(adapter.description()),
             )
-            .child(div().text_xs().text_color(rgb(cli.1)).child(cli.0))
+            .when(missing || installing, |section| {
+                let row = div().flex().items_center();
+                let id = provider.clone();
+                if adapter.installer().is_some() {
+                    section.child(row.child(
+                        control(
+                            SharedString::from(format!("install-cli-{id}")),
+                            if installing { "Instalando CLI…" } else { "Instalar CLI" },
+                        )
+                        .disabled(installing)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.install_provider_cli(id.clone(), window, cx);
+                        })),
+                    ))
+                } else {
+                    section.when_some(
+                        crate::provider::catalog::CANDIDATES.iter().find(|entry| entry.id == id),
+                        |section, entry| section.child(row.child(
+                            control(SharedString::from(format!("install-guide-{id}")), "Como instalar")
+                                .on_click(move |_, _, cx| cx.open_url(entry.setup)),
+                        )),
+                    )
+                }
+            })
             .child(
-                div().flex().flex_col().gap_1().children(Capability::ALL.map(|capability| {
-                    let (mark, color, text) = match adapter.support(capability) {
-                        Support::Supported => ("✓", SUCCESS, capability.label().to_owned()),
-                        Support::Unsupported(reason) => {
-                            ("—", MUTED, format!("{}: {reason}", capability.label()))
-                        }
-                    };
-                    div()
-                        .flex()
-                        .gap_2()
-                        .text_xs()
-                        .child(div().text_color(rgb(color)).child(mark))
-                        .child(div().flex_1().min_w_0().text_color(rgb(MUTED)).child(text))
+                div().flex().flex_col().gap_1().children(Capability::ALL.chunks(3).map(|row| {
+                    div().flex().gap_4().children(row.iter().map(|&capability| {
+                        let (icon, color, text) = match adapter.support(capability) {
+                            Support::Supported => (LucideIcon::Check, SUCCESS, capability.label().to_owned()),
+                            Support::Unsupported(reason) => (
+                                LucideIcon::Minus,
+                                MUTED,
+                                format!("{}: {reason}", capability.label()),
+                            ),
+                        };
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap_2()
+                            .text_xs()
+                            .child(div().flex_shrink_0().child(
+                                Icon::default()
+                                    .path(icon.asset_path())
+                                    .size(crate::theme::ui_rem(12.))
+                                    .text_color(rgb(color)),
+                            ))
+                            .child(div().flex_1().min_w_0().text_color(rgb(MUTED)).child(text))
+                    }))
+                    .children((row.len()..3).map(|_| div().flex_1().min_w_0()))
                 })),
             )
             .child(
@@ -2001,10 +2065,6 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(rgb(BORDER))
                     .child(
                         div()
                             .flex()
@@ -2021,8 +2081,11 @@ impl Workspace {
                                         ElementId::from("add-account"),
                                         SharedString::from(provider.to_string()),
                                     ),
-                                    "Adicionar conta",
+                                    "Adicionar",
                                 )
+                                .primary()
+                                .icon(Icon::default().path(LucideIcon::Plus.asset_path()))
+                                .disabled(missing || installing)
                                 .on_click({
                                     let provider = provider.clone();
                                     cx.listener(move |this, _, window, cx| {
@@ -2031,39 +2094,6 @@ impl Workspace {
                                 }),
                             ),
                     )
-                    .when(form_here, |card| {
-                        card.child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(crate::theme::ui_rem(230.))
-                                        .child(Input::new(&self.account_name)),
-                                )
-                                .child(
-                                    control(
-                                        "save-account",
-                                        if self.editing.is_some() {
-                                            "Salvar nome"
-                                        } else {
-                                            "Adicionar conta"
-                                        },
-                                    )
-                                    .primary()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.save_account(window, cx)
-                                    })),
-                                )
-                                .child(control("cancel-edit", "Cancelar").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.clear_account_edit(window, cx)
-                                    }),
-                                )),
-                        )
-                    })
                     .when(accounts.is_empty(), |card| {
                         card.child(
                             div()
@@ -2072,11 +2102,9 @@ impl Workspace {
                                 .child("Nenhuma conta adicionada."),
                         )
                     })
-                    .children(
-                        accounts
-                            .into_iter()
-                            .map(|account| self.account_row(account, adapter, cx)),
-                    ),
+                    .when(!accounts.is_empty(), |card| {
+                        card.child(self.provider_accounts(&provider, &accounts, cx))
+                    }),
             )
     }
 
@@ -2103,168 +2131,275 @@ impl Workspace {
             }))
     }
 
-    fn account_row(
-        &self,
-        account: &Account,
-        adapter: &dyn crate::provider::ProviderAdapter,
-        cx: &Context<Self>,
-    ) -> Div {
-        use crate::provider::Capability;
-        let automatic_window = adapter
-            .support(Capability::AutomaticUsageWindow)
-            .is_supported();
-                    let id = account.id.clone();
-                    let menu = self.agent_menu(account, cx);
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(BORDER))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .px_2()
-                                .child(account.name.clone())
-                                .when_some(self.profile_checks.get(&id), |row, result| {
-                                    row.child(div().text_xs().text_color(rgb(MUTED)).child(
-                                        result.as_deref().unwrap_or("Verificando…").to_owned(),
-                                    ))
-                                }),
-                        )
-                        .child(
-                            icon_control(
-                                (
-                                    ElementId::from("check-profile"),
-                                    SharedString::from(id.clone()),
-                                ),
-                                LucideIcon::RefreshCw,
-                                "Testar perfil",
-                            )
-                            .tooltip("Testar perfil")
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this, _, window, cx| {
-                                    this.check_profile(id.clone(), window, cx)
-                                }
-                            })),
-                        )
-                        .when(automatic_window, |row| row.child(
-                            icon_control(
-                                (ElementId::from("automatic-usage-window"), SharedString::from(id.clone())),
-                                LucideIcon::Timer,
-                                "Configurar janela automática",
-                            )
-                            .selected(self.layout.automatic_usage_windows.contains_key(&id))
-                            .tooltip("Configurar janela automática")
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this, _, window, cx| {
-                                    this.edit_usage_schedule(&id, window, cx);
-                                }
-                            })),
-                        ))
-                        .when_some(self.browser_logins.get(&id), |row, result| match result {
-                            None => row.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(MUTED))
-                                    .child("Aguardando login no navegador…"),
-                            ),
-                            Some(true) => row
-                                .child(div().text_xs().text_color(rgb(SUCCESS)).child("Conectado")),
-                            Some(false) => row.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(ERROR))
-                                            .child("Login não concluído"),
-                                    )
-                                    .child(
-                                        control(
-                                            (
-                                                ElementId::from("retry-login"),
-                                                SharedString::from(id.clone()),
-                                            ),
-                                            "Tentar novamente",
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.login(&id, window, cx)
-                                            }),
-                                        ),
-                                    ),
-                            ),
-                        })
-                        .child(
-                            icon_control(
-                                (
-                                    ElementId::from("account-menu"),
-                                    SharedString::from(account.id.clone()),
-                                ),
-                                LucideIcon::Ellipsis,
-                                "Ações da conta",
-                            )
-                            .tooltip("Ações da conta")
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
-                                menu(popup)
-                            }),
-                        )
+    pub(crate) fn open_add_account_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let body = owner.update(cx, |this, cx| {
+                div().flex().flex_col().gap_2()
+                    .child(this.account_name_form(cx))
+                    .children(this.error.iter().map(|error| {
+                        div().text_sm().text_color(rgb(ERROR)).child(error.clone())
+                    }))
+            });
+            let Ok(body) = body else { return dialog };
+            let close = owner.clone();
+            dialog.centered()
+                .w(px(400.).min(window.viewport_size().width * 0.9))
+                .title("Adicionar conta")
+                .overlay(true)
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, window, cx| {
+                    let _ = close.update(cx, |this, cx| this.clear_account_edit(window, cx));
+                })
+                .child(body)
+        });
+        let input = self.account_name.clone();
+        window.on_next_frame(move |window, cx| input.read(cx).focus_handle(cx).focus(window, cx));
     }
 
-    fn edit_usage_schedule(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    fn account_name_form(&self, cx: &Context<Self>) -> Form {
+        v_form()
+            .small()
+            .child(field().label("Nome da conta").child(Input::new(&self.account_name)))
+            .footer(
+                div().flex().items_center().gap_2()
+                    .child(
+                        control("save-account", "Adicionar")
+                            .primary()
+                            .on_click(cx.listener(|this, _, window, cx| this.save_account(window, cx))),
+                    )
+                    .child(control("cancel-edit", "Cancelar").on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.clear_account_edit(window, cx);
+                            window.close_dialog(cx);
+                        }),
+                    )),
+            )
+    }
+
+    fn provider_accounts(
+        &self,
+        provider: &ProviderId,
+        accounts: &[&Account],
+        cx: &Context<Self>,
+    ) -> Accordion {
+        let ids: Vec<_> = accounts.iter().map(|account| account.id.clone()).collect();
+        let owner = cx.weak_entity();
+        let accordion = Accordion::new(SharedString::from(format!("provider-accounts-{provider}")))
+            .w_full()
+            .h_auto()
+            .small()
+            .bordered(false)
+            .rounded_md()
+            .overflow_hidden()
+            .on_toggle_click(move |open, window, cx| {
+                let id = open.first().and_then(|&index| ids.get(index)).cloned();
+                let _ = owner.update(cx, |this, cx| {
+                    this.set_expanded_provider_account(id, window, cx);
+                });
+            });
+        accounts.iter().enumerate().fold(accordion, |accordion, (index, account)| {
+            let open = self.expanded_provider_account.as_ref() == Some(&account.id);
+            let first = index == 0;
+            let last = index + 1 == accounts.len();
+            let status = self.browser_logins.get(&account.id).map(|status| match status {
+                None => ("Aguardando login…", MUTED),
+                Some(true) => ("Conectado", SUCCESS),
+                Some(false) => ("Login não concluído", ERROR),
+            });
+            let id = account.id.clone();
+            let email = self.usage.get(&id)
+                .and_then(|usage| usage.identity.as_ref())
+                .map(|identity| identity.email.trim())
+                .filter(|email| !email.is_empty());
+            let check = self.profile_checks.get(&id);
+            let checking = check.is_some_and(Option::is_none);
+            let title = div().flex_1().flex().items_center().gap_2().min_w_0()
+                .child(
+                    div().flex_1().min_w_0().flex().flex_col()
+                        .child(div().truncate().text_sm().font_weight(FontWeight::SEMIBOLD)
+                            .child(account.name.clone()))
+                        .when_some(email, |labels, email| {
+                            labels.child(div().truncate().text_xs().text_color(rgb(MUTED))
+                                .child(email.to_owned()))
+                        }),
+                )
+                .when_some(status, |row, (status, color)| {
+                    row.child(div().flex_shrink_0().text_xs().text_color(rgb(color)).child(status))
+                })
+                .child(
+                    icon_control(
+                        (ElementId::from("check-profile"), SharedString::from(id.clone())),
+                        LucideIcon::RefreshCw,
+                        "Testar perfil",
+                    )
+                    .tooltip(check.map_or("Testar perfil", |result| {
+                        result.as_deref().unwrap_or("Verificando…")
+                    }).to_owned())
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if !checking {
+                            this.check_profile(id.clone(), window, cx);
+                        }
+                    })),
+                )
+                .child(
+                    icon_control(
+                        (ElementId::from("delete-provider-account"), SharedString::from(account.id.clone())),
+                        LucideIcon::Trash2,
+                        "Excluir conta",
+                    )
+                    .tooltip("Excluir conta")
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .foreground(rgb(ERROR).into())
+                            .hover(rgba(0xf8717126).into())
+                            .active(rgba(0xf8717140).into()),
+                    )
+                    .flex_shrink_0()
+                    .on_click(cx.listener({
+                        let id = account.id.clone();
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if this.deleting_provider_account.is_none() {
+                                this.confirm_provider_account_deletion(&id, window, cx);
+                            }
+                        }
+                    })),
+                );
+            accordion.item(|item| {
+                let mut title_style = StyleRefinement::default().cursor_pointer();
+                if first {
+                    title_style = title_style.rounded_t_md();
+                }
+                if last && !open {
+                    title_style = title_style.rounded_b_md();
+                }
+                let item = item.title(title)
+                    .open(open)
+                    .when(first, |item| item.rounded_t_md())
+                    .when(last, |item| item.rounded_b_md())
+                    .title_style(title_style)
+                    .hover(|style| style.bg(rgb(HOVER)));
+                if open { item.child(self.provider_account_form(account, cx)) } else { item }
+            })
+        })
+    }
+
+    fn provider_account_form(&self, account: &Account, cx: &Context<Self>) -> Div {
+        let id = account.id.clone();
+        div().flex().flex_col().gap_3()
+            .when(self.browser_logins.get(&id) == Some(&Some(false)), |panel| {
+                let id = id.clone();
+                panel.child(
+                    div().flex().child(
+                        control("retry-provider-login", "Tentar login novamente")
+                            .on_click(cx.listener(move |this, _, window, cx| this.login(&id, window, cx))),
+                    ),
+                )
+            })
+            .child(v_form().small().child(
+                field().label("Nome da conta").child(
+                    div().flex().items_center().gap_2()
+                        .child(div().w(crate::theme::ui_rem(180.)).min_w_0()
+                            .child(Input::new(&self.rename_account_name).small()))
+                        .child(control("save-provider-account-name", "Salvar")
+                            .primary()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.save_account_name(&id, window, cx)
+                            }))),
+                ),
+            ))
+            .when_some(self.usage_schedule_input.as_ref(), |panel, input| {
+                panel.child(self.usage_schedule_panel(account, input, cx))
+            })
+    }
+
+    fn confirm_provider_account_deletion(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.agent(id) else { return };
+        let message = format!(
+            "Excluir {} do Angelos? As credenciais, conversas e configurações locais deste perfil serão apagadas permanentemente.",
+            account.name
+        );
+        self.error = None;
+        let id = id.clone();
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let Ok((deleting, error, exists)) = owner.read_with(cx, |this, _| {
+                (this.deleting_provider_account.as_ref() == Some(&id), this.error.clone(), this.agent(&id).is_some())
+            }) else { return dialog };
+            let id = id.clone();
+            let owner = owner.clone();
+            dialog.centered()
+                .w(px(440.).min(window.viewport_size().width * 0.9))
+                .title("Excluir conta")
+                .overlay(true)
+                .keyboard(!deleting)
+                .overlay_closable(!deleting)
+                .close_button(!deleting)
+                .on_ok(|_, _, _| false)
+                .child(div().flex().flex_col().gap_3()
+                    .child(div().text_sm().child(message.clone()))
+                    .children(error.map(|error| div().text_sm().text_color(rgb(ERROR)).child(error)))
+                    .child(div().flex().justify_end().gap_2()
+                        .child(control("cancel-account-deletion", "Cancelar")
+                            .disabled(deleting)
+                            .on_click(|_, window, cx| window.close_dialog(cx)))
+                        .child(control("confirm-account-deletion", if deleting { "Excluindo…" } else { "Excluir" })
+                            .danger()
+                            .loading(deleting)
+                            .disabled(deleting || !exists)
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.delete_provider_account(id.clone(), window, cx);
+                                });
+                            }))))
+        });
+    }
+
+    pub(crate) fn set_expanded_provider_account(
+        &mut self,
+        id: Option<AccountId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.expanded_provider_account == id {
+            return;
+        }
+        self.expanded_provider_account = id;
+        self.usage_schedule_input = None;
+        self.editing_usage_window_target = false;
+        self.usage_schedule_error = None;
+        cx.notify();
+        let Some(id) = self.expanded_provider_account.clone() else { return };
+        let Some(account) = self.agent(&id) else { return };
+        let name = account.name.clone();
+        self.rename_account_name.update(cx, |input, cx| input.set_value(name, window, cx));
+        if !crate::provider::registry().supports(
+            &account.provider,
+            crate::provider::Capability::AutomaticUsageWindow,
+        ) {
+            return;
+        }
         let home = account.home.clone();
-        let title = format!("Janela automática · {}", account.name);
-        let target = self.layout.usage_window_targets.get(id).copied();
-        let input = cx.new(|cx| {
-            let mut input = gpui_kit::component::input::InputState::new(window, cx).placeholder("23:00");
+        let target = self.layout.usage_window_targets.get(&id).copied();
+        self.usage_schedule_input = Some(cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder("23:00");
             if let Some(target) = target {
                 input.set_value(format!("{:02}:{:02}", target / 60, target % 60), window, cx);
             }
             input
-        });
-        self.usage_schedule_error = None;
-        let id = id.clone();
-        let owner = cx.weak_entity();
-        let dialog_id = id.clone();
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let height = window.viewport_size().height * 0.68;
-            let body = owner.update(cx, |this, cx| {
-                this.agent(&dialog_id)
-                    .map(|account| this.usage_schedule_panel(account, &input, cx))
-            }).ok().flatten();
-            dialog.centered()
-                .w(px(520.).min(window.viewport_size().width * 0.9))
-                .overlay(true)
-                .keyboard(true)
-                .overlay_closable(true)
-                .close_button(true)
-                .title(title.clone())
-                .on_ok(|_, _, _| false)
-                .child(
-                    div().id("usage-schedule-dialog-content").max_h(height)
-                        .overflow_y_scroll().children(body),
-                )
-        });
+        }));
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move { automatic_window::history(&home) }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _, cx| {
                 if let Ok(records) = result {
                     this.usage_schedule_history.entry(id).or_insert(records);
-                    window.refresh();
                     cx.notify();
                 }
             });
         }).detach();
-        cx.notify();
     }
 
     fn usage_schedule_panel(
@@ -2275,99 +2410,98 @@ impl Workspace {
     ) -> Div {
         let id = account.id.clone();
         let enabled = self.layout.automatic_usage_windows.contains_key(&id);
-        let target = self.layout.usage_window_targets.get(&id).copied();
-        let immediate = enabled && target.is_none();
-        let switch_id = id.clone();
-        let save_id = id.clone();
-        let stop_id = id.clone();
+        let use_target = self.editing_usage_window_target
+            || self.layout.usage_window_targets.contains_key(&id);
+        let toggle_id = id.clone();
+        let target_id = id.clone();
         let input = input.clone();
-        div().flex().flex_col().gap_3()
-            .child(
-                Switch::new("usage-window-immediate")
-                    .label("Enviar assim que a janela terminar")
-                    .checked(immediate)
-                    .cursor_pointer()
-                    .on_change(cx.listener(move |this, enabled: &bool, _, cx| {
-                        this.layout.usage_window_targets.remove(&switch_id);
-                        if *enabled {
-                            this.layout.automatic_usage_windows.insert(switch_id.clone(), crate::usage::now());
-                            this.request_usage_refresh(cx);
-                        } else {
-                            this.layout.automatic_usage_windows.remove(&switch_id);
-                        }
-                        this.usage_schedule_error = None;
-                        this.persist(cx);
-                    })),
+        let form = v_form().small().child(
+            field()
+                .child(
+                    div().flex().items_center().gap_1()
+                    .child(Checkbox::new("usage-window-enabled")
+                        .small()
+                        .label("Ativar janela automática de 5 horas")
+                        .checked(enabled)
+                        .cursor_pointer()
+                        .on_change(cx.listener(move |this, enabled: &bool, _, cx| {
+                            if *enabled {
+                                this.layout.automatic_usage_windows.insert(toggle_id.clone(), crate::usage::now());
+                                this.request_usage_refresh(cx);
+                            } else {
+                                this.layout.automatic_usage_windows.remove(&toggle_id);
+                                this.editing_usage_window_target = false;
+                            }
+                            crate::diagnostics::event(
+                                "usage.automatic_window.preference",
+                                serde_json::json!({"profile": toggle_id, "enabled": enabled}),
+                            );
+                            this.usage_schedule_error = None;
+                            this.persist(cx);
+                        })))
+                    .child(info_tooltip(
+                        "usage-window-help",
+                        "Com o Angelos aberto, uma mensagem inicia a janela de 5 horas e consome cota da conta.",
+                    )),
+                ),
+        );
+        let form = if enabled {
+            form.child(
+                field()
+                    .label_indent(false)
+                    .child(div().flex().items_center().gap_1()
+                    .child(Checkbox::new("usage-window-use-target")
+                        .small()
+                        .label("Usar horário-alvo")
+                        .checked(use_target)
+                        .cursor_pointer()
+                        .on_change(cx.listener(move |this, checked: &bool, _, cx| {
+                            this.editing_usage_window_target = *checked;
+                            this.usage_schedule_error = None;
+                            if !*checked {
+                                this.layout.usage_window_targets.remove(&target_id);
+                                this.request_usage_refresh(cx);
+                                this.persist(cx);
+                            } else {
+                                cx.notify();
+                            }
+                        })))
+                    .child(info_tooltip(
+                        "usage-window-target-help",
+                        "Alinha os ciclos de 5 horas ao horário local escolhido. A sessão precisa estar aberta.",
+                    ))),
+            ).child(
+                field()
+                    .label_indent(false)
+                    .visible(use_target)
+                    .child(
+                        div().flex().items_center().gap_2()
+                            .child(div().w(rems(5.)).child(Input::new(&input).small().aria_label("Horário-alvo")))
+                            .child(control("save-usage-window-target", "Salvar")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let value = input.read(cx).value();
+                                    let value = value.trim();
+                                    if let Some(minute) = automatic_window::parse_target(value) {
+                                        this.layout.usage_window_targets.insert(id.clone(), minute);
+                                        this.layout.automatic_usage_windows.insert(id.clone(), crate::usage::now());
+                                        this.editing_usage_window_target = false;
+                                    } else {
+                                        this.usage_schedule_error = Some("Use um horário de 00:00 a 23:59.".into());
+                                        cx.notify();
+                                        return;
+                                    }
+                                    this.usage_schedule_error = None;
+                                    this.persist(cx);
+                                }))),
+                    ),
             )
-            .when(!immediate, |panel| {
-                panel.child(
-                    div().flex().flex_col().gap_2()
-                        .p(spacing::PANEL_INSET)
-                        .rounded_md().border_1().border_color(rgb(BORDER))
-                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Horário-alvo"))
-                        .child(div().text_xs().text_color(rgb(MUTED)).child(
-                            "O Angelos usa o horário do computador e checa a cada 5 horas antes do alvo.",
-                        ))
-                        .child(div().flex().flex_wrap().items_center().gap_2()
-                            .child(div().w(rems(5.)).child(Input::new(&input)))
-                            .child(
-                                action_button("save-usage-window-target")
-                                    .small().primary().label("Salvar horário")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let value = input.read(cx).value();
-                                        let Some(minute) = automatic_window::parse_target(value.trim()) else {
-                                            this.usage_schedule_error = Some("Use um horário de 00:00 a 23:59.".into());
-                                            cx.notify();
-                                            return;
-                                        };
-                                        this.layout.usage_window_targets.insert(save_id.clone(), minute);
-                                        this.layout.automatic_usage_windows.insert(save_id.clone(), crate::usage::now());
-                                        this.usage_schedule_error = None;
-                                        this.persist(cx);
-                                    })),
-                            )
-                            .when_some(target.filter(|_| enabled), |row, minute| {
-                                row.child(div().text_xs().text_color(rgb(MUTED))
-                                    .child(format!("Ativo às {:02}:{:02}", minute / 60, minute % 60)))
-                                   .child(control("stop-usage-window-target", "Desativar")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.layout.usage_window_targets.remove(&stop_id);
-                                            this.layout.automatic_usage_windows.remove(&stop_id);
-                                            this.usage_schedule_error = None;
-                                            this.persist(cx);
-                                        })))
-                            })),
-                )
-            })
-            .child(div().text_xs().text_color(rgb(MUTED)).child(
-                if immediate {
-                    "Com o Angelos aberto, envia OK em segundo plano quando a conta está sem janela ativa. O envio consome uso da conta."
-                } else {
-                    "O envio roda em segundo plano com a sessão aberta e consome uso da conta."
-                },
-            ))
+        } else {
+            form
+        };
+        div().flex().flex_col().gap_2()
+            .child(form)
             .children(self.usage_schedule_error.as_ref().map(|error| {
                 div().text_sm().text_color(rgb(ERROR)).child(error.clone())
-            }))
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Histórico de checagens"))
-            .when(self.usage_schedule_history.get(&id).is_some_and(Vec::is_empty), |panel| {
-                panel.child(div().text_xs().text_color(rgb(MUTED)).child("Nenhuma checagem registrada."))
-            })
-            .children(self.usage_schedule_history.get(&id).into_iter().flatten().take(10).map(|record| {
-                let outcome = match record.outcome {
-                    Outcome::Completed => "Mensagem concluída".to_owned(),
-                    Outcome::ActiveUntil(end) => format!("Janela ativa até {}", automatic_window::local_slot(end)),
-                    Outcome::Busy => "Conta ocupada".to_owned(),
-                    Outcome::Closed => "Sessão fechada".to_owned(),
-                    Outcome::WeeklyUnavailable => "Cota semanal indisponível".to_owned(),
-                    Outcome::Unconfirmed => "Janela não confirmada".to_owned(),
-                    Outcome::AlreadyAttempted => "Janela já verificada".to_owned(),
-                    Outcome::Checking => "Tentativa sem confirmação".to_owned(),
-                    Outcome::CheckFailed => "Falha na consulta de uso".to_owned(),
-                    Outcome::Failed => "Turno sem confirmação".to_owned(),
-                };
-                div().text_xs().text_color(rgb(MUTED))
-                    .child(format!("{} / {outcome}", automatic_window::local_slot(record.slot)))
             }))
     }
 }
@@ -2415,12 +2549,33 @@ fn profile_avatar(name: &str, photo: Option<std::sync::Arc<Image>>, size: Rems) 
     }
 }
 
-pub(crate) fn provider_icon(provider: &ProviderId) -> Icon {
-    // A provider without an installed adapter keeps a neutral icon.
-    let path = crate::provider::registry()
-        .resolve(provider)
-        .map_or(LucideIcon::Bot.asset_path(), |adapter| adapter.icon().path);
-    Icon::default().path(path).size(crate::theme::ui_rem(13.))
+pub(crate) fn provider_icon(provider: &ProviderId) -> Div {
+    provider_mark(Some(provider), crate::theme::ui_rem(18.), LucideIcon::Bot)
+}
+
+pub(crate) fn provider_mark(
+    provider: Option<&ProviderId>,
+    size: Rems,
+    fallback: LucideIcon,
+) -> Div {
+    let icon = provider
+        .and_then(|provider| crate::provider::registry().resolve(provider).ok())
+        .map(|adapter| adapter.icon());
+    let mark = match icon {
+        Some(icon) if icon.bytes.is_some() => crate::assets::provider_logo(icon.path, size)
+            .into_any_element(),
+        icon => Icon::default()
+            .path(icon.map_or(fallback.asset_path(), |icon| icon.path))
+            .size(size)
+            .into_any_element(),
+    };
+    div()
+        .size(size)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
 }
 
 fn agent_title(account: &Account, status: TurnStatus) -> Div {
@@ -2456,10 +2611,7 @@ fn provider_title(provider: &ProviderId, status: TurnStatus, title: impl IntoEle
         .min_w_0()
         .gap_1p5()
         .children(indicator.map(|icon| div().flex().items_center().flex_shrink_0().child(icon)))
-        .child(
-            div().flex().items_center().justify_center().flex_shrink_0()
-                .child(provider_icon(provider)),
-        )
+        .child(provider_icon(provider))
         .child(title)
 }
 
@@ -2488,6 +2640,31 @@ pub(crate) fn icon_control(
         .accessibility_label(label)
         .ghost()
         .small()
+}
+
+pub(crate) fn info_tooltip(id: &'static str, explanation: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(crate::theme::ui_rem(16.))
+        .flex_shrink_0()
+        .child(
+            Icon::default()
+                .path(LucideIcon::Info.asset_path())
+                .size(crate::theme::ui_rem(12.))
+                .text_color(rgb(MUTED)),
+        )
+        .tooltip(move |window, cx| {
+            Tooltip::element(move |_, _| {
+                div()
+                    .max_w(crate::theme::ui_rem(240.))
+                    .whitespace_normal()
+                    .child(explanation)
+            })
+            .build(window, cx)
+        })
 }
 
 pub(crate) fn action_button(id: impl Into<ElementId>) -> Button {

@@ -1,6 +1,6 @@
 # Contributing to Angelos
 
-Angelos is a Rust and GPUI desktop app that runs Codex agents with separate profiles and conversations. You can contribute code, tests, documentation, and bug reports. Project interactions follow the [Code of Conduct](CODE_OF_CONDUCT.md).
+Angelos is a Rust and GPUI desktop app that runs coding agents with separate profiles and conversations. You can contribute code, tests, documentation, and bug reports. Project interactions follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Branches and pull requests
 
@@ -43,6 +43,7 @@ For a breaking change, add `!` before the colon or include a `BREAKING CHANGE:` 
 
 - **Windows x64** — Install Rust 1.100.1 and Visual Studio Build Tools with C++ support. Run the commands from a Developer PowerShell. Install Inno Setup if you need to build the installer.
 - **Linux x64** — Install Rust 1.100.1 and the build dependencies listed in the [README](README.md#pacote-para-linux). Run the app in a graphical session with Vulkan support.
+- **Provider testing** — See the [provider qualification log](docs/provider-ecosystem.md#native-qualification-log) for tested Windows and Linux CLI versions, fixture commands, and which checks require a real account.
 - **Codex** — Install the Codex CLI and make sure `codex` is on your PATH if you are testing login, conversations, or delegation. Use test profiles. Each agent gets its own `CODEX_HOME`.
 
 From the repository root:

@@ -5,7 +5,12 @@ use std::{io, path::Path, process::Command};
 use gpui_terminal::{PromptInput, PtyCommand};
 
 use super::*;
-use crate::{accounts, live, usage};
+use crate::{live, usage};
+
+pub(crate) const PROGRAM: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
+const SKILL_OVERRIDES: &str =
+    r#"skills.config=[{name="orca-cli",enabled=false},{name="orca-computer-use",enabled=false}]"#;
+const AMBIENT_CREDENTIALS: [&str; 3] = ["CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"];
 
 const PROMPT_INPUT: PromptInput = PromptInput {
     bordered_prompt_background: Some(0x3b3b3b),
@@ -38,7 +43,7 @@ impl ProviderAdapter for CodexAdapter {
     }
 
     fn executable(&self) -> &'static str {
-        crate::platform::CODEX
+        PROGRAM
     }
 
     fn support(&self, _capability: Capability) -> Support {
@@ -70,16 +75,18 @@ impl ProviderAdapter for CodexAdapter {
     }
 
     fn login_command(&self, home: &Path, program: &Path) -> Result<Command, Unavailable> {
-        let mut command = accounts::codex(program, home);
+        let mut command = profile_command(program, home);
         command.arg("login");
         Ok(command)
     }
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState> {
-        let mut command = accounts::codex(&self.locate()?, home);
-        command.args(["login", "status"]);
-        suppress_console(&mut command);
-        Ok(if command.output()?.status.success() {
+        let mut command = profile_command(&self.locate()?, home);
+        let (status, _) = cli_output::capture(
+            command.args(["login", "status"]),
+            std::time::Duration::from_secs(15),
+        )?;
+        Ok(if status.success() {
             LoginState::LoggedIn
         } else {
             LoginState::LoggedOut
@@ -120,24 +127,25 @@ impl ProviderAdapter for CodexAdapter {
     }
 }
 
-fn suppress_console(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
+pub(crate) fn profile_command(program: &Path, home: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args(["-c", SKILL_OVERRIDES])
+        .env("CODEX_HOME", home);
+    for key in AMBIENT_CREDENTIALS {
+        command.env_remove(key);
     }
-    #[cfg(not(windows))]
-    let _ = command;
+    command
 }
 
 pub(crate) fn codex_terminal(program: &Path, home: &Path) -> PtyCommand {
-    PtyCommand::new(program)
+    let command = PtyCommand::new(program)
         .arg("-c")
-        .arg(accounts::SKILL_OVERRIDES)
-        .env("CODEX_HOME", home.as_os_str())
-        .env("CODEX_API_KEY", "")
-        .env("OPENAI_API_KEY", "")
-        .env("CODEX_ACCESS_TOKEN", "")
+        .arg(SKILL_OVERRIDES)
+        .env("CODEX_HOME", home.as_os_str());
+    AMBIENT_CREDENTIALS
+        .into_iter()
+        .fold(command, |command, key| command.env(key, ""))
 }
 
 pub(crate) fn interactive_codex(program: &Path, home: &Path) -> PtyCommand {
@@ -200,11 +208,11 @@ struct CodexUsage;
 
 impl UsageSource for CodexUsage {
     fn refresh_open_session(&self, home: &Path, manual: bool) -> io::Result<()> {
-        usage::refresh(home, manual)
+        refresh_usage(home, manual, live::read_rate_limits)
     }
 
     fn refresh_closed_profile(&self, home: &Path, manual: bool) -> io::Result<()> {
-        usage::refresh_inactive(home, manual)
+        refresh_usage(home, manual, live::read_inactive_profile_limits)
     }
 
     fn identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
@@ -217,6 +225,41 @@ impl UsageSource for CodexUsage {
 }
 
 struct CodexDelegation;
+
+pub(crate) fn refresh_usage(
+    home: &Path,
+    manual: bool,
+    read: impl FnOnce(&Path) -> io::Result<serde_json::Value>,
+) -> io::Result<()> {
+    usage::refresh_with(home, manual, |home| {
+        let response = read(home)?;
+        let groups = &response["rateLimitsByLimitId"];
+        let group = groups.get("codex").unwrap_or(&response["rateLimits"]);
+        let mut result = decode_sparse_usage(group)?;
+        result.other_limits = groups
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(id, _)| id.as_str() != "codex")
+            .filter_map(|(id, value)| {
+                let pair: usage::LimitPair = serde_json::from_value(value.clone()).ok()?;
+                pair.windows().next()?;
+                Some((id.to_owned(), pair))
+            })
+            .collect();
+        Ok(result)
+    })
+}
+
+pub(crate) fn decode_sparse_usage(
+    snapshot: &serde_json::Value,
+) -> io::Result<usage::LimitObservation> {
+    Ok(usage::LimitObservation {
+        primary_id: "codex".into(),
+        pair: serde_json::from_value(snapshot.clone())?,
+        other_limits: Default::default(),
+    })
+}
 
 impl DelegationEndpoint for CodexDelegation {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {
@@ -251,23 +294,56 @@ impl DelegationTarget for CodexTarget {
 
 struct CodexActivity;
 
+fn load_activity(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<Timeline> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Page {
+        data: Vec<crate::chat::Turn>,
+        next_cursor: Option<String>,
+    }
+
+    let (thread, response) = live::chat_page(home, cursor)?;
+    let mut page: Page = serde_json::from_value(response)?;
+    page.data.reverse();
+    Ok(Timeline::new(thread, page.data, page.next_cursor))
+}
+
 impl ActivityFeed for CodexActivity {
     fn stamp(&self, home: &Path) -> io::Result<std::time::SystemTime> {
         live::activity_stamp(home)
     }
 
     fn load(&self, home: &Path) -> io::Result<Timeline> {
-        crate::chat::load(home)
+        load_activity(home, None)
     }
 
     fn load_older(&self, home: &Path, conversation: &str, cursor: &str) -> io::Result<Timeline> {
-        crate::chat::load_older(home, conversation, cursor)
+        load_activity(home, Some((conversation, cursor)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_command_isolates_the_profile() {
+        let home = Path::new("/profiles/work");
+        let command = profile_command(Path::new(PROGRAM), home);
+        assert_eq!(command.get_program(), PROGRAM);
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-c", SKILL_OVERRIDES]
+        );
+        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            envs[std::ffi::OsStr::new("CODEX_HOME")].map(Path::new),
+            Some(home),
+        );
+        for removed in AMBIENT_CREDENTIALS {
+            assert_eq!(envs[std::ffi::OsStr::new(removed)], None, "{removed}");
+        }
+    }
 
     #[test]
     fn codex_session_options_register_the_angelos_mcp_server() {
@@ -292,10 +368,10 @@ mod tests {
 
     #[test]
     fn codex_terminal_uses_the_profile_home_without_api_keys() {
-        let program = Path::new(crate::platform::CODEX);
+        let program = Path::new(PROGRAM);
         let command = format!("{:?}", codex_terminal(program, Path::new("/profiles/work")));
-        assert!(command.contains(crate::platform::CODEX));
-        assert!(command.contains(accounts::SKILL_OVERRIDES.replace('"', "\\\"").as_str()));
+        assert!(command.contains(PROGRAM));
+        assert!(command.contains(SKILL_OVERRIDES.replace('"', "\\\"").as_str()));
         for (name, value) in [
             ("CODEX_HOME", "/profiles/work"),
             ("CODEX_API_KEY", ""),
@@ -316,7 +392,7 @@ mod tests {
     fn adapter_commands_match_the_legacy_launchers() {
         let adapter = CodexAdapter;
         let home = Path::new("/profiles/work");
-        let program = Path::new(crate::platform::CODEX);
+        let program = Path::new(PROGRAM);
         assert_eq!(
             format!("{:?}", adapter.interactive_terminal(home, program)),
             format!("{:?}", interactive_codex(program, home))

@@ -2,15 +2,11 @@ use std::{
     env, fs, io,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use serde::{Deserialize, Serialize};
 
 use crate::provider::{self, ProviderId};
-
-pub const SKILL_OVERRIDES: &str =
-    r#"skills.config=[{name="orca-cli",enabled=false},{name="orca-computer-use",enabled=false}]"#;
 
 pub type AccountId = String;
 
@@ -131,6 +127,10 @@ fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<Workspac
             .map(|account| account.id.clone()),
     );
     state.active = state.active.filter(|id| state.tabs.contains(id));
+    state.automatic_usage_windows.retain(|id, _| exists(id));
+    state.usage_window_targets.retain(|id, _| exists(id));
+    state.active_checkouts.retain(|id, _| exists(id));
+    state.checkout_sessions.retain(|session| exists(&session.account));
     Ok(state)
 }
 
@@ -202,6 +202,48 @@ pub fn rename_account(account: &Account, name: &str) -> io::Result<Account> {
     };
     save_account(&updated)?;
     Ok(updated)
+}
+
+pub(crate) fn delete_account(account: &Account) -> io::Result<()> {
+    delete_account_in(&root()?, account)
+}
+
+fn delete_account_in(root: &Path, account: &Account) -> io::Result<()> {
+    let root = root.canonicalize()?;
+    let home = match account.home.canonicalize() {
+        Ok(home) => home,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if home.parent() != Some(root.as_path()) || account_id(&home)? != account.id {
+        return Err(io::Error::other("A pasta do perfil está fora do diretório de contas."));
+    }
+    fs::remove_dir_all(home)
+}
+
+#[test]
+fn deleting_a_profile_removes_its_data_and_preserves_other_directories() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let home = root.path().join("test-profile");
+    let sibling = root.path().join("other-profile");
+    fs::create_dir_all(home.join("sessions"))?;
+    fs::create_dir(&sibling)?;
+    fs::write(home.join("sessions/history.json"), "{}")?;
+    let mut account = Account {
+        id: "test-profile".to_owned(),
+        name: "Test profile".to_owned(),
+        home,
+        pinned: false,
+        provider: ProviderId::default(),
+    };
+    delete_account_in(root.path(), &account)?;
+    assert!(!account.home.exists());
+    assert!(sibling.is_dir());
+    account.home = outside.path().to_owned();
+    assert!(delete_account_in(root.path(), &account).is_err());
+    assert!(outside.path().is_dir());
+    Ok(())
 }
 
 fn save_account(account: &Account) -> io::Result<()> {
@@ -282,20 +324,9 @@ pub(crate) fn create_account(
     Ok(account)
 }
 
-pub(crate) fn codex(program: &Path, home: &Path) -> Command {
-    let mut command = Command::new(program);
-    command
-        .args(["-c", SKILL_OVERRIDES])
-        .env("CODEX_HOME", home)
-        .env_remove("CODEX_API_KEY")
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("CODEX_ACCESS_TOKEN");
-    command
-}
-
 pub fn agent_cli(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     let sender = env::var("ANGELOS_AGENT")
-        .map_err(|_| io::Error::other("Execute pela sessão Codex aberta no Angelos."))?;
+        .map_err(|_| io::Error::other("Execute pela sessão aberta no Angelos."))?;
     let workers: Vec<_> = accounts()?
         .into_iter()
         .filter(|account| account.name != sender && account.home.as_os_str() != sender.as_str())
@@ -477,22 +508,6 @@ mod tests {
         assert_eq!(restored.local_profile_email, "alex@example.com");
         assert!(restored.start_without_unpinned_tabs);
         Ok(())
-    }
-
-    #[test]
-    fn codex_command_isolates_the_profile() {
-        let home = Path::new("/profiles/work");
-        let command = codex(Path::new(crate::platform::CODEX), home);
-        assert_eq!(command.get_program(), crate::platform::CODEX);
-        assert_eq!(command.get_args().collect::<Vec<_>>(), ["-c", SKILL_OVERRIDES]);
-        let envs: std::collections::HashMap<_, _> = command.get_envs().collect();
-        assert_eq!(
-            envs[std::ffi::OsStr::new("CODEX_HOME")].map(Path::new),
-            Some(home),
-        );
-        for removed in ["CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"] {
-            assert_eq!(envs[std::ffi::OsStr::new(removed)], None, "{removed}");
-        }
     }
 
     #[test]

@@ -2,7 +2,9 @@ use crate::diagnostics;
 use serde_json::json;
 use std::{env, io, path::PathBuf};
 
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{
+    InputEvent, InputState, NumberInputEvent, NumberStep, StepAction, TextareaState,
+};
 use gpui_kit::*;
 use gpui_terminal::{PtyCommand, PtyTransport, TerminalBuilder, TerminalEvent, TerminalView};
 use uuid::Uuid;
@@ -19,6 +21,12 @@ use crate::{
 };
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
+
+#[derive(Clone, Copy)]
+enum ZoomSurface {
+    Interface,
+    Terminal,
+}
 
 fn adjusted_zoom(current: u16, step: i8) -> u16 {
     if step == 0 {
@@ -153,7 +161,13 @@ pub(crate) struct Workspace {
     pub(crate) settings_page: Option<SettingsPage>,
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
+    pub(crate) ui_zoom_input: Entity<InputState>,
+    pub(crate) terminal_zoom_input: Entity<InputState>,
     pub(crate) usage_schedule_error: Option<String>,
+    pub(crate) expanded_provider_account: Option<AccountId>,
+    pub(crate) deleting_provider_account: Option<AccountId>,
+    pub(crate) usage_schedule_input: Option<Entity<InputState>>,
+    pub(crate) editing_usage_window_target: bool,
     pub(crate) usage_schedule_history: std::collections::HashMap<AccountId, Vec<CheckRecord>>,
     usage_schedule_running: std::collections::HashSet<AccountId>,
     pub(crate) local_profile_name: Entity<InputState>,
@@ -166,6 +180,7 @@ pub(crate) struct Workspace {
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
+    usage_poll_running: bool,
     usage_manual: bool,
     pub(crate) usage_now: u64,
     pub(crate) inspector: Option<Inspector>,
@@ -189,10 +204,11 @@ pub(crate) struct Workspace {
     pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, String>)>,
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
-    pub(crate) editing: Option<AccountId>,
+    pub(crate) rename_account_name: Entity<InputState>,
     /// Provider chosen for the account being added.
     pub(crate) adding_provider: Option<ProviderId>,
     pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), String>>,
+    pub(crate) installing_cli: std::collections::HashSet<ProviderId>,
     pub(crate) error: Option<String>,
     pub(crate) focus: FocusHandle,
     pub(crate) narrow_sidebar_open: bool,
@@ -230,6 +246,7 @@ impl Workspace {
             ),
         };
         let account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
+        let rename_account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
         let git_commit_message =
             cx.new(|cx| InputState::new(window, cx).placeholder("Mensagem do commit"));
         let clone_inputs = ["URL do repositório", "Nome da pasta"]
@@ -276,6 +293,18 @@ impl Workspace {
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
         let settings_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar configurações"));
+        let mut new_zoom_input = || {
+            cx.new(|cx| {
+                let mut input = InputState::new(window, cx).validate(|value, _| {
+                    value.len() <= 3 && value.bytes().all(|byte| byte.is_ascii_digit())
+                });
+                // Route the stepper through the same zoom logic as the shortcuts.
+                input.set_step(None::<NumberStep>, window, cx);
+                input
+            })
+        };
+        let ui_zoom_input = new_zoom_input();
+        let terminal_zoom_input = new_zoom_input();
         let local_profile_name = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Seu nome");
             input.set_value(layout.local_profile_name.clone(), window, cx);
@@ -359,7 +388,13 @@ impl Workspace {
                 settings_page: None,
                 terminal_font_picker: None,
                 settings_search,
+                ui_zoom_input,
+                terminal_zoom_input,
                 usage_schedule_error: None,
+                expanded_provider_account: None,
+                deleting_provider_account: None,
+                usage_schedule_input: None,
+                editing_usage_window_target: false,
                 usage_schedule_history: Default::default(),
                 usage_schedule_running: Default::default(),
                 local_profile_name,
@@ -376,6 +411,7 @@ impl Workspace {
                 profile_checks: Default::default(),
                 usage: Default::default(),
                 usage_refreshing: false,
+                usage_poll_running: false,
                 usage_manual: false,
                 usage_now: usage::now(),
                 inspector: None,
@@ -405,13 +441,33 @@ impl Workspace {
                 terminals: Vec::new(),
                 account_name,
                 search,
-                editing: None,
+                rename_account_name,
                 adding_provider: None,
                 provider_cli: Default::default(),
+                installing_cli: Default::default(),
                 error,
             }
         });
         entity.update(cx, |this, cx| {
+            for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
+                let input = this.zoom_input(surface).clone();
+                let current = this.zoom_percent(surface, cx);
+                this.set_zoom_percent(surface, current, window, cx);
+                cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let percent = this.entered_zoom_percent(surface, cx);
+                        this.set_zoom_percent(surface, percent, window, cx);
+                    }
+                }).detach();
+                cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                    let step = match event {
+                        NumberInputEvent::Step(StepAction::Decrement) => -1,
+                        NumberInputEvent::Step(StepAction::Increment) => 1,
+                    };
+                    let percent = adjusted_zoom(this.entered_zoom_percent(surface, cx), step);
+                    this.set_zoom_percent(surface, percent, window, cx);
+                }).detach();
+            }
             let zoom_owner = cx.weak_entity();
             cx.intercept_keystrokes(move |event, window, cx| {
                 let Some(step) = crate::welcome::zoom_step(&event.keystroke) else {
@@ -672,6 +728,9 @@ impl Workspace {
         let now = chrono::Local::now();
         for account in &self.accounts {
             let id = &account.id;
+            if self.deleting_provider_account.as_ref() == Some(id) {
+                continue;
+            }
             let Ok(adapter) = provider::registry()
                 .require(&account.provider, Capability::AutomaticUsageWindow)
                 .cloned()
@@ -731,6 +790,7 @@ impl Workspace {
                     let profiles = this
                         .accounts
                         .iter()
+                        .filter(|account| this.deleting_provider_account.as_ref() != Some(&account.id))
                         .map(|account| {
                             let ready = matches!(
                                 this.agents.get(&account.id),
@@ -747,6 +807,7 @@ impl Workspace {
                             )
                         })
                         .collect::<Vec<_>>();
+                    this.usage_poll_running = true;
                     (profiles, std::mem::take(&mut this.usage_manual))
                 }) else {
                     break;
@@ -756,36 +817,41 @@ impl Workspace {
                         let mut latest = std::collections::HashMap::new();
                         let mut window_history = Vec::new();
                         for (id, home, provider, ready, automatic_window) in profiles {
-                            let adapter = provider::registry().resolve(&provider).ok();
-                            let Some(source) = adapter.and_then(|adapter| adapter.usage()) else { continue };
+                            let Ok(adapter) = provider::registry().resolve(&provider) else { continue };
+                            let source = adapter.usage();
                             let due = attempted.get(&id).is_none_or(|at: &u64| {
                                 now.saturating_sub(*at) >= usage::REFRESH_SECONDS
                             });
                             if manual || due {
                                 attempted.insert(id.clone(), now);
-                                let result = {
-                                    if ready && let Ok(identity) = source.identity(&home) {
-                                        identities.insert(id.clone(), identity);
-                                    }
-                                    if ready {
-                                        source.refresh_open_session(&home, manual)
-                                    } else {
-                                        source.refresh_closed_profile(&home, manual)
-                                    }
-                                };
-                                match result {
-                                    Ok(()) => {
-                                        failures.remove(&id);
-                                        if let Some(enabled_at) = automatic_window
-                                            && let Some(records) = adapter.and_then(|adapter| adapter.automatic_window()).and_then(|window| automatic_window::run_due(window, &home, enabled_at))
-                                        {
-                                            window_history.push((id.clone(), records));
+                                if let Ok(identity) = adapter.account_identity(&home) {
+                                    identities.insert(id.clone(), identity);
+                                }
+                                if let Some(source) = source {
+                                    let result = {
+                                        if ready {
+                                            source.refresh_open_session(&home, manual)
+                                        } else {
+                                            source.refresh_closed_profile(&home, manual)
+                                        }
+                                    };
+                                    match result {
+                                        Ok(()) => {
+                                            failures.remove(&id);
+                                        }
+                                        Err(error) => {
+                                            failures.insert(id.clone(), error.to_string());
                                         }
                                     }
-                                    Err(error) => { failures.insert(id.clone(), error.to_string()); }
+                                    if let Some(enabled_at) = automatic_window
+                                        && let Some(connector) = adapter.automatic_window()
+                                        && let Some(records) = automatic_window::run_due(connector, &home, enabled_at)
+                                    {
+                                        window_history.push((id.clone(), records));
+                                    }
                                 }
                             }
-                            let thread = ready.then(|| source.usage_conversation(&home)).flatten();
+                            let thread = source.filter(|_| ready).and_then(|source| source.usage_conversation(&home));
                             let mut value = usage::read(&home, thread.as_deref());
                             value.identity = identities.get(&id).cloned().flatten();
                             value.error = failures.get(&id).cloned();
@@ -802,6 +868,7 @@ impl Workspace {
                 identities = account_identities;
                 if this
                     .update_in(cx, |this, window, cx| {
+                        this.usage_poll_running = false;
                         let minute_changed = this.usage_now / 60 != now / 60;
                         let history_changed = !window_history.is_empty();
                         this.usage_schedule_history.extend(window_history);
@@ -1095,7 +1162,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         diagnostics::event("workspace.open_agent", json!({"profile": id}));
-        if self.agent(&id).is_none() {
+        if self.agent(&id).is_none() || self.deleting_provider_account.as_ref() == Some(&id) {
             return;
         }
         let tab = Tab::Agent(id.clone());
@@ -1492,16 +1559,58 @@ impl Workspace {
         self.layout.ui_zoom_percent.unwrap_or(100).clamp(75, 160)
     }
 
-    pub(crate) fn change_ui_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
-        let current = self.ui_zoom();
-        let next = adjusted_zoom(current, step);
-        if current != next {
-            self.layout.ui_zoom_percent = Some(next);
-            self.persist(cx);
+    fn zoom_input(&self, surface: ZoomSurface) -> &Entity<InputState> {
+        match surface {
+            ZoomSurface::Interface => &self.ui_zoom_input,
+            ZoomSurface::Terminal => &self.terminal_zoom_input,
         }
     }
 
-    fn zoom_focused_surface(&mut self, step: i8, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn zoom_percent(&self, surface: ZoomSurface, cx: &App) -> u16 {
+        match surface {
+            ZoomSurface::Interface => self.ui_zoom(),
+            ZoomSurface::Terminal => self.terminal_zoom(cx),
+        }
+    }
+
+    fn entered_zoom_percent(&self, surface: ZoomSurface, cx: &App) -> u16 {
+        self.zoom_input(surface)
+            .read(cx)
+            .value()
+            .parse()
+            .unwrap_or_else(|_| self.zoom_percent(surface, cx))
+            .clamp(75, 160)
+    }
+
+    fn set_zoom_percent(
+        &mut self,
+        surface: ZoomSurface,
+        percent: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let percent = percent.clamp(75, 160);
+        let input = self.zoom_input(surface);
+        let text = percent.to_string();
+        if input.read(cx).value().as_str() != text {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        if self.zoom_percent(surface, cx) != percent {
+            match surface {
+                ZoomSurface::Interface => {
+                    self.layout.ui_zoom_percent = Some(percent);
+                    self.persist(cx);
+                }
+                ZoomSurface::Terminal => {
+                    self.layout.terminal_zoom_percent = Some(percent);
+                    self.layout.terminal_font_size = None;
+                    self.apply_terminal_preferences(cx);
+                }
+            }
+        }
+    }
+
+    fn zoom_focused_surface(&mut self, step: i8, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.settings_page.is_none()
             && !self.project_dialog_open
             && let Some(tab) = self.active.as_ref()
@@ -1520,7 +1629,7 @@ impl Workspace {
                 return true;
             }
         }
-        self.change_ui_zoom(step, cx);
+        self.set_zoom_percent(ZoomSurface::Interface, adjusted_zoom(self.ui_zoom(), step), window, cx);
         true
     }
 
@@ -1546,16 +1655,6 @@ impl Workspace {
                 (100. * f32::from(size.clamp(10, 24)) / base).round() as u16
             })
         }).clamp(75, 160)
-    }
-
-    pub(crate) fn change_terminal_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
-        let current = self.terminal_zoom(cx);
-        let next = adjusted_zoom(current, step);
-        if current != next {
-            self.layout.terminal_zoom_percent = Some(next);
-            self.layout.terminal_font_size = None;
-            self.apply_terminal_preferences(cx);
-        }
     }
 
     pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
@@ -2253,7 +2352,7 @@ impl Workspace {
                     )
                 }))
         {
-            self.error = Some("Encerre o Codex e feche os terminais antes de arquivar.".into());
+            self.error = Some("Encerre as sessões dos agentes e feche os terminais antes de arquivar.".into());
             cx.notify();
             return;
         }
@@ -2505,7 +2604,7 @@ impl Workspace {
                 self.open_agent(account, window, cx);
             } else {
                 self.error = Some(
-                    "Encerre a sessão ativa no Codex com /exit antes de abrir outro checkout."
+                    "Encerre a sessão ativa do agente antes de abrir outro checkout."
                         .into(),
                 );
                 cx.notify();
@@ -2868,6 +2967,8 @@ impl Workspace {
         self.settings_page = Some(page);
         if page == SettingsPage::Terminal {
             self.prepare_terminal_font_picker(window, cx);
+        } else if page == SettingsPage::Providers {
+            self.refresh_provider_cli(window, cx);
         }
         self.settings_search.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -2876,51 +2977,92 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Starts the add-account form under `provider`'s section.
+    /// Opens the add-account dialog for the selected provider.
     pub(crate) fn begin_account(
         &mut self,
         provider: ProviderId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.editing = None;
         self.error = None;
         self.adding_provider = Some(provider);
-        self.account_name.update(cx, |input, cx| {
-            input.set_value("", window, cx);
-            input.focus_handle(cx).focus(window, cx);
-        });
+        self.account_name.update(cx, |input, cx| input.set_value("", window, cx));
+        self.open_add_account_dialog(window, cx);
         cx.notify();
     }
 
-    pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn install_provider_cli(
+        &mut self,
+        id: ProviderId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(adapter) = provider::registry().resolve(&id) else {
+            return;
+        };
+        let Some(installer) = adapter.installer() else {
+            return;
+        };
+        if !self.installing_cli.insert(id.clone()) {
+            return;
+        }
+        diagnostics::event("provider.cli.install", json!({"provider": id}));
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let found = cx
-                .background_spawn(async {
-                    provider::registry()
-                        .adapters()
-                        .map(|adapter| {
-                            (
-                                adapter.id(),
-                                adapter
-                                    .detect()
-                                    .map(|cli| (cli.path, cli.version))
-                                    .map_err(|error| error.to_string()),
-                            )
-                        })
-                        .collect::<Vec<_>>()
+            let result = cx
+                .background_spawn(async move {
+                    if adapter.locate().is_err() {
+                        installer.run()?;
+                    }
+                    let cli = adapter.detect().map_err(|error| error.to_string())?;
+                    if cli.version.is_none() {
+                        return Err("A CLI foi encontrada, mas não respondeu à verificação de versão.".to_owned());
+                    }
+                    Ok((cli.path, cli.version))
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                this.provider_cli = found.into_iter().collect();
+                diagnostics::event("provider.cli.install.finished", json!({
+                    "provider": id,
+                    "ok": result.is_ok(),
+                    "error": result.as_ref().err(),
+                }));
+                this.installing_cli.remove(&id);
+                this.error = result.as_ref().err().cloned();
+                this.provider_cli.insert(id, result);
                 cx.notify();
             });
         })
         .detach();
     }
 
+    pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
+        for adapter in provider::registry().adapters() {
+            if self.installing_cli.contains(&adapter.id()) {
+                continue;
+            }
+            cx.spawn_in(window, async move |this, cx| {
+                let found = cx
+                    .background_spawn(async {
+                        adapter
+                            .detect()
+                            .map(|cli| (cli.path, cli.version))
+                            .map_err(|error| error.to_string())
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    let id = adapter.id();
+                    if !this.installing_cli.contains(&id) && this.provider_cli.get(&id) != Some(&found) {
+                        this.provider_cli.insert(id, found);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     pub(crate) fn clear_account_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing = None;
         self.adding_provider = None;
         self.account_name
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -2933,35 +3075,128 @@ impl Workspace {
             return;
         };
         self.settings_page = Some(crate::settings::SettingsPage::Providers);
+        self.set_expanded_provider_account(Some(id.clone()), window, cx);
         self.settings_search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.adding_provider = None;
-        self.editing = Some(id);
-        self.account_name.update(cx, |input, cx| {
+        self.rename_account_name.update(cx, |input, cx| {
             input.set_value(name, window, cx);
             input.focus_handle(cx).focus(window, cx);
         });
     }
 
+    pub(crate) fn delete_provider_account(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        if self.deleting_provider_account.is_some() {
+            return;
+        }
+        let Some(account) = self.agent(&id).cloned() else { return };
+        self.deleting_provider_account = Some(id.clone());
+        self.error = None;
+        let tab = Tab::Agent(id.clone());
+        self.split_terminals.retain(|split| split.owner != tab);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let live = loop {
+                let Ok(ready) = this.update_in(cx, |this, _, _| {
+                    if this.usage_poll_running
+                        || matches!(this.agents.get(&id), Some(AgentState::Starting { .. }))
+                        || this.browser_logins.get(&id) == Some(&None)
+                        || this.profile_checks.get(&id) == Some(&None)
+                        || this.usage_schedule_running.contains(&id)
+                    {
+                        return None;
+                    }
+                    Some(match this.agents.remove(&id) {
+                        Some(AgentState::Ready { live, .. }) => Some(live),
+                        _ => None,
+                    })
+                }) else { return };
+                if let Some(live) = ready {
+                    break live;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+            };
+            let result = cx.background_spawn(async move {
+                drop(live);
+                accounts::delete_account(&account)
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.deleting_provider_account = None;
+                if let Err(error) = result {
+                    this.error = Some(format!("Não foi possível excluir a conta: {error}"));
+                    cx.notify();
+                    return;
+                }
+                this.accounts.retain(|account| account.id != id);
+                this.tabs.retain(|item| item != &tab);
+                if this.active.as_ref() == Some(&tab) {
+                    this.active = this.tabs.last().cloned();
+                    this.sync_active_checkout(window, cx);
+                }
+                if this.layout.active.as_ref() == Some(&id) {
+                    this.layout.active = None;
+                }
+                this.layout.automatic_usage_windows.remove(&id);
+                this.layout.usage_window_targets.remove(&id);
+                this.layout.active_checkouts.remove(&id);
+                this.layout.checkout_sessions.retain(|session| session.account != id);
+                this.usage_schedule_history.remove(&id);
+                this.browser_logins.remove(&id);
+                this.profile_checks.remove(&id);
+                this.usage.remove(&id);
+                this.details.remove(&id);
+                this.history_rows.retain(|(account, _)| account != &id);
+                if this.expanded_provider_account.as_ref() == Some(&id) {
+                    this.set_expanded_provider_account(None, window, cx);
+                }
+                this.persist(cx);
+                if this.error.is_none() {
+                    window.close_dialog(cx);
+                }
+            });
+        }).detach();
+    }
+
+    pub(crate) fn save_account_name(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.expanded_provider_account.as_ref() != Some(id) {
+            return;
+        }
+        let Some(account) = self.accounts.iter_mut().find(|account| &account.id == id) else {
+            return;
+        };
+        let name = self.rename_account_name.read(cx).value();
+        diagnostics::event("workspace.save_account", json!({"renaming": true, "profile": id}));
+        match accounts::rename_account(account, name.as_str()) {
+            Ok(updated) => {
+                let name = updated.name.clone();
+                *account = updated;
+                self.error = None;
+                self.rename_account_name.update(cx, |input, cx| input.set_value(name, window, cx));
+            }
+            Err(error) => self.error = Some(error.to_string()),
+        }
+        cx.notify();
+    }
+
     pub(crate) fn save_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        let Some(provider) = self.adding_provider.as_ref() else { return };
         diagnostics::event(
             "workspace.save_account",
-            json!({"renaming": self.editing.is_some()}),
+            json!({"renaming": false}),
         );
         let name = self.account_name.read(cx).value().to_string();
-        let previous = self.editing.as_ref().and_then(|id| self.agent(id));
-        let renaming = previous.is_some();
-        let result = match previous {
-            Some(account) => accounts::rename_account(account, &name),
-            None => accounts::new_account(&self.adding_provider.clone().unwrap_or_default(), &name),
-        }
+        let result = accounts::new_account(provider, &name)
         .and_then(|account| Ok((account, accounts::accounts()?)));
         match result {
             Ok((account, list)) => {
                 self.accounts = list;
                 self.error = None;
                 self.clear_account_edit(window, cx);
-                if !renaming {
+                window.close_dialog(cx);
+                self.set_expanded_provider_account(Some(account.id.clone()), window, cx);
+                if provider::registry().supports(&account.provider, Capability::SignIn) {
                     self.login(&account.id, window, cx);
                 }
             }
@@ -3402,6 +3637,9 @@ fn list_conversations(
 fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<String> {
     let adapter = provider::registry().resolve(provider)?;
     let version = adapter.detect()?.version.ok_or_else(|| io::Error::other(format!("Não foi possível identificar a versão do {}.", adapter.name())))?;
+    if !adapter.support(Capability::SignIn).is_supported() {
+        return Ok(format!("{version} · Login gerenciado pela CLI"));
+    }
     let login = match adapter.login_state(home)? {
         provider::LoginState::LoggedIn => "Login ativo",
         provider::LoginState::LoggedOut => "Login indisponível",

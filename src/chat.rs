@@ -1,28 +1,19 @@
-use std::{io, path::Path};
-
 use gpui_kit::{prelude::FluentBuilder, *};
 use serde::Deserialize;
 
 use crate::theme::{MESSAGE, MUTED, SURFACE, TEXT};
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Page {
-    data: Vec<Turn>,
-    next_cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Turn {
-    id: String,
-    status: TurnStatus,
-    items: Vec<Item>,
-    error: Option<TurnError>,
+pub(crate) struct Turn {
+    pub(crate) id: String,
+    pub(crate) status: TurnStatus,
+    pub(crate) items: Vec<Item>,
+    pub(crate) error: Option<TurnError>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum TurnStatus {
+pub(crate) enum TurnStatus {
     Completed,
     InProgress,
     Interrupted,
@@ -32,13 +23,13 @@ enum TurnStatus {
 }
 
 #[derive(Deserialize)]
-struct TurnError {
+pub(crate) struct TurnError {
     message: String,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-enum Item {
+pub(crate) enum Item {
     UserMessage {
         content: Vec<Input>,
     },
@@ -59,7 +50,7 @@ enum Item {
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-enum Input {
+pub(crate) enum Input {
     Text {
         text: String,
     },
@@ -76,6 +67,14 @@ pub struct Timeline {
 }
 
 impl Timeline {
+    pub(crate) fn new(thread_id: String, turns: Vec<Turn>, next_cursor: Option<String>) -> Self {
+        Self {
+            thread_id,
+            turns,
+            next_cursor,
+        }
+    }
+
     pub fn has_older(&self) -> bool {
         self.next_cursor.is_some()
     }
@@ -111,42 +110,6 @@ impl Timeline {
             *self = latest;
         }
     }
-}
-
-/// Builds a timeline from turns in the app-server's JSON shape, oldest first.
-/// Providers without an app-server use it to feed the activity view.
-pub fn timeline_from_turns(
-    thread_id: String,
-    turns: Vec<serde_json::Value>,
-) -> io::Result<Timeline> {
-    let page: Page = serde_json::from_value(serde_json::json!({
-        "data": turns,
-        "nextCursor": null,
-    }))?;
-    Ok(Timeline {
-        thread_id,
-        turns: page.data,
-        next_cursor: None,
-    })
-}
-
-pub fn load(home: &Path) -> io::Result<Timeline> {
-    load_page(home, None)
-}
-
-pub fn load_older(home: &Path, thread_id: &str, cursor: &str) -> io::Result<Timeline> {
-    load_page(home, Some((thread_id, cursor)))
-}
-
-fn load_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<Timeline> {
-    let (thread_id, response) = crate::live::chat_page(home, cursor)?;
-    let mut page: Page = serde_json::from_value(response)?;
-    page.data.reverse();
-    Ok(Timeline {
-        thread_id,
-        turns: page.data,
-        next_cursor: page.next_cursor,
-    })
 }
 
 fn message(label: &'static str, text: String, from_user: bool) -> Div {
@@ -197,7 +160,7 @@ fn activity(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn render_item(item: &Item) -> Option<Div> {
+fn render_item(item: &Item, agent_label: &'static str) -> Option<Div> {
     match item {
         Item::UserMessage { content } => {
             let text = content
@@ -211,7 +174,7 @@ fn render_item(item: &Item) -> Option<Div> {
                 .join("\n");
             Some(message("Pedido", text, true))
         }
-        Item::AgentMessage { text } => Some(message("Codex", text.clone(), false)),
+        Item::AgentMessage { text } => Some(message(agent_label, text.clone(), false)),
         Item::CommandExecution { command } => Some(activity(format!("Terminal · {command}"))),
         Item::FileChange => Some(activity("Arquivos alterados")),
         Item::McpToolCall { server, tool } => Some(activity(format!("{server} · {tool}"))),
@@ -219,7 +182,7 @@ fn render_item(item: &Item) -> Option<Div> {
     }
 }
 
-pub fn render(timeline: &Timeline) -> impl IntoElement {
+pub fn render(timeline: &Timeline, agent_label: &'static str) -> impl IntoElement {
     div()
         .w_full()
         .max_w(crate::theme::ui_rem(820.))
@@ -244,7 +207,7 @@ pub fn render(timeline: &Timeline) -> impl IntoElement {
                 .flex_col()
                 .gap_2()
                 .children(turn.items.iter().enumerate().filter_map(|(index, item)| {
-                    render_item(item).map(|item| item.id(("chat-item", index)))
+                    render_item(item, agent_label).map(|item| item.id(("chat-item", index)))
                 }))
                 .children(status.map(activity))
                 .children(
@@ -326,7 +289,7 @@ fn activity_excerpt(text: &str) -> String {
 mod tests {
     use serde_json::json;
 
-    use super::{Item, Page, Timeline, Turn, TurnStatus, delegation};
+    use super::{Item, Timeline, Turn, TurnStatus, delegation};
 
     #[test]
     fn older_history_cannot_be_merged_into_another_conversation() {
@@ -413,8 +376,7 @@ mod tests {
 
     #[test]
     fn protocol_history_preserves_messages_and_unknown_item_types() {
-        let page: Page = serde_json::from_value(json!({
-            "data": [{
+        let turn: Turn = serde_json::from_value(json!({
                 "id": "turn1",
                 "status": "completed",
                 "items": [
@@ -424,13 +386,11 @@ mod tests {
                     {"id": "b", "type": "futureItem"},
                     {"id": "c", "type": "agentMessage", "text": "Resposta"}
                 ]
-            }],
-            "nextCursor": null
         }))
         .unwrap();
-        assert!(matches!(page.data[0].items[0], Item::UserMessage { .. }));
-        assert!(matches!(page.data[0].items[1], Item::Other));
-        assert!(matches!(page.data[0].items[2], Item::AgentMessage { .. }));
-        assert_eq!(delegation(&page.data[0]), Some(("conta2", "Leia o README")));
+        assert!(matches!(turn.items[0], Item::UserMessage { .. }));
+        assert!(matches!(turn.items[1], Item::Other));
+        assert!(matches!(turn.items[2], Item::AgentMessage { .. }));
+        assert_eq!(delegation(&turn), Some(("conta2", "Leia o README")));
     }
 }

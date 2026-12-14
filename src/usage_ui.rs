@@ -41,6 +41,14 @@ impl Workspace {
             || "Uso dos agentes".to_owned(),
             |account| {
                 let name = provider::display_name(&account.provider);
+                if limits.is_none()
+                    && let Some(tokens) = usage.and_then(|usage| usage.tokens.as_ref())
+                {
+                    return format!(
+                        "{name} · {} · {} tokens na conversa",
+                        account.name, tokens.total.total_tokens
+                    );
+                }
                 if provider::registry().supports(&account.provider, Capability::Usage) {
                     format!(
                         "{name} · {} · {} {}",
@@ -129,6 +137,9 @@ impl Workspace {
         popover: WeakEntity<PopoverState>,
     ) -> impl IntoElement {
         let selected = self.usage_account();
+        let display = self.layout.usage_display;
+        let mode_workspace = workspace.clone();
+        let mode_popover = popover.clone();
         div()
             .w((width - px(28.)).clamp(px(190.), px(460.)))
             .flex()
@@ -142,50 +153,58 @@ impl Workspace {
                     .child(usage_icon(None))
                     .child(
                         div()
-                            .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Uso dos agentes"),
                     )
-                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh")),
-            )
-            .child(
-                div().flex().items_center().gap_1().children(
-                    [UsageDisplay::Remaining, UsageDisplay::Used]
-                        .into_iter()
-                        .map(|display| {
-                            let workspace = workspace.clone();
-                            crate::ui::action_button(display.label())
-                                .ghost()
-                                .small()
-                                .compact()
-                                .label(display.label())
-                                .selected(self.layout.usage_display == display)
-                                .on_click(move |_, _, cx| {
-                                    let _ = workspace.update(cx, |this, cx| {
-                                        this.layout.usage_display = display;
-                                        if let Err(error) = accounts::save_workspace(&this.layout) {
-                                            this.error = Some(error.to_string());
-                                        }
-                                        crate::diagnostics::event(
-                                            "workspace.usage.display",
-                                            serde_json::json!({"display": display}),
-                                        );
-                                        cx.notify();
-                                    });
-                                })
-                        }),
-                ),
+                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh"))
+                    .child(
+                        crate::ui::action_button("usage-display-toggle")
+                            .ml_auto()
+                            .ghost()
+                            .small()
+                            .compact()
+                            .selected(true)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(display.label())
+                                    .child(
+                                        Icon::default()
+                                            .path(LucideIcon::ArrowUpDown.asset_path())
+                                            .size(crate::theme::ui_rem(12.))
+                                            .text_color(rgb(MUTED)),
+                                    ),
+                            )
+                            .accessibility_label("Alternar entre uso restante e usado")
+                            .tooltip("Alternar entre restante e usado")
+                            .on_click(move |_, _, cx| {
+                                let _ = mode_workspace.update(cx, |this, cx| {
+                                    let display = match this.layout.usage_display {
+                                        UsageDisplay::Remaining => UsageDisplay::Used,
+                                        UsageDisplay::Used => UsageDisplay::Remaining,
+                                    };
+                                    this.layout.usage_display = display;
+                                    if let Err(error) = accounts::save_workspace(&this.layout) {
+                                        this.error = Some(error.to_string());
+                                    }
+                                    crate::diagnostics::event(
+                                        "workspace.usage.display",
+                                        serde_json::json!({"display": display}),
+                                    );
+                                    cx.notify();
+                                });
+                                let _ = mode_popover.update(cx, |_, cx| cx.notify());
+                            }),
+                    ),
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
                     .p(spacing::CONTROL_INSET)
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child(div().flex_1().min_w_0().child("Contas"))
-                    .child(div().text_right().child(self.layout.usage_display.label())),
+                    .child("Contas"),
             )
             .child(
                 div()
@@ -213,6 +232,30 @@ impl Workspace {
                         )
                     }),
             )
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(BORDER))
+                    .pt(spacing::CONTROL_INSET)
+                    .child(
+                        crate::ui::action_button("usage-manage-accounts")
+                            .ghost()
+                            .small()
+                            .w_full()
+                            .child(div().w_full().text_left().child("Gerenciar contas…"))
+                            .accessibility_label("Gerenciar contas")
+                            .on_click(move |_, window, cx| {
+                                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
+                                let _ = workspace.update(cx, |this, cx| {
+                                    this.show_settings_page(
+                                        crate::settings::SettingsPage::Providers,
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    ),
+            )
     }
 
     fn usage_row(
@@ -225,6 +268,10 @@ impl Workspace {
         let supported = provider::registry().supports(&account.provider, Capability::Usage);
         let data = self.usage.get(&account.id);
         let limits = data.and_then(|usage| usage.limits.as_ref());
+        let tokens_without_limits = limits
+            .is_none()
+            .then(|| data.and_then(|usage| usage.tokens.as_ref()))
+            .flatten();
         let identity = data.and_then(|usage| usage.identity.as_ref());
         let email = identity
             .map(|identity| identity.email.trim())
@@ -317,7 +364,7 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .when(supported, |row| {
+                    .when(supported && tokens_without_limits.is_none(), |row| {
                         row.child(usage_window(
                             short,
                             self.usage_now,
@@ -332,6 +379,14 @@ impl Workspace {
                             stale,
                             false,
                         ))
+                    })
+                    .when_some(tokens_without_limits, |row, tokens| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child(format!("{} tokens", tokens.total.total_tokens)),
+                        )
                     })
                     .when(!supported, |row| {
                         row.child(
@@ -367,11 +422,7 @@ impl UsageDisplay {
 }
 
 fn usage_icon(id: Option<&ProviderId>) -> impl IntoElement {
-    let path = id
-        .and_then(|id| provider::registry().resolve(id).ok())
-        .map(|adapter| adapter.icon().path)
-        .unwrap_or_else(|| LucideIcon::Gauge.asset_path());
-    svg().path(path).size(px(11.)).text_color(rgb(TEXT))
+    crate::ui::provider_mark(id, crate::theme::ui_rem(14.), LucideIcon::Gauge)
 }
 
 fn usage_color(used: i32, stale: bool) -> u32 {
@@ -527,7 +578,7 @@ pub(crate) fn conversation_tokens(value: Option<&TokenUsage>) -> impl IntoElemen
             panel.child(
                 div()
                     .text_color(rgb(MUTED))
-                    .child("Aguardando dados do Codex"),
+                    .child("Aguardando dados de uso do perfil"),
             )
         })
 }

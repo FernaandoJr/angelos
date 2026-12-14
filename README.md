@@ -1,6 +1,12 @@
 # Angelos
 
-Angelos é um workspace nativo para executar agentes Codex com perfis e conversas independentes.
+Angelos is a native workspace for running coding agents with separate profiles and conversations.
+
+## Provider setup
+
+Install the vendor CLI for each provider you want to use and make it available on the desktop application's PATH. In **Settings > Providers**, create an Angelos profile for that CLI. Use the browser sign-in where offered, or run the provider's native sign-in command in the agent terminal. Select the model in the CLI.
+
+The [provider capability matrix](docs/provider-ecosystem.md#preview-capabilities-in-angelos) lists the supported login, resume, usage, and MCP workflows. Its qualification log records tested CLI versions, platforms, and remaining account validation.
 
 ## Pacotes para Windows
 
@@ -11,13 +17,13 @@ rustup override set 1.100.1
 ./scripts/package-windows.ps1 -Iscc 'C:/caminho/para/ISCC.exe'
 ```
 
-O script roda os testes e gera o instalador, o ZIP portátil e o arquivo SHA-256 em `target/dist/v<versão>`. Para usar os agentes, instale o Codex CLI e confirme que `codex.exe` está no PATH.
+O script roda os testes e gera o instalador, o ZIP portátil e o arquivo SHA-256 em `target/dist/v<versão>`.
 
 Atualizações do instalador usam o mesmo identificador de aplicativo. Os perfis e o histórico ficam em `%LOCALAPPDATA%/Angelos/accounts`.
 
 ## Pacote para Linux
 
-O pacote portátil é compilado para Linux x86-64 no Ubuntu 24.04. Extraia o binário `angelos` e execute `./angelos` em uma sessão gráfica. O desktop precisa de um driver Vulkan compatível com o GPUI e das bibliotecas Fontconfig e XKB. O Codex CLI deve estar no PATH como `codex`. Os perfis e logs ficam em `$XDG_DATA_HOME/angelos`, com padrão em `~/.local/share/angelos`.
+O pacote portátil é compilado para Linux x86-64 no Ubuntu 24.04. Extraia o binário `angelos` e execute `./angelos` em uma sessão gráfica. O desktop precisa de um driver Vulkan compatível com o GPUI e das bibliotecas Fontconfig e XKB. Os perfis e logs ficam em `$XDG_DATA_HOME/angelos`, com padrão em `~/.local/share/angelos`.
 
 Para compilar no Ubuntu 24.04:
 

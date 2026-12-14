@@ -26,9 +26,19 @@ use crate::{
     usage::AccountIdentity,
 };
 
+mod acp;
+mod antigravity;
+pub(crate) mod catalog;
+pub(crate) mod install;
 pub(crate) mod claude;
 mod claude_live;
+mod cli_output;
 pub(crate) mod codex;
+mod copilot;
+mod grok;
+mod isolated_home;
+mod mcp_config;
+mod opencode;
 
 #[cfg(test)]
 mod tests;
@@ -79,17 +89,19 @@ pub enum Capability {
     Activity,
     Usage,
     AutomaticUsageWindow,
+    McpTools,
     Delegation,
 }
 
 impl Capability {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::SignIn,
         Self::ResumeConversation,
         Self::ListConversations,
         Self::Activity,
         Self::Usage,
         Self::AutomaticUsageWindow,
+        Self::McpTools,
         Self::Delegation,
     ];
 
@@ -102,6 +114,7 @@ impl Capability {
             Self::Activity => "activity",
             Self::Usage => "usage",
             Self::AutomaticUsageWindow => "automatic_usage_window",
+            Self::McpTools => "mcp_tools",
             Self::Delegation => "delegation",
         }
     }
@@ -114,6 +127,7 @@ impl Capability {
             Self::Activity => "Atividade",
             Self::Usage => "Uso e limites",
             Self::AutomaticUsageWindow => "Janela automática de uso",
+            Self::McpTools => "Usar o MCP do Angelos",
             Self::Delegation => "Receber delegações",
         }
     }
@@ -258,6 +272,10 @@ pub trait UsageSource: Send + Sync {
     /// Reads limits for a profile with no open session.
     fn refresh_closed_profile(&self, home: &Path, manual: bool) -> io::Result<()>;
     fn identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>>;
+    /// Providers may have a live session without exposing its token counters.
+    fn session_open(&self, home: &Path) -> bool {
+        self.usage_conversation(home).is_some()
+    }
     /// Conversation whose token usage should be reported, when a session is open.
     fn usage_conversation(&self, home: &Path) -> Option<String>;
 }
@@ -334,6 +352,10 @@ pub trait ProviderAdapter: Send + Sync {
         Err(self.unsupported(Capability::ResumeConversation).into())
     }
 
+    fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
+        self.usage().map_or(Ok(None), |source| source.identity(home))
+    }
+
     fn usage(&self) -> Option<&dyn UsageSource> {
         None
     }
@@ -370,6 +392,10 @@ pub trait ProviderAdapter: Send + Sync {
         }
     }
 
+    fn installer(&self) -> Option<install::Installer> {
+        None
+    }
+
     /// Finds the CLI on `PATH`.
     fn locate(&self) -> Result<PathBuf, Unavailable> {
         let program = self.executable();
@@ -382,21 +408,52 @@ pub trait ProviderAdapter: Send + Sync {
     /// Finds the CLI and reads its version for display.
     fn detect(&self) -> Result<CliInfo, Unavailable> {
         let path = self.locate()?;
-        let mut command = Command::new(&path);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        let version = command
-            .arg("--version")
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .filter(|version| !version.is_empty());
+        let (program, script) = cli_invocation(&path);
+        let mut command = Command::new(program);
+        command.args(script);
+        let version =
+            cli_output::capture(command.arg("--version"), std::time::Duration::from_secs(15))
+                .ok()
+                .filter(|(status, _)| status.success())
+                .and_then(|(_, output)| self.parse_version(&String::from_utf8_lossy(&output)));
         Ok(CliInfo { path, version })
     }
+
+    fn parse_version(&self, output: &str) -> Option<String> {
+        let output = output.trim();
+        (!output.is_empty()).then(|| output.to_owned())
+    }
+}
+
+#[cfg(windows)]
+fn find_npm_cli(shim: &str, entry: &str) -> Option<PathBuf> {
+    find_in_path("node.exe")?;
+    let shim = find_in_path(shim)?;
+    let directory = shim.parent()?;
+    [directory.join("node_modules"), directory.join("..")]
+        .into_iter()
+        .map(|modules| modules.join(entry))
+        .find(|path| path.is_file())
+        .and_then(|path| path.canonicalize().ok())
+        .map(|path| crate::platform::terminal_directory(&path).to_owned())
+}
+
+fn terminal_for_cli(path: &Path) -> gpui_terminal::PtyCommand {
+    let (program, script) = cli_invocation(path);
+    let terminal = gpui_terminal::PtyCommand::new(program);
+    match script {
+        Some(script) => terminal.arg(script),
+        None => terminal,
+    }
+}
+
+fn cli_invocation(path: &Path) -> (PathBuf, Option<&Path>) {
+    #[cfg(windows)]
+    if path.extension().is_some_and(|ext| ext == "js") {
+        let node = find_in_path("node.exe").unwrap_or_else(|| PathBuf::from("node.exe"));
+        return (node, Some(path));
+    }
+    (path.to_owned(), None)
 }
 
 pub fn find_in_path(program: &str) -> Option<PathBuf> {
@@ -437,6 +494,10 @@ impl Registry {
         for adapter in [
             Arc::new(codex::CodexAdapter) as Arc<dyn ProviderAdapter>,
             Arc::new(claude::ClaudeAdapter),
+            Arc::new(opencode::OpenCode),
+            Arc::new(grok::Grok),
+            Arc::new(copilot::Copilot),
+            Arc::new(antigravity::Antigravity),
         ] {
             registry
                 .register(adapter)

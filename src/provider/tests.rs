@@ -51,7 +51,7 @@ pub(super) fn assert_capabilities_are_honest(adapter: &dyn ProviderAdapter) {
                 .as_ref()
                 .map_or_else(|error| unavailable_in(error).is_none(), |_| true),
             // Launch-time resume has no separate interface to probe.
-            Capability::ResumeConversation => continue,
+            Capability::ResumeConversation | Capability::McpTools => continue,
             Capability::Activity => adapter.activity().is_some(),
             Capability::Usage => adapter.usage().is_some(),
             Capability::AutomaticUsageWindow => adapter.automatic_window().is_some(),
@@ -72,6 +72,24 @@ fn builtin_adapters_advertise_only_what_they_implement() {
     for adapter in Registry::builtin().adapters() {
         assert_capabilities_are_honest(adapter.as_ref());
     }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires npm-installed Copilot and Node on PATH"]
+fn native_windows_npm_copilot_reports_version() {
+    let registry = Registry::builtin();
+    let provider = "github-copilot";
+    let id = ProviderId::from_static(provider);
+    let cli = registry.resolve(&id).unwrap().detect().unwrap();
+    assert_eq!(cli.path.extension(), Some(std::ffi::OsStr::new("js")));
+    assert!(
+        cli.version
+            .as_deref()
+            .is_some_and(|version| semver::Version::parse(version).is_ok()),
+        "Unexpected CLI version for {provider}: {:?}",
+        cli.version
+    );
 }
 
 /// A third provider defined entirely in this file. Registering it must be

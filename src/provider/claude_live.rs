@@ -17,7 +17,11 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::ActivityFeed;
-use crate::{accounts, chat::Timeline, live::TurnStatus};
+use crate::{
+    accounts,
+    chat::{self, Timeline},
+    live::TurnStatus,
+};
 
 pub(super) const LIVE_ENV: &str = "ANGELOS_CLAUDE_LIVE";
 const REGISTRATION: &str = "angelos-claude-active.json";
@@ -172,21 +176,32 @@ impl Activity {
         Ok(true)
     }
 
-    fn timeline(self) -> io::Result<Timeline> {
+    fn timeline(self) -> Timeline {
         let turns = self
             .turns
             .into_iter()
             .map(|turn| {
-                let mut items = vec![
-                    json!({"type":"userMessage", "content":[{"type":"text", "text":turn.prompt}]}),
-                ];
+                let mut items = vec![chat::Item::UserMessage {
+                    content: vec![chat::Input::Text { text: turn.prompt }],
+                }];
                 if let Some(response) = turn.response {
-                    items.push(json!({"type":"agentMessage", "text":response}));
+                    items.push(chat::Item::AgentMessage { text: response });
                 }
-                json!({"id": turn.id, "status": turn.state, "items": items})
+                let status = match turn.state {
+                    TurnState::Completed => chat::TurnStatus::Completed,
+                    TurnState::InProgress => chat::TurnStatus::InProgress,
+                    TurnState::Failed => chat::TurnStatus::Failed,
+                    TurnState::Interrupted => chat::TurnStatus::Interrupted,
+                };
+                chat::Turn {
+                    id: turn.id.to_string(),
+                    status,
+                    items,
+                    error: None,
+                }
             })
             .collect();
-        crate::chat::timeline_from_turns(self.conversation.to_string(), turns)
+        Timeline::new(self.conversation.to_string(), turns, None)
     }
 }
 
@@ -199,6 +214,13 @@ fn read_snapshot(dir: &Path) -> io::Result<Activity> {
     Ok(serde_json::from_slice(&fs::read(dir.join(SNAPSHOT))?)?)
 }
 
+fn snapshot_lock(dir: &Path) -> io::Result<fs::File> {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("activity.lock"))
+}
+
 fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     accounts::write_atomic(path, &serde_json::to_vec(value)?)
 }
@@ -206,9 +228,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
 fn record_hook(dir: &Path, hook: Hook) -> io::Result<()> {
     // The desktop creates this lock in each live directory. A late hook never
     // recreates a directory or writes into a different launch's state.
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .open(dir.join("activity.lock"))?;
+    let lock = snapshot_lock(dir)?;
     lock.lock()?;
     let Some(home) = dir.parent() else {
         return Ok(());
@@ -278,14 +298,19 @@ impl LiveHost {
                 move || {
                     let mut previous = None;
                     while !stopped.load(Ordering::Acquire) {
-                        let stamp = fs::metadata(dir.join(SNAPSHOT))
-                            .and_then(|metadata| metadata.modified())
-                            .ok();
-                        if stamp != previous
-                            && let Ok(snapshot) = read_snapshot(&dir)
+                        if let Ok(lock) = snapshot_lock(&dir)
+                            && lock.try_lock_shared().is_ok()
                         {
-                            status.store(snapshot.turn_status() as u8, Ordering::Relaxed);
-                            previous = stamp;
+                            let stamp = fs::metadata(dir.join(SNAPSHOT))
+                                .and_then(|metadata| metadata.modified())
+                                .ok();
+                            if stamp != previous
+                                && let Ok(snapshot) = read_snapshot(&dir)
+                            {
+                                status.store(snapshot.turn_status() as u8, Ordering::Relaxed);
+                                previous = stamp;
+                            }
+                            let _ = lock.unlock();
                         }
                         thread::park_timeout(Duration::from_millis(250));
                     }
@@ -330,9 +355,7 @@ impl Drop for LiveHost {
             worker.thread().unpark();
             let _ = worker.join();
         }
-        let lock = fs::OpenOptions::new()
-            .write(true)
-            .open(self.dir().join("activity.lock"));
+        let lock = snapshot_lock(self.dir());
         let _lock = lock.ok().filter(|lock| lock.lock().is_ok());
         let _ = fs::remove_file(&self.registration);
     }
@@ -358,11 +381,21 @@ pub(super) struct ClaudeActivity;
 
 impl ActivityFeed for ClaudeActivity {
     fn stamp(&self, home: &Path) -> io::Result<SystemTime> {
-        fs::metadata(active_dir(home)?.join(SNAPSHOT))?.modified()
+        let dir = active_dir(home)?;
+        let lock = snapshot_lock(&dir)?;
+        lock.lock_shared()?;
+        let result = fs::metadata(dir.join(SNAPSHOT)).and_then(|metadata| metadata.modified());
+        let _ = lock.unlock();
+        result
     }
 
     fn load(&self, home: &Path) -> io::Result<Timeline> {
-        read_snapshot(&active_dir(home)?)?.timeline()
+        let dir = active_dir(home)?;
+        let lock = snapshot_lock(&dir)?;
+        lock.lock_shared()?;
+        let result = read_snapshot(&dir);
+        let _ = lock.unlock();
+        Ok(result?.timeline())
     }
 
     fn load_older(&self, _home: &Path, _conversation: &str, _cursor: &str) -> io::Result<Timeline> {

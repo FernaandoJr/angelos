@@ -305,7 +305,7 @@ fn participants() -> io::Result<(crate::accounts::Account, Vec<crate::accounts::
     let mut agents = crate::accounts::accounts()?;
     let index = agents
         .iter()
-        .position(|agent| agent.home.as_os_str() == home)
+        .position(|agent| agent.home == std::path::Path::new(&home))
         .ok_or_else(|| io::Error::other("Perfil de origem não encontrado."))?;
     Ok((agents.remove(index), agents))
 }
@@ -389,7 +389,8 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     "unavailable_reason": unavailable.to_string(),
                 });
             };
-            let thread = source.usage_conversation(&agent.home);
+            let mut thread = source.usage_conversation(&agent.home);
+            let mut session_open = thread.is_some() || source.session_open(&agent.home);
             let mut snapshot = usage::read(&agent.home, thread.as_deref());
             let mut refresh_failed = false;
             if refresh
@@ -398,12 +399,14 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     .as_ref()
                     .is_none_or(|limits| limits.stale(usage::now()))
             {
-                let result = if thread.is_some() {
+                let result = if session_open {
                     source.refresh_open_session(&agent.home, true)
                 } else {
                     source.refresh_closed_profile(&agent.home, true)
                 };
                 refresh_failed = result.is_err();
+                thread = source.usage_conversation(&agent.home);
+                session_open = thread.is_some() || source.session_open(&agent.home);
                 snapshot = usage::read(&agent.home, thread.as_deref());
             }
             json!({
@@ -411,7 +414,7 @@ fn get_usage(params: &Value) -> io::Result<String> {
                 "provider": agent.provider,
                 "usage_supported": true,
                 "is_self": agent.id == sender_id,
-                "session_open": thread.is_some(),
+                "session_open": session_open,
                 "thread_id": thread,
                 "limits": snapshot.limits.as_ref().map(|limits| limits.report(usage::now())),
                 "refresh_failed": refresh_failed,
@@ -430,17 +433,26 @@ fn invoke(params: &Value) -> io::Result<String> {
             let rows = agents
                 .into_iter()
                 .map(|agent| {
+                    let registry = crate::provider::registry();
                     let context = capture_target(&agent).and_then(|target| target.context());
                     let mut row = json!({
                         "agent": agent.name,
                         "provider": agent.provider,
                         "available": context.is_ok(),
+                        "can_use_angelos_mcp": registry.supports(&agent.provider, Capability::McpTools),
                     });
                     // A structured reason tells the caller the agent cannot take delegations.
-                    if let Err(error) = &context
-                        && let Some(unavailable) = crate::provider::unavailable_in(error)
-                    {
-                        row["unavailable_reason"] = json!(unavailable.to_string());
+                    if let Err(error) = &context {
+                        let reason = crate::provider::unavailable_in(error)
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| "O agente não tem uma conversa disponível para receber delegações.".into());
+                        row["unavailable_reason"] = json!(reason);
+                        if let Some(id) = registry.resolve(&agent.provider).ok()
+                            .and_then(|adapter| adapter.usage())
+                            .and_then(|source| source.usage_conversation(&agent.home))
+                        {
+                            row["thread_id"] = json!(id);
+                        }
                     }
                     if let Ok(Value::Object(context)) = context {
                         row.as_object_mut().unwrap().extend(context);

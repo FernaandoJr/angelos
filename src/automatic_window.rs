@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-use chrono::{DateTime, Local, NaiveTime, TimeDelta, TimeZone, Timelike};
+use chrono::{DateTime, NaiveTime, TimeDelta, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 
 use crate::{accounts, diagnostics, usage};
@@ -164,12 +164,6 @@ pub(crate) fn check_scheduled(
     Ok(records)
 }
 
-pub(crate) fn local_slot(slot: u64) -> String {
-    DateTime::from_timestamp(slot as i64, 0)
-        .map(|time| time.with_timezone(&Local).format("%d/%m %H:%M").to_string())
-        .unwrap_or_default()
-}
-
 pub(crate) fn run_due(
     connector: &(impl Connector + ?Sized),
     home: &Path,
@@ -185,9 +179,9 @@ fn run_due_at(
     now: u64,
 ) -> Option<Vec<CheckRecord>> {
     let policy = connector.policy();
-    let limits = usage::read(home, None).limits?;
-    let mut due_at = limits
-        .last_active_reset(policy.short_minutes)
+    let mut due_at = usage::read(home, None)
+        .limits
+        .and_then(|limits| limits.last_active_reset(policy.short_minutes))
         .unwrap_or(0)
         .max(enabled_at);
     let previous = match last_attempt(home) {
@@ -205,9 +199,23 @@ fn run_due_at(
     if let Some(previous) = previous
         && previous >= due_at
     {
-        // Some small turns leave the provider reporting a rolling estimate.
-        // Give that attempt a full window before sending again in that case.
-        due_at = previous.saturating_add(policy.short_minutes.saturating_mul(60));
+        let failed = history(home).is_ok_and(|records| {
+            records
+                .iter()
+                .find(|record| {
+                    record.immediate
+                        && (record.slot..=record.slot.saturating_add(GRACE)).contains(&previous)
+                })
+                .is_some_and(|record| record.outcome == Outcome::Failed)
+        });
+        // A failed turn can retry after polling again. The connector checks live
+        // limits before each send, including after an ambiguous timeout.
+        let delay = if failed {
+            usage::REFRESH_SECONDS
+        } else {
+            policy.short_minutes.saturating_mul(60)
+        };
+        due_at = previous.saturating_add(delay);
     }
     if due_at > now {
         return None;
@@ -266,30 +274,33 @@ pub(crate) fn assess(
     now: u64,
 ) -> Result<u64, Outcome> {
     let mut short_window = None;
-    let mut longer_available = false;
+    let mut longer_available = None;
     for window in windows {
         if window.window_duration_mins == Some(policy.longer_minutes) {
-            longer_available = window.resets_at.is_some_and(|reset| reset > now)
-                && (0..100).contains(&window.used_percent);
+            longer_available = Some(
+                (0..100).contains(&window.used_percent)
+                    || (window.used_percent == 100
+                        && window.resets_at.is_some_and(|reset| reset <= now)),
+            );
         }
         if window.window_duration_mins == Some(policy.short_minutes) {
             short_window = Some(window);
         }
     }
-    let short_window = short_window.ok_or(Outcome::Unconfirmed)?;
-    let reset = match check {
-        WindowCheck::Immediate(due_at)
-            if short_window.is_idle_estimate(now)
-                || (short_window.used_percent == 0 && short_window.resets_at.is_none()) =>
-        {
-            due_at
-        }
-        _ => short_window.resets_at.ok_or(Outcome::Unconfirmed)?,
+    let reset = match (check, short_window) {
+        (WindowCheck::Immediate(due_at), None) => due_at,
+        (WindowCheck::Immediate(due_at), Some(window))
+            if window.is_idle_estimate(now)
+                || (window.used_percent == 0 && window.resets_at.is_none()) => due_at,
+        (_, Some(window)) => window.resets_at.ok_or(Outcome::Unconfirmed)?,
+        (WindowCheck::Scheduled, None) => return Err(Outcome::Unconfirmed),
     };
     if reset > now {
         return Err(Outcome::ActiveUntil(reset));
     }
-    if !longer_available {
+    if longer_available == Some(false)
+        || (check == WindowCheck::Scheduled && longer_available.is_none())
+    {
         return Err(Outcome::WeeklyUnavailable);
     }
     Ok(match check {
@@ -415,11 +426,13 @@ mod tests {
                 },
                 [
                     usage::LimitWindow {
+                        precise_used_percent: None,
                         window_duration_mins: Some(300),
                         resets_at: short_reset,
                         used_percent: short_used,
                     },
                     usage::LimitWindow {
+                        precise_used_percent: None,
                         window_duration_mins: Some(10_080),
                         resets_at: Some(300),
                         used_percent: weekly_used,
@@ -469,7 +482,7 @@ mod tests {
         let now = usage::now();
         let enabled_at = now - 60;
         let record = |used, reset| {
-            usage::observe(
+            usage::observe_codex(
                 profile.path(),
                 &serde_json::json!({
                     "method": "account/rateLimits/updated",
@@ -480,7 +493,6 @@ mod tests {
             );
         };
 
-        record(0, now + 18_000);
         let initial = run_due_at(&connector, profile.path(), enabled_at, now).unwrap();
         assert_eq!(
             initial,
@@ -514,6 +526,23 @@ mod tests {
             [expiry + 60 + 18_000, expiry + 60, now]
         );
         assert_eq!(history(profile.path())?, final_history);
+
+        let failed_profile = tempfile::tempdir()?;
+        let retry = Fixture(RefCell::new(Vec::new()));
+        assert!(reserve(failed_profile.path(), enabled_at, now)?);
+        save_record(
+            failed_profile.path(),
+            CheckRecord {
+                slot: now,
+                outcome: Outcome::Failed,
+                retry: false,
+                immediate: true,
+            },
+        )?;
+        assert!(run_due_at(&retry, failed_profile.path(), enabled_at, now + 59).is_none());
+        assert!(run_due_at(&retry, failed_profile.path(), enabled_at, now + 60).is_some());
+        assert!(run_due_at(&retry, failed_profile.path(), enabled_at, now + 120).is_none());
+        assert_eq!(*retry.0.borrow(), [now + 60]);
         Ok(())
     }
 

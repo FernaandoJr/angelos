@@ -64,11 +64,40 @@ impl ProviderAdapter for ClaudeAdapter {
         PROGRAM
     }
 
+    fn installer(&self) -> Option<install::Installer> {
+        if cfg!(windows) {
+            install::Installer::winget("Anthropic.ClaudeCode")
+        } else if cfg!(target_os = "linux") {
+            install::Installer::native_script("https://claude.ai/install.sh")
+        } else {
+            None
+        }
+    }
+
+    fn locate(&self) -> Result<std::path::PathBuf, Unavailable> {
+        find_in_path(PROGRAM)
+            .or_else(|| {
+                let directory = if cfg!(windows) {
+                    std::env::var_os("LOCALAPPDATA")
+                        .map(std::path::PathBuf::from)?
+                        .join("Microsoft/WinGet/Links")
+                } else {
+                    std::env::home_dir()?.join(".local/bin")
+                };
+                find_in_path(directory.join(PROGRAM).to_str()?)
+            })
+            .ok_or_else(|| Unavailable::CliMissing {
+                provider: self.id(),
+                program: PROGRAM.to_owned(),
+            })
+    }
+
     fn support(&self, capability: Capability) -> Support {
         match capability {
-            Capability::SignIn | Capability::ResumeConversation | Capability::Activity => {
-                Support::Supported
-            }
+            Capability::SignIn
+            | Capability::ResumeConversation
+            | Capability::Activity
+            | Capability::McpTools => Support::Supported,
             Capability::Delegation => Support::Unsupported(NO_INBOUND),
             Capability::ListConversations => Support::Unsupported(NO_HISTORY),
             Capability::Usage | Capability::AutomaticUsageWindow => Support::Unsupported(NO_USAGE),
@@ -146,15 +175,28 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState> {
+        parse_login_state(&self.auth_status(home)?)
+    }
+
+    fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
+        let status: serde_json::Value = serde_json::from_slice(&self.auth_status(home)?)?;
+        Ok(status["email"].as_str()
+            .filter(|email| status["loggedIn"] == true && !email.trim().is_empty())
+            .map(|email| AccountIdentity {
+                email: email.to_owned(),
+                plan_type: status["subscriptionType"].as_str().map(str::to_owned),
+            }))
+    }
+}
+
+impl ClaudeAdapter {
+    fn auth_status(&self, home: &Path) -> io::Result<Vec<u8>> {
         let mut command = profile_command(&self.locate()?, home);
-        command.args(["auth", "status", "--json"]);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        // The CLI exits non-zero when logged out but still prints the JSON.
-        parse_login_state(&command.output()?.stdout)
+        let (_, output) = cli_output::capture(
+            command.args(["auth", "status", "--json"]),
+            std::time::Duration::from_secs(15),
+        )?;
+        Ok(output)
     }
 }
 

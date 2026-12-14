@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add Grok Build, GitHub Copilot CLI, and Google Antigravity previews in **Settings > Providers**. Each uses the installed vendor CLI and a separate local profile. Availability depends on the connector and the installed CLI.
+- Show Grok Build's reported quota and reset time, and GitHub Copilot CLI's recorded conversation tokens. Copilot's account quota is unavailable.
+
+- Open OpenCode conversations in the native terminal through a local server scoped to their Angelos profile and workspace. Closing the agent session stops its server. Other Angelos agents can delegate to the conversation selected in the OpenCode tab and receive its reply through MCP. The usage footer and MCP report tokens for the selected conversation when OpenCode supplies them.
+
 - Add Claude Code profiles under Settings > Providers. The installed CLI handles sign-in, each profile uses a separate configuration directory, and saved conversations reopen in their own checkout. Claude sessions can send tasks to Codex through Angelos MCP. The UI reports that Claude usage, inbound delegation, and the conversation picker are unavailable.
 - Adjust a focused terminal with Ctrl+Plus, Ctrl+Minus, and Ctrl+0. Each split pane keeps its own font zoom until it closes.
 - Set persistent interface zoom in Appearance. The same shortcuts adjust the interface when focus is outside a terminal.

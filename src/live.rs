@@ -25,7 +25,10 @@ use uuid::Uuid;
 
 use crate::{
     accounts, diagnostics,
-    provider::{ProviderAdapter, codex::CodexAdapter},
+    provider::{
+        ProviderAdapter,
+        codex::{self, CodexAdapter},
+    },
 };
 
 static SERVER_START: Mutex<()> = Mutex::new(());
@@ -219,7 +222,7 @@ impl LiveSession {
                 .transpose()?,
         };
 
-        let mut command = accounts::codex(program, home);
+        let mut command = codex::profile_command(program, home);
         if let Some((cwd, _, _)) = checkout {
             command.current_dir(crate::platform::terminal_directory(cwd));
         }
@@ -867,7 +870,7 @@ fn relay_terminal(
         if let Some(message) = read_frame(&mut server)? {
             log_frame(home, "from_codex", &message);
             if let Some(response) = json_frame(&message) {
-                crate::usage::observe(home, &response);
+                crate::usage::observe_codex(home, &response);
                 observe_approval(approvals, &response);
                 if checkpoint_id.as_ref() == response.get("id") && checkpoint_id.is_some() {
                     checkpoint_id = None;
@@ -1129,8 +1132,16 @@ fn live_endpoint(home: &Path) -> io::Result<Endpoint> {
 }
 
 pub(crate) fn read_account_identity(home: &Path) -> io::Result<Option<crate::usage::AccountIdentity>> {
-    let endpoint = live_endpoint(home)?;
-    let mut rpc = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(2))?;
+    if let Ok(endpoint) = live_endpoint(home)
+        && let Ok(mut rpc) = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(2))
+        && let Ok(identity) = account_identity(&mut rpc)
+    {
+        return Ok(identity);
+    }
+    with_profile_server(home, Duration::from_secs(8), account_identity)
+}
+
+fn account_identity(rpc: &mut Rpc<'_>) -> io::Result<Option<crate::usage::AccountIdentity>> {
     let response = rpc.call("account/read", json!({"refreshToken": false}))?;
     let account = &response["account"];
     if account["type"] != "chatgpt" {
@@ -1156,7 +1167,7 @@ fn with_profile_server<T: Send + 'static>(
     timeout: Duration,
     action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
-    let mut command = accounts::codex(&CodexAdapter.locate()?, home);
+    let mut command = codex::profile_command(&CodexAdapter.locate()?, home);
     command
         .args(["app-server", "--listen", "stdio://"])
         .stdin(Stdio::piped())
@@ -1221,16 +1232,13 @@ impl crate::automatic_window::Connector for CodexAutomaticWindow {
         deadline: u64,
     ) -> io::Result<crate::automatic_window::Outcome> {
         use crate::automatic_window::{Outcome, WindowCheck};
-        let endpoint = match live_endpoint(home) {
-            Ok(endpoint) => endpoint,
-            Err(_) if matches!(check, WindowCheck::Immediate(_)) => {
-                let profile = home.to_owned();
-                return with_profile_server(home, Duration::from_secs(50), move |rpc| {
-                    run_window_check(rpc, &profile, check, deadline)
-                });
-            }
-            Err(error) => return Err(error),
-        };
+        if matches!(check, WindowCheck::Immediate(_)) {
+            let profile = home.to_owned();
+            return with_profile_server(home, Duration::from_secs(50), move |rpc| {
+                run_window_check(rpc, &profile, check, deadline)
+            });
+        }
+        let endpoint = live_endpoint(home)?;
         let mut rpc = Rpc::connect(&endpoint)?;
         let binding = endpoint.binding_lock()?;
         if let Some(active) = read_thread_id(&endpoint.active_thread_path())? {
@@ -1262,6 +1270,9 @@ fn run_window_check(
     let limits = response["rateLimitsByLimitId"]
         .get("codex")
         .unwrap_or(&response["rateLimits"]);
+    if !limits.is_object() {
+        return Ok(Outcome::Unconfirmed);
+    }
     let windows = [&limits["primary"], &limits["secondary"]]
         .into_iter()
         .filter_map(|raw| serde_json::from_value(raw.clone()).ok());
@@ -1313,7 +1324,7 @@ fn run_window_check(
         rpc.deadline = Instant::now() + Duration::from_secs(2);
         let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread}));
         rpc.deadline = Instant::now() + Duration::from_secs(4);
-        let refreshed = crate::usage::refresh_with(home, true, |_| {
+        let refreshed = codex::refresh_usage(home, true, |_| {
             rpc.call("account/rateLimits/read", Value::Null)
         });
         diagnostics::event(
@@ -1902,10 +1913,7 @@ mod tests {
 
         let home = tempfile::tempdir()?;
         let now = crate::usage::now();
-        let limits = json!({"rateLimits": {
-            "primary": {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": now + 18_002},
-            "secondary": {"usedPercent": 1, "windowDurationMins": 10080, "resetsAt": now + 20_000}
-        }});
+        let limits = json!({"rateLimits": {"primary": null, "secondary": null}});
         let responses = [
             json!({"id": 1, "result": {}}),
             json!({"id": 2, "result": limits}),
@@ -1985,7 +1993,7 @@ mod tests {
 
     #[test]
     fn terminal_attaches_to_the_relay_and_resumes_the_saved_thread() {
-        let program = Path::new(crate::platform::CODEX);
+        let program = Path::new(codex::PROGRAM);
         let fresh = format!("{:?}", terminal_command(program, "secret", "ws://127.0.0.1:9", None, None));
         assert!(fresh.contains("disable_paste_burst=true"));
         assert!(fresh.contains("--remote"));
