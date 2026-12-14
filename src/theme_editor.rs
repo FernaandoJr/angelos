@@ -1,6 +1,6 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable, WindowExt,
+    Disableable, Icon, Sizable, WindowExt,
     accordion::Accordion,
     button::{Button, ButtonVariants},
     color_picker::{ColorPicker, ColorPickerState},
@@ -23,20 +23,15 @@ use crate::{
 
 impl Workspace {
     pub(crate) fn refresh_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let resolved = self.theme_preview.as_ref().map_or_else(
-            || {
-                self.layout
-                    .custom_themes
-                    .resolve(self.layout.appearance, window.appearance())
-            },
-            ThemeFile::resolve,
-        );
+        let resolved = self
+            .layout
+            .custom_themes
+            .resolve(self.layout.appearance, window.appearance());
         theme::install(resolved, cx);
         self.refresh_terminal_styles(cx);
     }
 
     pub(crate) fn apply_theme_choice(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.theme_preview = None;
         self.refresh_theme(window, cx);
         self.persist(cx);
     }
@@ -330,7 +325,6 @@ impl Workspace {
         let editor =
             cx.new(|cx| ThemeEditor::new(file, id, proposal, language, owner.clone(), window, cx));
         window.open_dialog(cx, move |dialog, window, _| {
-            let owner = owner.clone();
             dialog
                 .centered()
                 .w((window.viewport_size().width - px(32.)).min(px(760.)))
@@ -343,13 +337,6 @@ impl Workspace {
                     },
                 ))
                 .on_ok(|_, _, _| false)
-                .on_close(move |_, window, cx| {
-                    let _ = owner.update(cx, |this, cx| {
-                        if this.theme_preview.take().is_some() {
-                            this.refresh_theme(window, cx);
-                        }
-                    });
-                })
                 .child(editor.clone())
         });
     }
@@ -491,7 +478,6 @@ struct ThemeEditor {
     terminal_enabled: bool,
     show_advanced: bool,
     show_terminal: bool,
-    live: bool,
 }
 
 impl ThemeEditor {
@@ -513,13 +499,7 @@ impl ThemeEditor {
         let resolved = original.resolve();
         let mut picker = |value| {
             let picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(value)));
-            cx.observe_in(&picker, window, |this: &mut Self, _, window, cx| {
-                if this.live {
-                    this.update_live_preview(window, cx);
-                }
-                cx.notify();
-            })
-            .detach();
+            cx.observe(&picker, |_, _, cx| cx.notify()).detach();
             picker
         };
         let colors = ColorToken::ALL
@@ -546,7 +526,6 @@ impl ThemeEditor {
             original,
             show_advanced: false,
             show_terminal: false,
-            live: false,
         }
     }
 
@@ -583,14 +562,6 @@ impl ThemeEditor {
             });
         }
         file
-    }
-
-    fn update_live_preview(&self, window: &Window, cx: &mut Context<Self>) {
-        let file = self.live.then(|| self.file(cx, true));
-        let _ = self.owner.update(cx, |workspace, cx| {
-            workspace.theme_preview = file;
-            workspace.refresh_theme(window, cx);
-        });
     }
 
     fn save(&mut self, copy: bool, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -641,7 +612,6 @@ impl ThemeEditor {
             return;
         };
         if saved {
-            self.live = false;
             window.close_dialog(cx);
         }
     }
@@ -687,11 +657,8 @@ impl ThemeEditor {
                         .small()
                         .checked(self.terminal_enabled)
                         .label(t(language, "themeTerminalColors"))
-                        .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                        .on_change(cx.listener(|this, checked: &bool, _, cx| {
                             this.terminal_enabled = *checked;
-                            if this.live {
-                                this.update_live_preview(window, cx);
-                            }
                             cx.notify();
                         })),
                 ),
@@ -897,23 +864,6 @@ impl Render for ThemeEditor {
                     .gap_2()
                     .child(
                         control(
-                            "theme-preview-live",
-                            language,
-                            if self.live {
-                                "themeStopPreview"
-                            } else {
-                                "themeTry"
-                            },
-                        )
-                        .selected(self.live)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.live = !this.live;
-                            this.update_live_preview(window, cx);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        control(
                             "theme-editor-ai",
                             language,
                             if self.id.is_some() || self.proposal.is_some() {
@@ -942,13 +892,10 @@ impl Render for ThemeEditor {
                             .flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(control("theme-cancel", language, "cancel").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.live = false;
-                                    this.update_live_preview(window, cx);
-                                    window.close_dialog(cx);
-                                }),
-                            ))
+                            .child(
+                                control("theme-cancel", language, "cancel")
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
                             .when(duplicate, |row| {
                                 row.child(
                                     control("theme-replace", language, "themeReplace")

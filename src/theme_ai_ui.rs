@@ -372,9 +372,6 @@ impl ThemeBrief {
                             workspace.open_agent(account_id, window, cx);
                             if request.seed.is_none() {
                                 window.close_dialog(cx);
-                                if workspace.theme_preview.take().is_some() {
-                                    workspace.refresh_theme(window, cx);
-                                }
                                 workspace.settings_page = None;
                             }
                             window.push_notification(
