@@ -173,11 +173,22 @@ pub(crate) enum UiError {
         key: &'static str,
         arguments: Vec<(&'static str, String)>,
     },
+    Context {
+        key: &'static str,
+        detail: Box<UiError>,
+    },
     Provider(crate::provider::Unavailable),
     External(String),
 }
 
 impl UiError {
+    pub(crate) fn context(key: &'static str, detail: impl Into<Self>) -> Self {
+        Self::Context {
+            key,
+            detail: Box::new(detail.into()),
+        }
+    }
+
     pub(crate) fn message(key: &'static str) -> Self {
         Self::Message {
             key,
@@ -209,6 +220,11 @@ impl UiError {
                 translate(language, key, Some(&args))
             }
             Self::Provider(error) => error.localized(language),
+            Self::Context { key, detail } => {
+                let mut args = FluentArgs::new();
+                args.set("detail", detail.localized(language));
+                translate(language, key, Some(&args))
+            }
             Self::External(detail) => detail.clone(),
         }
     }
@@ -386,6 +402,8 @@ mod tests {
         let cancelled = UiError::from(cancelled);
         assert_eq!(cancelled.localized(Language::English), "Clone cancelled.");
         assert_eq!(cancelled.localized(Language::French), "Clonage annulé.");
+        let wrapped = UiError::context("workspaceSaveFailed", cancelled);
+        assert!(wrapped.localized(Language::French).contains("Clonage annulé."));
 
         let external = UiError::from(std::io::Error::other("fatal: repository not found"));
         assert_eq!(

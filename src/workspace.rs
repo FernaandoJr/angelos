@@ -263,11 +263,7 @@ impl Workspace {
                 Err(error) => (
                     accounts,
                     WorkspaceState::default(),
-                    Some(UiError::with_arg(
-                        "workspaceLoadFailed",
-                        "detail",
-                        error.to_string(),
-                    )),
+                    Some(UiError::context("workspaceLoadFailed", error)),
                 ),
             },
             Err(error) => (
@@ -276,7 +272,7 @@ impl Workspace {
                     language: accounts::saved_language(),
                     ..WorkspaceState::default()
                 },
-                Some(UiError::with_arg("accountsLoadFailed", "detail", error.to_string())),
+                Some(UiError::context("accountsLoadFailed", error)),
             ),
         };
         let account_name = cx.new(|cx| InputState::new(window, cx));
@@ -1076,11 +1072,7 @@ impl Workspace {
             None => None,
         };
         if let Err(error) = accounts::save_workspace(&self.layout) {
-            self.error = Some(UiError::with_arg(
-                "workspaceSaveFailed",
-                "detail",
-                error.to_string(),
-            ));
+            self.error = Some(UiError::context("workspaceSaveFailed", error));
         }
         cx.notify();
     }
