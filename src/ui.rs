@@ -466,9 +466,16 @@ impl Workspace {
                     })),
             )
             .child(
-                div().w_full().flex().flex_col().items_center().gap_1()
+                div().w_full().flex().flex_col().items_center().gap_2()
                     .child(self.language_menu(
-                        rail_button("rail-language", LucideIcon::Languages, crate::i18n::message!(language, "language")),
+                        action_button("rail-language")
+                            .ghost()
+                            .small()
+                            .size(rems(2.))
+                            .p_0()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::assets::language_flag(language)),
                         cx,
                     ))
                     .child(profiles),
