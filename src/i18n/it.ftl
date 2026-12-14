@@ -565,3 +565,6 @@ claudeNoOlderActivity = Non ci sono attività precedenti di Claude Code.
 
 localAppDataUnavailable = LOCALAPPDATA non è disponibile.
 homeDirectoryUnavailable = La cartella personale non è disponibile.
+
+appOpenFailed = Impossibile aprire Angelos. { $detail }
+invalidStartupDirectories = Indica al massimo due cartelle Codex distinte.
