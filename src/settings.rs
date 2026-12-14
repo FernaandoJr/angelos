@@ -1550,6 +1550,25 @@ impl Workspace {
                 .into_any_element(),
             SettingsPage::LocalProfile => self.local_profile_settings(cx).into_any_element(),
             SettingsPage::General => section(crate::i18n::message!(language, "startupAndProjects"))
+                .when(cfg!(windows), |page| {
+                    page.child(
+                        setting_row(
+                            cx,
+                            translate(language, "trayKeepRunning", None),
+                            translate(language, "trayKeepRunningHelp", None),
+                        )
+                        .child(
+                            gpui_kit::component::switch::Switch::new("keep-running-in-tray")
+                                .small()
+                                .accessibility_label(translate(language, "trayKeepRunning", None))
+                                .checked(!self.layout.quit_on_close)
+                                .on_change(cx.listener(|this, enabled: &bool, _, cx| {
+                                    this.layout.quit_on_close = !enabled;
+                                    this.persist(cx);
+                                })),
+                        ),
+                    )
+                })
                 .child(
                     setting_row(
                         cx,

@@ -693,3 +693,9 @@ themeAiBrief = 描述主题
 themeAiNoAgents = 添加支持 Angelos MCP 的账户以生成主题。
 themeAiGenerate = 生成主题
 themeCreateAction = 创建
+
+trayKeepRunning = 将 Angelos 保留在系统托盘
+trayKeepRunningHelp = 关闭窗口后，代理会话和终端仍会继续运行。
+trayOpen = 打开 Angelos
+trayQuit = 退出 Angelos
+trayQuitConfirm = 仍有代理正在工作。要退出 Angelos 吗？

@@ -1,0 +1,251 @@
+use std::{
+    io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr,
+    time::Duration,
+};
+
+use gpui_kit::*;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use tray_icon::{
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+};
+use windows_sys::Win32::{
+    Foundation::{HWND, WAIT_OBJECT_0},
+    System::Threading::{
+        CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
+    },
+    UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindowAsync},
+};
+
+use crate::{
+    diagnostics,
+    i18n::{Language, translate},
+    updates::UpdateCheckSource,
+    workspace::Workspace,
+};
+
+const ACTIVATION_EVENT: &str = "Local\\Angelos.Desktop.Activate";
+
+struct DesktopTray {
+    icon: Option<TrayIcon>,
+    workspace: WeakEntity<Workspace>,
+    activate: OwnedHandle,
+    open: MenuItem,
+    updates: MenuItem,
+    quit: MenuItem,
+    language: Language,
+    confirm_quit: bool,
+}
+
+impl Global for DesktopTray {}
+
+fn activation_name() -> Vec<u16> {
+    ACTIVATION_EVENT.encode_utf16().chain([0]).collect()
+}
+
+pub(crate) fn request_activation() {
+    let name = activation_name();
+    // The existing instance might still be initializing its desktop window.
+    for _ in 0..15 {
+        let raw = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+        if !raw.is_null() {
+            let event = unsafe { OwnedHandle::from_raw_handle(raw) };
+            unsafe { SetEvent(event.as_raw_handle()) };
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let name = activation_name();
+    let event = unsafe { CreateEventW(ptr::null(), 0, 0, name.as_ptr()) };
+    if event.is_null() {
+        diagnostics::event(
+            "tray.activation_failed",
+            serde_json::json!({
+                "error": io::Error::last_os_error().to_string(),
+            }),
+        );
+        return;
+    }
+    let activate = unsafe { OwnedHandle::from_raw_handle(event) };
+    let language = Language::resolve(workspace.read(cx).layout.language);
+    let open = MenuItem::new(translate(language, "trayOpen", None), true, None);
+    let updates = MenuItem::new(translate(language, "checkForUpdates", None), true, None);
+    let quit = MenuItem::new(translate(language, "trayQuit", None), true, None);
+    let icon = build_icon(&open, &updates, &quit)
+        .map_err(|error| {
+            diagnostics::event(
+                "tray.install_failed",
+                serde_json::json!({"error": error.to_string()}),
+            );
+        })
+        .ok();
+
+    cx.set_global(DesktopTray {
+        icon,
+        workspace: workspace.downgrade(),
+        activate,
+        open,
+        updates,
+        quit,
+        language,
+        confirm_quit: false,
+    });
+    window.on_window_should_close(cx, |window, cx| !hide_on_close(window, cx));
+
+    workspace.update(cx, |_, cx| {
+        cx.spawn_in(window, async move |workspace, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                if workspace.update_in(cx, poll).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    });
+}
+
+fn build_icon(
+    open: &MenuItem,
+    updates: &MenuItem,
+    quit: &MenuItem,
+) -> Result<TrayIcon, Box<dyn std::error::Error>> {
+    let menu = Menu::new();
+    menu.append_items(&[open, updates, &PredefinedMenuItem::separator(), quit])?;
+    let image = image::load_from_memory(include_bytes!("../assets/angelos-tray.png"))?.into_rgba8();
+    let (width, height) = image.dimensions();
+    let icon = Icon::from_rgba(image.into_raw(), width, height)?;
+    Ok(TrayIconBuilder::new()
+        .with_icon(icon)
+        .with_tooltip("Angelos")
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .build()?)
+}
+
+fn hwnd(window: &Window) -> Option<HWND> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as HWND),
+        _ => None,
+    }
+}
+
+pub(crate) fn hide_on_close(window: &Window, cx: &mut App) -> bool {
+    let Some(tray) = cx.try_global::<DesktopTray>() else {
+        return false;
+    };
+    if tray.confirm_quit {
+        return true;
+    }
+    if tray.icon.is_none() {
+        return false;
+    }
+    let Some(workspace) = tray.workspace.upgrade() else {
+        return false;
+    };
+    if workspace.read(cx).layout.quit_on_close {
+        return false;
+    }
+    let Some(hwnd) = hwnd(window) else {
+        return false;
+    };
+    if unsafe { ShowWindowAsync(hwnd, SW_HIDE) } == 0 {
+        return false;
+    }
+    diagnostics::event("tray.window_hidden", serde_json::json!({}));
+    true
+}
+
+fn restore(window: &Window) {
+    if let Some(hwnd) = hwnd(window) {
+        unsafe { ShowWindowAsync(hwnd, SW_SHOW) };
+    }
+    window.activate_window();
+    diagnostics::event("tray.window_restored", serde_json::json!({}));
+}
+
+fn poll(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let language = Language::resolve(workspace.layout.language);
+    let tray = cx.global_mut::<DesktopTray>();
+    if tray.language != language {
+        tray.open.set_text(translate(language, "trayOpen", None));
+        tray.updates
+            .set_text(translate(language, "checkForUpdates", None));
+        tray.quit.set_text(translate(language, "trayQuit", None));
+        tray.language = language;
+    }
+    let mut show =
+        unsafe { WaitForSingleObject(tray.activate.as_raw_handle(), 0) } == WAIT_OBJECT_0;
+    while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+        show |= matches!(
+            event,
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+        );
+    }
+    let mut check = false;
+    let mut quit = false;
+    while let Ok(event) = MenuEvent::receiver().try_recv() {
+        show |= event.id == *tray.open.id();
+        check |= event.id == *tray.updates.id();
+        quit |= event.id == *tray.quit.id();
+    }
+    if show || check {
+        restore(window);
+    }
+    if check {
+        workspace.check_updates(UpdateCheckSource::ProfileMenu, window, cx);
+    }
+    if quit {
+        quit_from_tray(workspace, window, cx, language);
+    }
+}
+
+fn quit_from_tray(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    language: Language,
+) {
+    if cx.global::<DesktopTray>().confirm_quit {
+        return;
+    }
+    if !workspace.has_active_agent_turns() {
+        workspace.persist(cx);
+        cx.quit();
+        return;
+    }
+    cx.global_mut::<DesktopTray>().confirm_quit = true;
+    restore(window);
+    let result = window.prompt(
+        PromptLevel::Warning,
+        &translate(language, "trayQuitConfirm", None),
+        None,
+        &[
+            translate(language, "trayQuit", None).as_str(),
+            translate(language, "cancel", None).as_str(),
+        ],
+        cx,
+    );
+    cx.spawn(async move |workspace, cx| {
+        let confirmed = result.await == Ok(0);
+        let _ = workspace.update(cx, |workspace, cx| {
+            cx.global_mut::<DesktopTray>().confirm_quit = false;
+            if confirmed {
+                workspace.persist(cx);
+                cx.quit();
+            }
+        });
+    })
+    .detach();
+}

@@ -299,6 +299,13 @@ impl Workspace {
 
     fn title_bar(&self, cx: &App) -> TitleBar {
         TitleBar::new()
+            .on_close_window(|_, window, cx| {
+                #[cfg(windows)]
+                if crate::tray::hide_on_close(window, cx) {
+                    return;
+                }
+                window.remove_window();
+            })
             .flex_shrink_0()
             .bg(rgb(colors(cx).chrome))
             .border_color(rgb(colors(cx).border))

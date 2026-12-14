@@ -713,3 +713,9 @@ themeAiBrief = Описание темы
 themeAiNoAgents = Добавьте профиль с поддержкой Angelos MCP, чтобы создавать темы.
 themeAiGenerate = Создать тему
 themeCreateAction = Создать
+
+trayKeepRunning = Оставлять Angelos в области уведомлений
+trayKeepRunningHelp = При закрытии окна сеансы агентов и терминалы продолжают работать.
+trayOpen = Открыть Angelos
+trayQuit = Выйти из Angelos
+trayQuitConfirm = Агенты ещё работают. Выйти из Angelos?

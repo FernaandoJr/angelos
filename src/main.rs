@@ -21,6 +21,8 @@ mod theme_ai;
 mod theme_ai_ui;
 mod ui;
 mod updates;
+#[cfg(windows)]
+mod tray;
 mod usage;
 mod usage_ui;
 mod welcome;
@@ -86,6 +88,8 @@ fn run_desktop(
 
     let Some(_window_lock) = platform::acquire_window_lock()? else {
         diagnostics::event("process.window_already_open", serde_json::json!({}));
+        #[cfg(windows)]
+        tray::request_activation();
         return Ok(());
     };
     gpui_kit::application()
@@ -101,7 +105,10 @@ fn run_desktop(
             };
             if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Angelos");
-                Workspace::new(homes, window, cx)
+                let workspace = Workspace::new(homes, window, cx);
+                #[cfg(windows)]
+                tray::install(&workspace, window, cx);
+                workspace
             }) {
                 eprintln!("{}", i18n::message!(language, "appOpenFailed", detail = format!("{error:#}")));
                 cx.quit();

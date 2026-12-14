@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## v0.4.0
+
+Angelos can keep your Windows workspace running in the system tray after you close its window.
+
+### Added
+
+- **Windows system tray.** Closing the window keeps the existing workspace, agent sessions, terminals, and scheduled usage checks running by default. Change this behavior in Settings > General.
+- **Tray actions.** Open Angelos, check for updates, or quit from the system tray. Angelos asks for confirmation before quitting while an agent turn is active.
+
+### Improved
+
+- **Single-instance reopening on Windows.** Opening Angelos again from its shortcut restores the existing window and workspace.
+
+### Platform notes
+
+- The system tray integration is available on Windows. Linux keeps its existing close behavior.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
+
 ## v0.3.0
 
 Design separate light and dark themes for Angelos and ask a connected agent to draft a palette.

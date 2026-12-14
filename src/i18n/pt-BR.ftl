@@ -705,3 +705,9 @@ themeAiBrief = Descreva o tema
 themeAiNoAgents = Adicione um perfil com suporte ao MCP do Angelos para gerar temas.
 themeAiGenerate = Gerar tema
 themeCreateAction = Criar
+
+trayKeepRunning = Manter o Angelos na bandeja
+trayKeepRunningHelp = Fechar a janela mantém as sessões dos agentes e os terminais em execução.
+trayOpen = Abrir Angelos
+trayQuit = Sair do Angelos
+trayQuitConfirm = Ainda há agentes trabalhando. Sair do Angelos?

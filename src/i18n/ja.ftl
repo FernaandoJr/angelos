@@ -693,3 +693,9 @@ themeAiBrief = テーマの説明
 themeAiNoAgents = テーマを生成するには Angelos MCP 対応のプロフィールを追加してください。
 themeAiGenerate = テーマを生成
 themeCreateAction = 作成
+
+trayKeepRunning = Angelos をシステムトレイに常駐させる
+trayKeepRunningHelp = ウィンドウを閉じてもエージェントのセッションとターミナルは動作し続けます。
+trayOpen = Angelos を開く
+trayQuit = Angelos を終了
+trayQuitConfirm = エージェントがまだ作業中です。Angelos を終了しますか？

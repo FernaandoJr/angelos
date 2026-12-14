@@ -705,3 +705,9 @@ themeAiBrief = Describe the theme
 themeAiNoAgents = Add a provider profile with Angelos MCP support to generate themes.
 themeAiGenerate = Generate theme
 themeCreateAction = Create
+
+trayKeepRunning = Keep Angelos in the system tray
+trayKeepRunningHelp = Closing the window keeps agent sessions and terminals running.
+trayOpen = Open Angelos
+trayQuit = Quit Angelos
+trayQuitConfirm = Agent sessions are still running. Quit Angelos?

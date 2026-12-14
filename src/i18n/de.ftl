@@ -705,3 +705,9 @@ themeAiBrief = Design beschreiben
 themeAiNoAgents = Füge ein Profil mit Angelos-MCP-Unterstützung hinzu, um Designs zu erstellen.
 themeAiGenerate = Design generieren
 themeCreateAction = Erstellen
+
+trayKeepRunning = Angelos im Infobereich behalten
+trayKeepRunningHelp = Beim Schließen des Fensters bleiben Agentensitzungen und Terminals aktiv.
+trayOpen = Angelos öffnen
+trayQuit = Angelos beenden
+trayQuitConfirm = Einige Agenten arbeiten noch. Angelos beenden?
