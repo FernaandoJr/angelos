@@ -24,6 +24,14 @@ fn startup_validation_uses_the_saved_language() -> Result<(), Box<dyn std::error
         ("fr", "Indiquez jusqu’à deux dossiers Codex distincts."),
         ("it", "Indica al massimo due cartelle Codex distinte."),
         ("es", "Indica hasta dos carpetas de Codex distintas."),
+        ("ru", "Укажите до двух отдельных каталогов Codex."),
+        (
+            "de",
+            "Geben Sie bis zu zwei unterschiedliche Codex-Verzeichnisse an.",
+        ),
+        ("ja", "最大 2 つの異なる Codex ディレクトリを指定します。"),
+        ("zh-CN", "最多指定两个不同的 Codex 目录。"),
+        ("id", "Tentukan hingga dua direktori Codex yang berbeda."),
     ] {
         fs::write(
             accounts.join("workspace.json"),
@@ -73,7 +81,7 @@ fn startup_validation_resolves_system_language_without_a_saved_preference()
             "Indica hasta dos carpetas de Codex distintas.",
         ),
         (
-            "de_DE.UTF-8",
+            "nl_NL.UTF-8",
             "Specify up to two distinct Codex directories.",
         ),
     ] {

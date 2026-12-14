@@ -217,7 +217,7 @@ impl Workspace {
                 .accessibility_label(crate::i18n::message!(
                     language, "languageSelection", selection = label.as_str()
                 ))
-                .label(label)
+                .child(language_option(self.layout.language, label))
                 .dropdown_menu_with_anchor(Anchor::TopRight, {
                     let owner = cx.weak_entity();
                     let selected = self.layout.language;
@@ -228,7 +228,10 @@ impl Workspace {
                                 |language| translate(language, "languageName", None),
                             );
                             let owner = owner.clone();
-                            menu.item(PopupMenuItem::new(label).checked(choice == selected)
+                            menu.item(PopupMenuItem::element({
+                                let label = label.clone();
+                                move |_, _| language_option(choice, label.clone())
+                            }).accessibility_label(label).checked(choice == selected)
                                 .on_click(move |_, window, cx| {
                                     let _ = owner.update(cx, |this, cx| {
                                         this.layout.language = choice;
@@ -1747,6 +1750,22 @@ impl Workspace {
                 },
             )
     }
+}
+
+fn language_option(language: Option<Language>, label: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .when_some(language, |row, language| {
+            row.child(crate::assets::language_flag(language))
+        })
+        .when(language.is_none(), |row| {
+            row.child(div().flex().items_center().justify_center().size(rems(1.)).child(
+                Icon::default().path(LucideIcon::Globe.asset_path()).size(px(14.)).text_color(rgb(MUTED)),
+            ))
+        })
+        .child(label)
 }
 
 fn section(title: impl Into<SharedString>) -> Div {

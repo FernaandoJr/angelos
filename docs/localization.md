@@ -2,13 +2,15 @@
 
 Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
 
-The branch embeds five Fluent catalogs and applies the selected locale to the desktop. The migrated surfaces include settings and search, project and workspace management, Git preview and archive review, profile and provider controls, updates, usage and token summaries, conversation activity, terminal controls, and their app-owned validation and errors.
+The app embeds ten Fluent catalogs and applies the selected locale to the desktop. The migrated surfaces include settings and search, project and workspace management, Git preview and archive review, profile and provider controls, updates, usage and token summaries, conversation activity, terminal controls, and their app-owned validation and errors.
 
-Coverage is still under review. Angelos dialogs disable the GPUI Kit close control and provide localized dismissal actions. Zoom controls use the kit's base number input with Fluent accessibility labels for both steppers. The dependency's notification close button exposes a fixed English accessibility label. Windows and Linux session smoke tests cover live switching from English to French. Broader visual coverage across all five locales is pending.
+The language selector ships 4:3 SVG flags from [flag-icons v7.8.0](https://github.com/lipis/flag-icons/tree/v7.8.0/flags/4x3). The assets and their MIT license are in `assets/flags`.
+
+Coverage is still under review. Angelos dialogs disable the GPUI Kit close control and provide localized dismissal actions. Zoom controls use the kit's base number input with Fluent accessibility labels for both steppers. The dependency's notification close button exposes a fixed English accessibility label. Windows and Linux session smoke tests cover live switching from English to French.
 
 ## Architecture and catalog conventions
 
-1. Embed native Fluent (`.ftl`) catalogs for English, Brazilian Portuguese, French, Italian, and Spanish. Use flat lower-camel-case keys, named arguments, and Fluent plural selectors. Parse each catalog once. English is the fallback catalog.
+1. Embed native Fluent (`.ftl`) catalogs for English, Brazilian Portuguese, French, Italian, Spanish, Russian, German, Japanese, Simplified Chinese, and Indonesian. Use flat lower-camel-case keys, named arguments, and Fluent plural selectors where the language needs them. Parse each catalog once. English is the fallback catalog.
 2. Introduce a persisted language preference with a system-default option. Normalize system locale identifiers, resolve supported regional variants to the corresponding catalog, and fall back to English for unsupported locales. Changes refresh rendered views and GPUI component translations without recreating the window, terminals, or agent sessions.
 3. Migrate interface text by surface: shell navigation and onboarding, Settings and providers, dialogs and projects, usage and terminal controls, then notifications and validation. Keep structured errors translatable at the presentation boundary. Preserve CLI output, conversation content, paths, branch names, and external diagnostics verbatim when displayed as details.
 4. Localize dates, numbers, durations, and count-dependent messages where displayed. Pass names and other dynamic data as named arguments. Include accessibility names, placeholders, empty states, and tooltip text in the audit.
@@ -22,7 +24,7 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 
 | Issue #2 requirement | Current evidence |
 | --- | --- |
-| Five Fluent catalogs, named arguments, and plural rules | Catalog tests parse all resources, compare keys and argument sets, and render representative plural branches. |
+| Fluent catalogs, named arguments, and plural rules | Catalog tests parse all ten resources, compare keys and argument sets, and render representative plural branches. |
 | System locale and English fallback | Startup integration tests cover recognized and unsupported system locales on Linux. A catalog test exercises a missing message with a named argument. |
 | Persisted language and live session continuity | Workspace persistence tests cover each preference. Native desktop smoke tests on Windows and Linux cover a live English-to-French switch and preserve the provider session. |
 | Common desktop flows across locales | French settings and live conversation were inspected on Windows and Linux. The remaining provider dialogs, workspace actions, and usage layouts need broader visual coverage. |
@@ -44,6 +46,7 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 - Linux zoom smoke test under Xvfb with temporary data. The interface zoom stepper advanced from 100% to 110%, and the saved value survived a restart. After the icon rendering fix, both icons were visible and the decrement restored 100% in the interface and workspace file.
 - Linux first-render smoke test under Xvfb with each saved locale. In all five launches, Appearance opened in the expected language, with readable navigation, language names, search placeholders, zoom controls, and usage preferences at the default window size.
 - Linux provider smoke test under Xvfb in all five locales. Inspected provider cards with missing CLIs, then used a local CLI fixture to open the Codex add-account dialog. The heading, label, placeholder, and buttons were localized. No account was created or authenticated.
+- Linux language-menu smoke test under Xvfb. The ten flags appeared beside the language names, and the Japanese and Simplified Chinese settings rendered with a CJK-capable system font.
 - The desktop-startup integration tests run the binary with each saved language on Windows and Linux. Linux also exercises system Spanish and English fallback for an unsupported system locale.
 - At commit `364150d`, `cargo test --locked --quiet` passed on Windows (107 unit, one startup, and six MCP tests) and Linux via WSL (106 unit, two startup, and six MCP tests).
 - At commit `e3a58f3`, the same suite passed 115 tests on each platform. The first Linux run reported a profile lock conflict in the Copilot session reuse test. The full Linux rerun passed without changes.

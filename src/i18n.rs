@@ -29,15 +29,30 @@ pub(crate) enum Language {
     Italian,
     #[serde(rename = "es")]
     Spanish,
+    #[serde(rename = "ru")]
+    Russian,
+    #[serde(rename = "de")]
+    German,
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "zh-CN")]
+    Chinese,
+    #[serde(rename = "id")]
+    Indonesian,
 }
 
 impl Language {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::English,
         Self::Portuguese,
         Self::French,
         Self::Italian,
         Self::Spanish,
+        Self::Russian,
+        Self::German,
+        Self::Japanese,
+        Self::Chinese,
+        Self::Indonesian,
     ];
 
     pub(crate) fn resolve(preference: Option<Self>) -> Self {
@@ -56,12 +71,19 @@ impl Language {
             Some(code) if code.eq_ignore_ascii_case("fr") => Self::French,
             Some(code) if code.eq_ignore_ascii_case("it") => Self::Italian,
             Some(code) if code.eq_ignore_ascii_case("es") => Self::Spanish,
+            Some(code) if code.eq_ignore_ascii_case("ru") => Self::Russian,
+            Some(code) if code.eq_ignore_ascii_case("de") => Self::German,
+            Some(code) if code.eq_ignore_ascii_case("ja") => Self::Japanese,
+            Some(code) if code.eq_ignore_ascii_case("zh") => Self::Chinese,
+            Some(code) if code.eq_ignore_ascii_case("id") => Self::Indonesian,
             _ => Self::English,
         }
     }
 
     pub(crate) fn code(self) -> &'static str {
-        ["en", "pt-BR", "fr", "it", "es"][self as usize]
+        [
+            "en", "pt-BR", "fr", "it", "es", "ru", "de", "ja", "zh-CN", "id",
+        ][self as usize]
     }
 }
 
@@ -80,12 +102,17 @@ where
     }))
 }
 
-const CATALOGS: [&str; 5] = [
+const CATALOGS: [&str; Language::ALL.len()] = [
     include_str!("i18n/en.ftl"),
     include_str!("i18n/pt-BR.ftl"),
     include_str!("i18n/fr.ftl"),
     include_str!("i18n/it.ftl"),
     include_str!("i18n/es.ftl"),
+    include_str!("i18n/ru.ftl"),
+    include_str!("i18n/de.ftl"),
+    include_str!("i18n/ja.ftl"),
+    include_str!("i18n/zh-CN.ftl"),
+    include_str!("i18n/id.ftl"),
 ];
 
 thread_local! {
@@ -124,6 +151,11 @@ impl Catalog {
             Language::French => format_number::<{ Language::French as usize }, _>,
             Language::Italian => format_number::<{ Language::Italian as usize }, _>,
             Language::Spanish => format_number::<{ Language::Spanish as usize }, _>,
+            Language::Russian => format_number::<{ Language::Russian as usize }, _>,
+            Language::German => format_number::<{ Language::German as usize }, _>,
+            Language::Japanese => format_number::<{ Language::Japanese as usize }, _>,
+            Language::Chinese => format_number::<{ Language::Chinese as usize }, _>,
+            Language::Indonesian => format_number::<{ Language::Indonesian as usize }, _>,
         }));
         Self { messages }
     }
@@ -137,7 +169,7 @@ impl Catalog {
 }
 
 pub(crate) fn translate(language: Language, key: &str, args: Option<&FluentArgs<'_>>) -> String {
-    static BUNDLES: OnceLock<[Catalog; 5]> = OnceLock::new();
+    static BUNDLES: OnceLock<[Catalog; Language::ALL.len()]> = OnceLock::new();
     let bundles = BUNDLES.get_or_init(|| Language::ALL.map(Catalog::new));
     translate_with_fallback(
         &bundles[language as usize],
@@ -155,16 +187,12 @@ fn translate_with_fallback(
     key: &str,
     args: Option<&FluentArgs<'_>>,
 ) -> String {
-    catalog
-        .format(key, args)
-        .unwrap_or_else(|| {
-            if cfg!(debug_assertions) {
-                eprintln!("Localization failed for {}: {key}", language.code());
-            }
-            fallback
-                .format(key, args)
-                .unwrap_or_else(|| key.to_owned())
-        })
+    catalog.format(key, args).unwrap_or_else(|| {
+        if cfg!(debug_assertions) {
+            eprintln!("Localization failed for {}: {key}", language.code());
+        }
+        fallback.format(key, args).unwrap_or_else(|| key.to_owned())
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,7 +258,11 @@ impl UiError {
                 translate(language, key, Some(&args))
             }
             Self::Provider(error) => error.localized(language),
-            Self::Context { key, detail, arguments } => {
+            Self::Context {
+                key,
+                detail,
+                arguments,
+            } => {
                 let mut args = FluentArgs::new();
                 for (name, value) in arguments {
                     args.set(*name, value.as_str());
@@ -285,9 +317,7 @@ mod tests {
         let mut args = FluentArgs::new();
         args.set("account", "Renée & Co");
         let key = "confirmAccountDeletion";
-        let result = translate_with_fallback(
-            &french, &english, Language::French, key, Some(&args),
-        );
+        let result = translate_with_fallback(&french, &english, Language::French, key, Some(&args));
         assert!(result.contains("Renée & Co"));
         assert_eq!(Some(result), english.format(key, Some(&args)));
     }
@@ -368,13 +398,17 @@ mod tests {
             (" IT_it ", Language::Italian),
             ("es@traditional", Language::Spanish),
             ("es.UTF-8", Language::Spanish),
-            ("de-DE", Language::English),
+            ("de-DE", Language::German),
+            ("ru_RU.UTF-8", Language::Russian),
+            ("ja-JP", Language::Japanese),
+            ("zh_Hans_CN", Language::Chinese),
+            ("id_ID", Language::Indonesian),
+            ("nl-NL", Language::English),
             ("C.UTF-8", Language::English),
             ("", Language::English),
         ] {
             assert_eq!(Language::from_system_locale(locale), expected, "{locale}");
         }
-
         for language in Language::ALL {
             assert_eq!(Language::resolve(Some(language)), language);
             assert_eq!(
@@ -386,6 +420,10 @@ mod tests {
 
     #[test]
     fn numeric_arguments_use_local_grouping_and_keep_plural_selection() {
+        for (count, noun) in [(1, "токен"), (2, "токена"), (5, "токенов"), (21, "токен")]
+        {
+            assert!(message!(Language::Russian, "tokenCount", count = count).ends_with(noun));
+        }
         for (language, number, spaced_percent, singular, plural) in [
             (Language::English, "12,345", false, "token", "tokens"),
             (Language::Portuguese, "12.345", false, "token", "tokens"),
@@ -416,7 +454,11 @@ mod tests {
         assert_eq!(cancelled.localized(Language::English), "Clone cancelled.");
         assert_eq!(cancelled.localized(Language::French), "Clonage annulé.");
         let wrapped = UiError::context("workspaceSaveFailed", cancelled);
-        assert!(wrapped.localized(Language::French).contains("Clonage annulé."));
+        assert!(
+            wrapped
+                .localized(Language::French)
+                .contains("Clonage annulé.")
+        );
 
         let external = UiError::from(std::io::Error::other("fatal: repository not found"));
         assert_eq!(
