@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui_icons::LucideIcon;
-use gpui_kit::component::Theme;
+use gpui_kit::component::{Sizable, Theme, button::{Button, ButtonVariants}};
 use gpui_kit::*;
 
 actions!(terminal_links, [OpenLinkSettings]);
@@ -165,22 +165,24 @@ impl<T: Transport> TerminalView<T> {
                                 .child(url.clone()),
                         )
                         .child(
-                            div()
-                                .id("copy-link")
-                                .p_1()
-                                .cursor_pointer()
-                                .hover(move |item| item.bg(hover))
+                            Button::new("copy-link")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .accessibility_label(self.style.link_copy_label.clone())
+                                .tooltip(self.style.link_copy_label.clone())
                                 .child(link_icon(LucideIcon::Copy, muted))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                                 }),
                         )
                         .child(
-                            div()
-                                .id("terminal-link-settings")
-                                .p_1()
-                                .cursor_pointer()
-                                .hover(move |item| item.bg(hover))
+                            Button::new("terminal-link-settings")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .accessibility_label(self.style.link_settings_label.clone())
+                                .tooltip(self.style.link_settings_label.clone())
                                 .child(link_icon(LucideIcon::Settings, muted))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.link_menu = None;

@@ -30,6 +30,8 @@ pub struct TerminalStyle {
     pub link_click: LinkClick,
     pub link_browser_label: SharedString,
     pub link_modifier_hint: SharedString,
+    pub link_copy_label: SharedString,
+    pub link_settings_label: SharedString,
     pub clipboard_writes: bool,
     pub palette:     TerminalPalette,
 }
@@ -44,6 +46,8 @@ impl TerminalStyle {
                link_click: LinkClick::default(),
                link_browser_label: "System browser".into(),
                link_modifier_hint: "Ctrl+click".into(),
+               link_copy_label: "Copy link".into(),
+               link_settings_label: "Link settings".into(),
                clipboard_writes: false,
                palette: TerminalPalette::default() }
     }

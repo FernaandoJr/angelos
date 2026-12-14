@@ -549,3 +549,6 @@ codexChooseConversation = There is more than one conversation in the history. Ch
 conversationChangedReloadHistory = The open conversation changed. Reload the history.
 gitPreviewTruncated = Preview truncated.
 selectExistingWorktree = Select an existing worktree
+
+terminalLinkCopy = Copy link
+terminalLinkSettings = Link settings

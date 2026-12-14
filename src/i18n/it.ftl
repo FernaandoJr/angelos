@@ -549,3 +549,6 @@ codexChooseConversation = La cronologia contiene più conversazioni. Scegli qual
 conversationChangedReloadHistory = La conversazione aperta è cambiata. Ricarica la cronologia.
 gitPreviewTruncated = Anteprima troncata.
 selectExistingWorktree = Seleziona un worktree esistente
+
+terminalLinkCopy = Copia link
+terminalLinkSettings = Impostazioni dei link

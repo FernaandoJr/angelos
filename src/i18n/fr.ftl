@@ -549,3 +549,6 @@ codexChooseConversation = L’historique contient plusieurs conversations. Chois
 conversationChangedReloadHistory = La conversation ouverte a changé. Rechargez l’historique.
 gitPreviewTruncated = Aperçu tronqué.
 selectExistingWorktree = Sélectionner un worktree existant
+
+terminalLinkCopy = Copier le lien
+terminalLinkSettings = Paramètres des liens

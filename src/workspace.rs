@@ -1634,6 +1634,8 @@ impl Workspace {
         let language = crate::i18n::Language::resolve(self.layout.language);
         style.link_browser_label = crate::i18n::message!(language, "terminalLinkBrowser").into();
         style.link_modifier_hint = crate::i18n::message!(language, "terminalLinkCtrlClick").into();
+        style.link_copy_label = crate::i18n::message!(language, "terminalLinkCopy").into();
+        style.link_settings_label = crate::i18n::message!(language, "terminalLinkSettings").into();
         style.clipboard_writes = self.layout.terminal_clipboard_writes;
         style
     }
