@@ -2,7 +2,7 @@ use gpui_icons::LucideIcon;
 use gpui_kit::component::{
     Disableable, Icon, IndexPath, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    input::{Input, Textarea},
+    input::{Input, InputState, NumberInput, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
@@ -1402,7 +1402,7 @@ impl Workspace {
                 .into_any_element(),
             SettingsPage::Appearance => section("Aparência")
                 .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
-                    .child(zoom_buttons(self.ui_zoom(), Workspace::change_ui_zoom, cx)))
+                    .child(zoom_number_input(&self.ui_zoom_input, "Zoom da interface")))
                 .child(
                     setting_row("Indicador de uso", "Mostrar o uso dos agentes no rodapé.")
                         .child(
@@ -1483,7 +1483,7 @@ impl Workspace {
                         "Zoom do terminal",
                         "Ajusta a escala dos terminais. Com um painel em foco, Ctrl +, Ctrl − e Ctrl 0 ajustam apenas aquele painel.",
                     )
-                    .child(zoom_buttons(self.terminal_zoom(cx), Workspace::change_terminal_zoom, cx)),
+                    .child(zoom_number_input(&self.terminal_zoom_input, "Zoom do terminal")),
                 )
                 .child({
                     let style = self.terminal_view_style(cx);
@@ -1624,23 +1624,16 @@ fn section(title: &'static str) -> Div {
     )
 }
 
-fn zoom_buttons(
-    percent: u16,
-    change: fn(&mut Workspace, i8, &mut Context<Workspace>),
-    cx: &Context<Workspace>,
-) -> Div {
-    div().flex().items_center().gap_2().children(
-        [("Diminuir zoom", "−", -1), ("Restaurar zoom", "", 0), ("Aumentar zoom", "+", 1)]
-            .into_iter()
-            .map(|(id, label, step)| {
-                let label = if step == 0 { format!("{percent}%") } else { label.to_owned() };
-                crate::ui::action_button(id)
-                    .small()
-                    .label(label)
-                    .tooltip(id)
-                    .on_click(cx.listener(move |this, _, _, cx| change(this, step, cx)))
-            }),
-    )
+fn zoom_number_input(input: &Entity<InputState>, label: &'static str) -> Div {
+    div()
+        .w(crate::theme::ui_rem(112.))
+        .flex_shrink_0()
+        .child(
+            NumberInput::new(input)
+                .small()
+                .accessibility_label(label)
+                .suffix(div().text_xs().text_color(rgb(MUTED)).child("%")),
+        )
 }
 
 fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) -> Div {

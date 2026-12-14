@@ -2,7 +2,9 @@ use crate::diagnostics;
 use serde_json::json;
 use std::{env, io, path::PathBuf};
 
-use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::input::{
+    InputEvent, InputState, NumberInputEvent, NumberStep, StepAction, TextareaState,
+};
 use gpui_kit::*;
 use gpui_terminal::{PtyCommand, PtyTransport, TerminalBuilder, TerminalEvent, TerminalView};
 use uuid::Uuid;
@@ -19,6 +21,12 @@ use crate::{
 };
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
+
+#[derive(Clone, Copy)]
+enum ZoomSurface {
+    Interface,
+    Terminal,
+}
 
 fn adjusted_zoom(current: u16, step: i8) -> u16 {
     if step == 0 {
@@ -153,6 +161,8 @@ pub(crate) struct Workspace {
     pub(crate) settings_page: Option<SettingsPage>,
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
+    pub(crate) ui_zoom_input: Entity<InputState>,
+    pub(crate) terminal_zoom_input: Entity<InputState>,
     pub(crate) usage_schedule_error: Option<String>,
     pub(crate) usage_schedule_history: std::collections::HashMap<AccountId, Vec<CheckRecord>>,
     usage_schedule_running: std::collections::HashSet<AccountId>,
@@ -277,6 +287,18 @@ impl Workspace {
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
         let settings_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Buscar configurações"));
+        let mut new_zoom_input = || {
+            cx.new(|cx| {
+                let mut input = InputState::new(window, cx).validate(|value, _| {
+                    value.len() <= 3 && value.bytes().all(|byte| byte.is_ascii_digit())
+                });
+                // Route the stepper through the same zoom logic as the shortcuts.
+                input.set_step(None::<NumberStep>, window, cx);
+                input
+            })
+        };
+        let ui_zoom_input = new_zoom_input();
+        let terminal_zoom_input = new_zoom_input();
         let local_profile_name = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("Seu nome");
             input.set_value(layout.local_profile_name.clone(), window, cx);
@@ -360,6 +382,8 @@ impl Workspace {
                 settings_page: None,
                 terminal_font_picker: None,
                 settings_search,
+                ui_zoom_input,
+                terminal_zoom_input,
                 usage_schedule_error: None,
                 usage_schedule_history: Default::default(),
                 usage_schedule_running: Default::default(),
@@ -414,6 +438,25 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
+            for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
+                let input = this.zoom_input(surface).clone();
+                let current = this.zoom_percent(surface, cx);
+                this.set_zoom_percent(surface, current, window, cx);
+                cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        let percent = this.entered_zoom_percent(surface, cx);
+                        this.set_zoom_percent(surface, percent, window, cx);
+                    }
+                }).detach();
+                cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                    let step = match event {
+                        NumberInputEvent::Step(StepAction::Decrement) => -1,
+                        NumberInputEvent::Step(StepAction::Increment) => 1,
+                    };
+                    let percent = adjusted_zoom(this.entered_zoom_percent(surface, cx), step);
+                    this.set_zoom_percent(surface, percent, window, cx);
+                }).detach();
+            }
             let zoom_owner = cx.weak_entity();
             cx.intercept_keystrokes(move |event, window, cx| {
                 let Some(step) = crate::welcome::zoom_step(&event.keystroke) else {
@@ -1497,16 +1540,58 @@ impl Workspace {
         self.layout.ui_zoom_percent.unwrap_or(100).clamp(75, 160)
     }
 
-    pub(crate) fn change_ui_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
-        let current = self.ui_zoom();
-        let next = adjusted_zoom(current, step);
-        if current != next {
-            self.layout.ui_zoom_percent = Some(next);
-            self.persist(cx);
+    fn zoom_input(&self, surface: ZoomSurface) -> &Entity<InputState> {
+        match surface {
+            ZoomSurface::Interface => &self.ui_zoom_input,
+            ZoomSurface::Terminal => &self.terminal_zoom_input,
         }
     }
 
-    fn zoom_focused_surface(&mut self, step: i8, window: &Window, cx: &mut Context<Self>) -> bool {
+    fn zoom_percent(&self, surface: ZoomSurface, cx: &App) -> u16 {
+        match surface {
+            ZoomSurface::Interface => self.ui_zoom(),
+            ZoomSurface::Terminal => self.terminal_zoom(cx),
+        }
+    }
+
+    fn entered_zoom_percent(&self, surface: ZoomSurface, cx: &App) -> u16 {
+        self.zoom_input(surface)
+            .read(cx)
+            .value()
+            .parse()
+            .unwrap_or_else(|_| self.zoom_percent(surface, cx))
+            .clamp(75, 160)
+    }
+
+    fn set_zoom_percent(
+        &mut self,
+        surface: ZoomSurface,
+        percent: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let percent = percent.clamp(75, 160);
+        let input = self.zoom_input(surface);
+        let text = percent.to_string();
+        if input.read(cx).value().as_str() != text {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        if self.zoom_percent(surface, cx) != percent {
+            match surface {
+                ZoomSurface::Interface => {
+                    self.layout.ui_zoom_percent = Some(percent);
+                    self.persist(cx);
+                }
+                ZoomSurface::Terminal => {
+                    self.layout.terminal_zoom_percent = Some(percent);
+                    self.layout.terminal_font_size = None;
+                    self.apply_terminal_preferences(cx);
+                }
+            }
+        }
+    }
+
+    fn zoom_focused_surface(&mut self, step: i8, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.settings_page.is_none()
             && !self.project_dialog_open
             && let Some(tab) = self.active.as_ref()
@@ -1525,7 +1610,7 @@ impl Workspace {
                 return true;
             }
         }
-        self.change_ui_zoom(step, cx);
+        self.set_zoom_percent(ZoomSurface::Interface, adjusted_zoom(self.ui_zoom(), step), window, cx);
         true
     }
 
@@ -1551,16 +1636,6 @@ impl Workspace {
                 (100. * f32::from(size.clamp(10, 24)) / base).round() as u16
             })
         }).clamp(75, 160)
-    }
-
-    pub(crate) fn change_terminal_zoom(&mut self, step: i8, cx: &mut Context<Self>) {
-        let current = self.terminal_zoom(cx);
-        let next = adjusted_zoom(current, step);
-        if current != next {
-            self.layout.terminal_zoom_percent = Some(next);
-            self.layout.terminal_font_size = None;
-            self.apply_terminal_preferences(cx);
-        }
     }
 
     pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
