@@ -403,7 +403,7 @@ impl Workspace {
                                 crate::ui::icon_control(
                                     "settings-close",
                                     LucideIcon::X,
-                                    "Fechar configurações",
+                                    crate::i18n::message!(language, "closeSettings"),
                                 )
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.settings(window, cx)),
@@ -437,6 +437,7 @@ impl Workspace {
     }
 
     fn history_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         let query = fold(self.history_search.read(cx).value().trim());
         let mut matches = 0;
         let rows = self
@@ -459,7 +460,7 @@ impl Workspace {
                             return None;
                         }
                         matches += entries.len();
-                        section("Perfil")
+                        section(crate::i18n::message!(language, "profile"))
                             .child(div().text_sm().child(account.name.clone()))
                             .children(entries.into_iter().map(|entry| {
                                 let id = id.clone();
@@ -486,7 +487,7 @@ impl Workspace {
                 })
             })
             .collect::<Vec<_>>();
-        section("Histórico local")
+        section(crate::i18n::message!(language, "localHistory"))
             .child(
                 div()
                     .flex()
@@ -500,7 +501,7 @@ impl Workspace {
                     )
                     .child(
                         crate::ui::action_button("history-reload")
-                            .label("Atualizar")
+                            .label(crate::i18n::message!(language, "refresh"))
                             .ghost()
                             .small()
                             .on_click(
@@ -509,14 +510,14 @@ impl Workspace {
                     ),
             )
             .when(self.history_loading, |body| {
-                body.child(div().text_sm().child("Lendo conversas…"))
+                body.child(div().text_sm().child(crate::i18n::message!(language, "readingConversations")))
             })
             .when(!self.history_loading && matches == 0, |body| {
                 body.child(
                     div()
                         .text_sm()
                         .text_color(rgb(MUTED))
-                        .child("Nenhuma conversa encontrada."),
+                        .child(crate::i18n::message!(language, "noConversations")),
                 )
             })
             .children(rows)
@@ -1396,6 +1397,7 @@ impl Workspace {
                     )
                     .child(
                         choice(
+                            language,
                             "notify-delegation-success",
                             self.layout.notify_delegation_success,
                         )
@@ -1414,6 +1416,7 @@ impl Workspace {
                     )
                     .child(
                         choice(
+                            language,
                             "notify-delegation-failure",
                             self.layout.notify_delegation_failure,
                         )
@@ -1431,7 +1434,7 @@ impl Workspace {
                         crate::i18n::message!(language, "notifyApprovalHelp"),
                     )
                     .child(
-                        choice("notify-approval", self.layout.notify_approval_pending)
+                        choice(language, "notify-approval", self.layout.notify_approval_pending)
                             .accessibility_label(crate::i18n::message!(language, "notifyApprovalPending"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.layout.notify_approval_pending =
@@ -1442,14 +1445,14 @@ impl Workspace {
                 )
                 .into_any_element(),
             SettingsPage::LocalProfile => self.local_profile_settings(cx).into_any_element(),
-            SettingsPage::General => section("Inicialização e projetos")
+            SettingsPage::General => section(crate::i18n::message!(language, "startupAndProjects"))
                 .child(
                     setting_row(
-                        "Restaurar abas abertas",
-                        "As abas fixadas voltam ao iniciar.",
+                        crate::i18n::message!(language, "restoreTabs"),
+                        crate::i18n::message!(language, "restoreTabsHelp"),
                     )
                     .child(
-                        choice("resume-tabs", !self.layout.start_without_unpinned_tabs).on_click(
+                        choice(language, "resume-tabs", !self.layout.start_without_unpinned_tabs).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.layout.start_without_unpinned_tabs =
                                     !this.layout.start_without_unpinned_tabs;
@@ -1458,17 +1461,17 @@ impl Workspace {
                         ),
                     ),
                 )
-                .children(["Referência base", "Pasta de worktrees", "Prefixo de branch"]
+                .children([crate::i18n::message!(language, "baseRef"), crate::i18n::message!(language, "worktreeFolder"), crate::i18n::message!(language, "branchPrefix")]
                     .into_iter().zip(&self.default_inputs).map(|(label, input)| {
-                        setting_row(label, "Padrão para novos workspaces.")
+                        setting_row(label, crate::i18n::message!(language, "newWorkspaceDefault"))
                             .child(div().w(crate::theme::ui_rem(245.)).child(Input::new(input)))
                     }))
                 .child(div().flex().justify_end().child(crate::ui::action_button("save-project-defaults")
-                    .label("Salvar padrões").small().on_click(cx.listener(|this, _, window, cx| {
+                    .label(crate::i18n::message!(language, "saveDefaults")).small().on_click(cx.listener(|this, _, window, cx| {
                         this.save_project_defaults(window, cx);
                     }))))
-                .child(setting_row("Ocultar worktrees externos", "Projetos podem substituir este padrão.")
-                    .child(choice("global-hide-external", self.layout.project_defaults.hide_external.unwrap_or(false))
+                .child(setting_row(crate::i18n::message!(language, "hideExternalWorktrees"), crate::i18n::message!(language, "projectOverrideHelp"))
+                    .child(choice(language, "global-hide-external", self.layout.project_defaults.hide_external.unwrap_or(false))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.layout.project_defaults.hide_external = Some(!this.layout.project_defaults.hide_external.unwrap_or(false));
                             this.persist(cx);
@@ -1478,8 +1481,8 @@ impl Workspace {
                                 }
                             }
                         }))))
-                .child(setting_row("Revisar workspaces a cada hora", "Mostra sugestões de arquivamento na barra lateral. O projeto pode substituir este padrão.")
-                    .child(choice("scan-workspaces", self.layout.scan_workspaces)
+                .child(setting_row(crate::i18n::message!(language, "scanWorkspaces"), crate::i18n::message!(language, "scanWorkspacesDefaultHelp"))
+                    .child(choice(language, "scan-workspaces", self.layout.scan_workspaces)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.scan_workspaces = !this.layout.scan_workspaces;
                             this.schedule_workspace_scans(cx);
@@ -1496,7 +1499,7 @@ impl Workspace {
                 .child(
                     setting_row(crate::i18n::message!(language, "usageIndicator"), crate::i18n::message!(language, "usageIndicatorHelp"))
                         .child(
-                            choice("toggle-status-usage", !self.layout.hide_usage_bar).on_click(
+                            choice(language, "toggle-status-usage", !self.layout.hide_usage_bar).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.layout.hide_usage_bar = !this.layout.hide_usage_bar;
                                     this.persist(cx);
@@ -1601,7 +1604,7 @@ impl Workspace {
                             }))
                     }))))
                 .child(setting_row(crate::i18n::message!(language, "terminalClipboard"), crate::i18n::message!(language, "terminalClipboardHelp"))
-                    .child(choice("terminal-osc52", self.layout.terminal_clipboard_writes)
+                    .child(choice(language, "terminal-osc52", self.layout.terminal_clipboard_writes)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.terminal_clipboard_writes = !this.layout.terminal_clipboard_writes;
                             this.apply_terminal_preferences(cx);
@@ -1758,9 +1761,9 @@ fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) ->
         )
 }
 
-fn choice(id: &'static str, enabled: bool) -> Button {
+fn choice(language: Language, id: &'static str, enabled: bool) -> Button {
     crate::ui::action_button(id)
-        .label(if enabled { "Ativado" } else { "Desativado" })
+        .label(translate(language, if enabled { "enabled" } else { "disabled" }, None))
         .small()
         .ghost()
         .selected(enabled)

@@ -1192,19 +1192,20 @@ impl Workspace {
     }
 
     fn agent_row(&self, account: &Account, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         const AGENT_ROW_GROUP: &str = "agent-row";
         let id = account.id.clone();
         let selected = self.active.as_ref() == Some(&Tab::Agent(id.clone()));
         let status = match self.agents.get(&id) {
-            Some(AgentState::Starting { .. }) => "Abrindo",
-            Some(AgentState::Ready { .. }) => "Sessão aberta",
-            Some(AgentState::Failed(_)) => "Falha na sessão",
-            None => "Sessão fechada",
+            Some(AgentState::Starting { .. }) => crate::i18n::message!(language, "sessionOpening"),
+            Some(AgentState::Ready { .. }) => crate::i18n::message!(language, "sessionOpen"),
+            Some(AgentState::Failed(_)) => crate::i18n::message!(language, "sessionFailed"),
+            None => crate::i18n::message!(language, "sessionClosed"),
         };
         let menu = self.agent_menu(account, cx);
         let trigger_menu = menu.clone();
         let menu_id = SharedString::from(account.id.clone());
-        let status_tooltip = format!("{} · {status}", account.name);
+        let status_tooltip = crate::i18n::message!(language, "agentSessionStatus", name = account.name.as_str(), status = status);
         ListItem::new((ElementId::from("agent-row"), SharedString::from(id.clone())))
             .group(AGENT_ROW_GROUP)
             .accessibility_label(account.name.clone())
@@ -1236,11 +1237,11 @@ impl Workspace {
                         icon_control(
                             (ElementId::from("agent-menu"), menu_id.clone()),
                             LucideIcon::Ellipsis,
-                            "Ações do agente",
+                            crate::i18n::message!(language, "agentActions"),
                         )
                         .custom(ButtonCustomVariant::new(cx))
                         .xsmall()
-                        .tooltip("Ações do agente")
+                        .tooltip(crate::i18n::message!(language, "agentActions"))
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
                             menu(popup)
                         }),
@@ -1254,6 +1255,7 @@ impl Workspace {
         account: &Account,
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu) -> PopupMenu + Clone + 'static {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let id = account.id.clone();
         let pinned = account.pinned;
         let open = self.tabs.contains(&Tab::Agent(id.clone()));
@@ -1267,8 +1269,8 @@ impl Workspace {
         let activity = registry.supports(&account.provider, crate::provider::Capability::Activity);
         move |popup| {
             let inspector_items: Vec<_> = [
-                ("Histórico", LucideIcon::Clock, Inspector::History, history),
-                ("Atividade", LucideIcon::Activity, Inspector::Activity, activity),
+                (crate::i18n::message!(language, "conversationHistory"), LucideIcon::Clock, Inspector::History, history),
+                (crate::i18n::message!(language, "activity"), LucideIcon::Activity, Inspector::Activity, activity),
             ]
             .into_iter()
             .filter(|item| item.3)
@@ -1296,7 +1298,7 @@ impl Workspace {
             };
             popup
                 .item(
-                    PopupMenuItem::new("Abrir sessão")
+                    PopupMenuItem::new(crate::i18n::message!(language, "openSession"))
                         .icon(Icon::default().path(LucideIcon::Terminal.asset_path()))
                         .on_click({
                             let weak = weak.clone();
@@ -1307,7 +1309,7 @@ impl Workspace {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new(if pinned { "Desafixar aba" } else { "Fixar aba" })
+                    PopupMenuItem::new(if pinned { crate::i18n::message!(language, "unpinTab") } else { crate::i18n::message!(language, "pinTab") })
                         .icon(Icon::default().path(
                             if pinned { LucideIcon::PinOff } else { LucideIcon::Pin }.asset_path(),
                         ))
@@ -1323,7 +1325,7 @@ impl Workspace {
                 )
                 .separator()
                 .item(
-                    PopupMenuItem::new("Renomear")
+                    PopupMenuItem::new(crate::i18n::message!(language, "rename"))
                         .icon(Icon::default().path(LucideIcon::Pencil.asset_path()))
                         .on_click({
                             let weak = weak.clone();
@@ -1334,7 +1336,7 @@ impl Workspace {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Fechar aba")
+                    PopupMenuItem::new(crate::i18n::message!(language, "closeTab"))
                         .icon(Icon::default().path(LucideIcon::X.asset_path()))
                         .disabled(pinned || !open)
                         .on_click({
@@ -1350,6 +1352,7 @@ impl Workspace {
     }
 
     fn tab_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         const TAB_GROUP: &str = "session-tab";
         const TITLE_WIDTH: Rems = rems(10.);
         let font = window.text_style().font();
@@ -1374,7 +1377,7 @@ impl Workspace {
                             Some(AgentState::Ready { conversation_title: Some(title), .. }) => {
                                 title.trim().to_owned()
                             }
-                            _ => "Conversa sem título".to_owned(),
+                            _ => crate::i18n::message!(language, "untitledConversation"),
                         };
                         (format!("agent-{id}"), label, Some(account))
                     }
@@ -1431,11 +1434,11 @@ impl Workspace {
                                     icon_control(
                                         (ElementId::from("close-tab"), id.clone()),
                                         LucideIcon::X,
-                                        "Fechar aba",
+                                        crate::i18n::message!(language, "closeTab"),
                                     )
                                     .custom(ButtonCustomVariant::new(cx))
                                     .xsmall()
-                                    .tooltip("Fechar aba")
+                                    .tooltip(crate::i18n::message!(language, "closeTab"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.close(close.clone(), window, cx);
@@ -1466,13 +1469,14 @@ impl Workspace {
                 )
             }))
             .child(
-                icon_control("add-terminal", LucideIcon::Plus, "Abrir terminal")
-                    .tooltip("Abrir terminal")
+                icon_control("add-terminal", LucideIcon::Plus, crate::i18n::message!(language, "openTerminal"))
+                    .tooltip(crate::i18n::message!(language, "openTerminal"))
                     .on_click(cx.listener(|this, _, window, cx| this.terminal_tab(window, cx))),
             )
     }
 
     fn active_content(&self, cx: &Context<Self>) -> AnyElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let Some(tab) = &self.active else {
             return self.welcome(cx).into_any_element();
         };
@@ -1513,7 +1517,7 @@ impl Workspace {
                             icon_control(
                                 "open-split-terminal",
                                 LucideIcon::PanelRightOpen,
-                                "Dividir terminal à direita",
+                                crate::i18n::message!(language, "splitTerminalRight"),
                             )
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
@@ -1603,7 +1607,7 @@ impl Workspace {
                                         icon_control(
                                             "close-split-terminal",
                                             LucideIcon::X,
-                                            "Fechar terminal auxiliar",
+                                            crate::i18n::message!(language, "closeSplitTerminal"),
                                         )
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
@@ -1620,6 +1624,7 @@ impl Workspace {
     }
 
     fn terminal_search(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         div()
             .id("terminal-search")
             .flex()
@@ -1627,7 +1632,7 @@ impl Workspace {
             .justify_end()
             .gap_1()
             .child(
-                icon_control("find-terminal", LucideIcon::Search, "Buscar no terminal").on_click(
+                icon_control("find-terminal", LucideIcon::Search, crate::i18n::message!(language, "searchTerminal")).on_click(
                     cx.listener(|this, _, window, cx| {
                         if this.terminal_find_target.is_some() {
                             this.close_terminal_search(window, cx);
@@ -1648,7 +1653,7 @@ impl Workspace {
                         .small()
                         .ghost()
                         .label("Aa")
-                        .tooltip("Diferenciar maiúsculas e minúsculas")
+                        .tooltip(crate::i18n::message!(language, "matchCase"))
                         .selected(self.terminal_find_case)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.terminal_find_case = !this.terminal_find_case;
@@ -1660,7 +1665,7 @@ impl Workspace {
                         .small()
                         .ghost()
                         .label(".*")
-                        .tooltip("Expressão regular")
+                        .tooltip(crate::i18n::message!(language, "regularExpression"))
                         .selected(self.terminal_find_regex)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.terminal_find_regex = !this.terminal_find_regex;
@@ -1671,7 +1676,7 @@ impl Workspace {
                     icon_control(
                         "previous-terminal-match",
                         LucideIcon::ChevronUp,
-                        "Resultado anterior",
+                        crate::i18n::message!(language, "previousResult"),
                     )
                     .on_click(
                         cx.listener(|this, _, _, cx| this.find_terminal_text(true, false, cx)),
@@ -1681,7 +1686,7 @@ impl Workspace {
                     icon_control(
                         "next-terminal-match",
                         LucideIcon::ChevronDown,
-                        "Próximo resultado",
+                        crate::i18n::message!(language, "nextResult"),
                     )
                     .on_click(
                         cx.listener(|this, _, _, cx| this.find_terminal_text(false, false, cx)),
@@ -1690,14 +1695,15 @@ impl Workspace {
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
                     self.terminal_find_error.clone().unwrap_or_else(|| {
                         self.terminal_match
-                            .map(|(index, total)| format!("{index}/{total}"))
-                            .unwrap_or_else(|| "0 resultados".to_owned())
+                            .map(|(index, total)| crate::i18n::message!(language, "terminalResultPosition", index = index as f64, total = total as f64))
+                            .unwrap_or_else(|| crate::i18n::message!(language, "noTerminalResults"))
                     }),
                 ))
             })
     }
 
     fn terminal_surface(&self, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let snippets = self
             .layout
             .terminal_snippets
@@ -1716,7 +1722,7 @@ impl Workspace {
                     let text = snippet.text.clone();
                     let target = target.clone();
                     menu.item(
-                        PopupMenuItem::new(format!("Inserir {}", snippet.label)).on_click(
+                        PopupMenuItem::new(crate::i18n::message!(language, "insertSnippet", name = snippet.label.as_str())).on_click(
                             move |_, window, cx| {
                                 target.update(cx, |view, cx| {
                                     view.focus_handle(cx).focus(window, cx);
@@ -1727,7 +1733,7 @@ impl Workspace {
                     )
                 });
                 let reset = target.clone();
-                menu.item(PopupMenuItem::new("Restaurar modos de entrada").on_click(
+                menu.item(PopupMenuItem::new(crate::i18n::message!(language, "resetInputModes")).on_click(
                     move |_, window, cx| {
                         reset.update(cx, |view, cx| {
                             view.focus_handle(cx).focus(window, cx);
@@ -1739,6 +1745,7 @@ impl Workspace {
     }
 
     fn agent_view(&self, id: &AccountId, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let status = self.agents.get(id);
         let content = match status {
             Some(AgentState::Ready { terminal, .. }) => {
@@ -1748,11 +1755,11 @@ impl Workspace {
                 let retry_id = id.clone();
                 let recovery_id = id.clone();
                 message(error.clone())
-                    .child(control("retry", "Tentar novamente").on_click(cx.listener(
+                    .child(control("retry", crate::i18n::message!(language, "tryAgain")).on_click(cx.listener(
                         move |this, _, window, cx| this.start_agent(&retry_id, window, cx),
                     )))
                     .child(
-                        control("find-conversations", "Escolher conversa existente").on_click(
+                        control("find-conversations", crate::i18n::message!(language, "chooseExistingConversation")).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.find_conversations(&recovery_id, window, cx)
                             }),
@@ -1764,7 +1771,7 @@ impl Workspace {
                             .and_then(|details| details.conversations.as_ref())
                             .map(|result| match result {
                                 Ok(conversations) if conversations.is_empty() => {
-                                    message("Nenhuma conversa local encontrada.").into_any_element()
+                                    message(crate::i18n::message!(language, "noLocalConversations")).into_any_element()
                                 }
                                 Ok(conversations) => div()
                                     .id("recovery-list")
@@ -1799,7 +1806,7 @@ impl Workspace {
                     )
                     .into_any_element()
             }
-            _ => message("Abrindo sessão do agente…").into_any_element(),
+            _ => message(crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
         };
         div().size_full().flex().flex_col().child(
             div()
@@ -1822,13 +1829,14 @@ impl Workspace {
         pane: Inspector,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let details = self.details.get(id);
         let timeline = details.and_then(|details| details.timeline.as_ref());
         let refresh_id = id.clone();
         let older_id = id.clone();
         let title = match pane {
-            Inspector::History => "Histórico da conversa",
-            Inspector::Activity => "Delegações recebidas",
+            Inspector::History => crate::i18n::message!(language, "conversationHistoryTitle"),
+            Inspector::Activity => crate::i18n::message!(language, "receivedDelegations"),
         };
         div()
             .w(crate::theme::ui_rem(306.))
@@ -1850,9 +1858,9 @@ impl Workspace {
                         icon_control(
                             "refresh-history",
                             LucideIcon::RotateCw,
-                            "Atualizar histórico",
+                            crate::i18n::message!(language, "refreshHistory"),
                         )
-                        .tooltip("Atualizar")
+                        .tooltip(crate::i18n::message!(language, "refresh"))
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.refresh_details(&refresh_id, false, window, cx)
@@ -1883,12 +1891,12 @@ impl Workspace {
                     )
                     .when(
                         timeline.is_none() && details.is_none_or(|details| details.error.is_none()),
-                        |panel| panel.child(message("Carregando…")),
+                        |panel| panel.child(message(crate::i18n::message!(language, "loading"))),
                     )
                     .when_some(timeline, |panel, timeline| {
                         panel
                             .when(timeline.has_older(), |panel| {
-                                panel.child(control("older-turns", "Carregar anteriores").on_click(
+                                panel.child(control("older-turns", crate::i18n::message!(language, "loadEarlierTurns")).on_click(
                                     cx.listener(move |this, _, window, cx| {
                                         this.refresh_details(&older_id, true, window, cx)
                                     }),
