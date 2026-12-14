@@ -346,7 +346,10 @@ archivePreservation = Branches and conversation history are preserved.
 readyToArchive = Ready to archive
 archived = Archived
 reviewAgain = Review again
-archiveSelection = Archive { $count }
+archiveSelection = { $count ->
+    [one] Archive { $count } workspace
+   *[other] Archive { $count } workspaces
+    }
 defaultAgent = Default agent
 defaultAgentHelp = Shortcut on the workspace card. Keeps this account’s conversation.
 noDefaultAgent = No default agent

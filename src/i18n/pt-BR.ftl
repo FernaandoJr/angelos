@@ -346,7 +346,10 @@ archivePreservation = As branches e o histórico das conversas são preservados.
 readyToArchive = Pronto para arquivar
 archived = Arquivado
 reviewAgain = Revisar novamente
-archiveSelection = Arquivar { $count }
+archiveSelection = { $count ->
+    [one] Arquivar { $count } workspace
+   *[other] Arquivar { $count } workspaces
+    }
 defaultAgent = Agente padrão
 defaultAgentHelp = Atalho no cartão do workspace. Mantém a conversa desta conta.
 noDefaultAgent = Sem agente padrão

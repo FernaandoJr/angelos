@@ -346,7 +346,10 @@ archivePreservation = Les branches et l’historique des conversations sont cons
 readyToArchive = Prêt à archiver
 archived = Archivé
 reviewAgain = Examiner à nouveau
-archiveSelection = Archiver { $count }
+archiveSelection = { $count ->
+    [one] Archiver { $count } espace de travail
+   *[other] Archiver { $count } espaces de travail
+    }
 defaultAgent = Agent par défaut
 defaultAgentHelp = Raccourci sur la carte de l’espace de travail. Conserve la conversation de ce compte.
 noDefaultAgent = Aucun agent par défaut

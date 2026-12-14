@@ -346,7 +346,10 @@ archivePreservation = Se conservan las ramas y el historial de conversaciones.
 readyToArchive = Listo para archivar
 archived = Archivado
 reviewAgain = Revisar de nuevo
-archiveSelection = Archivar { $count }
+archiveSelection = { $count ->
+    [one] Archivar { $count } espacio de trabajo
+   *[other] Archivar { $count } espacios de trabajo
+    }
 defaultAgent = Agente predeterminado
 defaultAgentHelp = Acceso directo en la tarjeta del espacio de trabajo. Conserva la conversación de esta cuenta.
 noDefaultAgent = Sin agente predeterminado
