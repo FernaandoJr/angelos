@@ -260,12 +260,23 @@ impl Workspace {
         let (accounts, mut layout, error) = match accounts::accounts() {
             Ok(accounts) => match accounts::load_workspace(&accounts) {
                 Ok(layout) => (accounts, layout, None),
-                Err(error) => (accounts, WorkspaceState::default(), Some(error.into())),
+                Err(error) => (
+                    accounts,
+                    WorkspaceState::default(),
+                    Some(UiError::with_arg(
+                        "workspaceLoadFailed",
+                        "detail",
+                        error.to_string(),
+                    )),
+                ),
             },
             Err(error) => (
                 Vec::new(),
-                WorkspaceState::default(),
-                Some(error.into()),
+                WorkspaceState {
+                    language: accounts::saved_language(),
+                    ..WorkspaceState::default()
+                },
+                Some(UiError::with_arg("accountsLoadFailed", "detail", error.to_string())),
             ),
         };
         let account_name = cx.new(|cx| InputState::new(window, cx));
