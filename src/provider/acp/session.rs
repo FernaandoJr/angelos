@@ -159,3 +159,22 @@ impl<Resource: Send> AgentSession for TerminalSession<Resource> {
         self.checkout = Some(guard);
     }
 }
+
+#[cfg(all(test, unix))]
+#[test]
+fn dropping_profile_guard_unlocks_while_a_shared_descriptor_is_open() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("profile.lock");
+    let file = fs::File::create(&path)?;
+    file.try_lock()?;
+    let shared_descriptor = file.try_clone()?;
+    let guard = ProfileLock(file);
+    let next_session = fs::OpenOptions::new().write(true).open(path)?;
+    assert!(matches!(next_session.try_lock(), Err(fs::TryLockError::WouldBlock)));
+
+    drop(guard);
+
+    next_session.try_lock()?;
+    drop(shared_descriptor);
+    Ok(())
+}
