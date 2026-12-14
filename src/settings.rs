@@ -10,7 +10,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 
 use crate::{
     accounts::UsageDisplay,
-    i18n::{Language, translate},
+    i18n::{Language, UiError, translate},
     theme::{BORDER, CANVAS, CHROME, ERROR, MUTED, SURFACE, TEXT, spacing},
     updates::{self, UpdateCheck, UpdateCheckSource},
     workspace::{ShowAccounts, Workspace},
@@ -987,8 +987,20 @@ impl Workspace {
             prompt: Some(crate::i18n::message!(language, "chooseAppExecutable").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picker.await else {
-                return;
+            let paths = match picker.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.error = Some(UiError::with_arg(
+                            "editorPickerFailed",
+                            "detail",
+                            error.to_string(),
+                        ));
+                        cx.notify();
+                    });
+                    return;
+                }
             };
             let Some(command) = paths.into_iter().next() else {
                 return;
@@ -998,7 +1010,11 @@ impl Workspace {
                 .unwrap_or(command.as_os_str())
                 .to_string_lossy()
                 .into_owned();
-            let _ = this.update_in(cx, |this, _, cx| this.add_editor_app(name, command, cx));
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.error = None;
+                this.add_editor_app(name, command, cx);
+                cx.notify();
+            });
         })
         .detach();
     }

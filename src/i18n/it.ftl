@@ -281,6 +281,7 @@ apps = Applicazioni
 openInHelp = Scegli quali applicazioni mostrare nel menu di ogni spazio di lavoro.
 addApp = Aggiungi app
 customApp = App personalizzata…
+editorPickerFailed = Impossibile aprire la finestra di selezione dei file per l’editor. { $detail }
 chooseAppExecutable = Seleziona il file eseguibile dell’applicazione
 profileName = Nome
 profileNameHelp = Visibile nel menu del profilo di Angelos.
