@@ -463,3 +463,21 @@ cloneRegistrationFailed = Clone concluído, mas o cadastro falhou. Use Adicionar
 
 profileSessionLocked = Este perfil já tem uma sessão aberta. { $detail }
 profileSessionAlreadyOpen = Este perfil já tem uma sessão Angelos aberta.
+
+workspaceCheckoutRecordNeedsReview = Git criou o checkout, mas o registro precisa de revisão.
+checkoutWrongProject = O checkout criado não corresponde ao projeto.
+invalidPath = Caminho inválido.
+checkoutNotManaged = Este checkout não foi criado pelo Angelos.
+linkedCheckoutUnavailable = Checkout vinculado indisponível.
+checkoutLockedOrChanged = O checkout está bloqueado, indisponível ou mudou de branch.
+checkoutIdentityChanged = A identidade do checkout mudou.
+archivedCheckoutStillRegistered = O Git ainda registra o checkout arquivado.
+worktreeStillRegistered = O Git ainda registra o worktree ou a branch em uso. Reconecte a pasta original ou revise git worktree list antes de tentar novamente.
+workspaceCommitUnavailable = Commit indisponível. Verifique a branch e atualize a lista.
+invalidArchivedBranch = Branch arquivada inválida.
+branchChangedOrUnavailable = A branch mudou ou está indisponível.
+restoredCheckoutNeedsReview = O checkout restaurado precisa de revisão.
+archivedCommitUnavailable = Commit arquivado indisponível.
+projectMaintenance = O projeto está em manutenção: { $detail }
+projectSessionOpen = Há uma sessão aberta neste projeto: { $detail }
+projectInUse = O projeto está em uso: { $detail }

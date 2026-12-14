@@ -463,3 +463,21 @@ cloneRegistrationFailed = La clonación terminó, pero falló el registro. Usa A
 
 profileSessionLocked = Este perfil ya tiene una sesión abierta. { $detail }
 profileSessionAlreadyOpen = Este perfil ya tiene una sesión de Angelos abierta.
+
+workspaceCheckoutRecordNeedsReview = Git creó la copia de trabajo, pero hay que revisar su registro.
+checkoutWrongProject = La nueva copia de trabajo no corresponde al proyecto.
+invalidPath = Ruta no válida.
+checkoutNotManaged = Angelos no creó esta copia de trabajo.
+linkedCheckoutUnavailable = Copia de trabajo vinculada no disponible.
+checkoutLockedOrChanged = La copia de trabajo está bloqueada, no está disponible o está en otra rama.
+checkoutIdentityChanged = La identidad de la copia de trabajo ha cambiado.
+archivedCheckoutStillRegistered = Git aún muestra la copia de trabajo archivada.
+worktreeStillRegistered = Git aún muestra el worktree o una rama en uso. Vuelve a conectar la carpeta original o ejecuta git worktree list antes de reintentar.
+workspaceCommitUnavailable = Commit no disponible. Comprueba la rama y actualiza la lista.
+invalidArchivedBranch = Rama archivada no válida.
+branchChangedOrUnavailable = La rama ha cambiado o no está disponible.
+restoredCheckoutNeedsReview = Revisa la copia de trabajo restaurada.
+archivedCommitUnavailable = Commit archivado no disponible.
+projectMaintenance = Hay una operación de mantenimiento del proyecto en curso. { $detail }
+projectSessionOpen = Este proyecto tiene una sesión abierta. { $detail }
+projectInUse = El proyecto está en uso. { $detail }
