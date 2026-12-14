@@ -542,3 +542,8 @@ terminalLinkCtrlClick = Ctrl+clique
 freePlan = Gratuito
 shortDaysAndHours = { $days }d { $hours }h
 shortHoursAndMinutes = { $hours }h { $minutes }m
+
+codexConversationUnavailable = Não foi possível retomar a conversa do Codex. Tente novamente ou escolha uma conversa existente. { $detail }
+codexConversationCheckoutUnavailable = A conversa pertence a outro checkout ou seu diretório está indisponível.
+codexChooseConversation = Há mais de uma conversa no histórico. Escolha a conversa existente que deseja retomar.
+conversationChangedReloadHistory = A conversa aberta mudou. Recarregue o histórico.

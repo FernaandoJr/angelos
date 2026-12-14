@@ -311,8 +311,10 @@ impl LiveSession {
             Some(id) => {
                 let response = rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
                     .map_err(|error| {
-                        io::Error::other(format!(
-                            "A conversa {id} está indisponível. Tente novamente ou escolha uma conversa existente. {error}"
+                        io::Error::other(crate::i18n::UiError::with_arg(
+                            "codexConversationUnavailable",
+                            "detail",
+                            format!("{id}: {error}"),
                         ))
                     })?;
                 if let Some((cwd, _, previous_paths)) = checkout {
@@ -325,9 +327,7 @@ impl LiveSession {
                         {
                             relocate_thread = Some(id.clone());
                         } else {
-                            return Err(io::Error::other(
-                                "A conversa pertence a outro checkout ou seu diretório está indisponível.",
-                            ));
+                            return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexConversationCheckoutUnavailable"));
                         }
                     }
                 }
@@ -352,9 +352,7 @@ impl LiveSession {
                     (Some(id), None) if latest["nextCursor"].is_null() => Some(id.to_owned()),
                     (None, None) if latest["nextCursor"].is_null() => None,
                     _ => {
-                        return Err(io::Error::other(
-                            "Há mais de uma conversa no histórico. Escolha a conversa existente que deseja retomar.",
-                        ));
+                        return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexChooseConversation"));
                     }
                 }
             }
@@ -1380,9 +1378,7 @@ pub fn chat_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<(Strin
     });
     if let Some((expected_thread, cursor)) = cursor {
         if expected_thread != thread {
-            return Err(io::Error::other(
-                "A conversa aberta mudou. Recarregue o histórico.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationChangedReloadHistory"));
         }
         params["cursor"] = json!(cursor);
     }
@@ -1396,9 +1392,7 @@ pub fn chat_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<(Strin
         Err(error) => return Err(error),
     };
     if endpoint.active_thread()? != thread {
-        return Err(io::Error::other(
-            "A conversa aberta mudou. Recarregue o histórico.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationChangedReloadHistory"));
     }
     Ok((thread, page))
 }
