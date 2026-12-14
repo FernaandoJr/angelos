@@ -121,7 +121,6 @@ impl<T: Transport> TerminalView<T> {
         let theme = Theme::global(cx);
         let muted = theme.muted_foreground;
         let border = theme.border;
-        let hover = theme.accent;
         let open = url.clone();
         let copy = url.clone();
         Some(
@@ -194,14 +193,14 @@ impl<T: Transport> TerminalView<T> {
                         ),
                 )
                 .child(
-                    div()
-                        .id("open-link")
-                        .flex()
+                    Button::new("open-link")
+                        .ghost()
+                        .small()
+                        .w_full()
                         .items_center()
                         .gap_2()
                         .p_1()
-                        .cursor_pointer()
-                        .hover(move |item| item.bg(hover))
+                        .accessibility_label(self.style.link_browser_label.clone())
                         .child(link_icon(LucideIcon::ExternalLink, muted))
                         .child(div().flex_1().child(self.style.link_browser_label.clone()))
                         .child(div().text_xs().text_color(muted).child(self.style.link_modifier_hint.clone()))
