@@ -76,33 +76,48 @@ impl Workspace {
                                     .label(t(language, "themeCreateAction"))
                                     .icon(Icon::default().path(LucideIcon::Plus.asset_path()))
                                     .primary()
-                                    .dropdown_menu(move |menu, _, _| {
+                                    .dropdown_menu(move |menu, window, _| {
                                         [Appearance::Light, Appearance::Dark].into_iter().fold(
-                                            menu,
+                                            menu.min_w(rems(5.).to_pixels(window.rem_size())),
                                             |menu, base| {
                                                 let owner = owner.clone();
+                                                let label = t(language, base.label());
                                                 menu.item(
-                                                    PopupMenuItem::new(t(language, base.label()))
-                                                        .icon(Icon::default().path(
-                                                            if base == Appearance::Light {
-                                                                LucideIcon::Sun.asset_path()
-                                                            } else {
-                                                                LucideIcon::Moon.asset_path()
-                                                            },
-                                                        ))
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ = owner.update(cx, |this, cx| {
-                                                                let name = this.next_theme_name(
-                                                                    &t(language, "themeNewName"),
-                                                                );
-                                                                this.open_theme_editor(
-                                                                    ThemeFile::new(name, base),
-                                                                    None,
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            });
-                                                        }),
+                                                    PopupMenuItem::element({
+                                                        let label = label.clone();
+                                                        move |_, _| {
+                                                            div()
+                                                                .child(
+                                                                    div()
+                                                                        .absolute()
+                                                                        .inset_0()
+                                                                        .cursor_pointer(),
+                                                                )
+                                                                .child(label.clone())
+                                                        }
+                                                    })
+                                                    .accessibility_label(label)
+                                                    .icon(Icon::default().path(
+                                                        if base == Appearance::Light {
+                                                            LucideIcon::Sun.asset_path()
+                                                        } else {
+                                                            LucideIcon::Moon.asset_path()
+                                                        },
+                                                    ))
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = owner.update(cx, |this, cx| {
+                                                            let name = this.next_theme_name(&t(
+                                                                language,
+                                                                "themeNewName",
+                                                            ));
+                                                            this.open_theme_editor(
+                                                                ThemeFile::new(name, base),
+                                                                None,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
                                                 )
                                             },
                                         )
