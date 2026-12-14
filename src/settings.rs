@@ -1425,12 +1425,12 @@ impl Workspace {
     fn appearance_picker(&self, cx: &Context<Self>, language: Language) -> Div {
         div()
             .flex()
-            .flex_col()
+            .items_center()
+            .justify_between()
             .gap_2()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appTheme", None)))
             .child(
                 TabBar::new("appearance-mode")
-                    .self_start()
                     .segmented()
                     .last_empty_space(div())
                     .children(Appearance::MODES.map(|mode| {
@@ -1456,30 +1456,32 @@ impl Workspace {
                         translate(language, "agentPermissionMode", None),
                         translate(language, "agentPermissionModeHelp", None),
                     )
-                    .child(div().flex().flex_wrap().gap_1().children(
-                        [
-                            ("agentPermissionAsk", AgentPermissionMode::Ask),
-                            ("agentPermissionYolo", AgentPermissionMode::Yolo),
-                        ]
-                        .into_iter()
-                        .map(|(label, mode)| {
-                            crate::ui::action_button(label)
-                                .label(translate(language, label, None))
-                                .small()
-                                .ghost()
-                                .selected(self.layout.agent_permission_mode == mode)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.layout.agent_permission_mode != mode {
-                                        this.layout.agent_permission_mode = mode;
-                                        this.persist(cx);
-                                        crate::diagnostics::event(
-                                            "workspace.permissions.changed",
-                                            serde_json::json!({"mode": mode}),
-                                        );
-                                    }
-                                }))
-                        }),
-                    )),
+                    .child(
+                        TabBar::new("agent-permission-mode")
+                            .segmented()
+                            .last_empty_space(div())
+                            .children(["agentPermissionAsk", "agentPermissionYolo"].map(|label| {
+                                Tab::new()
+                                    .label(translate(language, label, None))
+                                    .cursor_pointer()
+                            }))
+                            .selected_index(usize::from(
+                                self.layout.agent_permission_mode == AgentPermissionMode::Yolo,
+                            ))
+                            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                                let modes = [AgentPermissionMode::Ask, AgentPermissionMode::Yolo];
+                                if let Some(&mode) = modes.get(*index)
+                                    && this.layout.agent_permission_mode != mode
+                                {
+                                    this.layout.agent_permission_mode = mode;
+                                    this.persist(cx);
+                                    crate::diagnostics::event(
+                                        "workspace.permissions.changed",
+                                        serde_json::json!({"mode": mode}),
+                                    );
+                                }
+                            })),
+                    ),
                 )
                 .child(
                     div()
