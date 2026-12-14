@@ -55,6 +55,7 @@ pub struct WorkspaceState {
     pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) agent_permission_mode: AgentPermissionMode,
     pub(crate) appearance: crate::theme::Appearance,
+    pub(crate) app_icon: Option<u8>,
     pub(crate) custom_themes: crate::custom_themes::ThemeLibrary,
     pub(crate) terminal_independent_palette: bool,
     pub(crate) automatic_usage_windows: std::collections::HashMap<AccountId, u64>,
@@ -516,6 +517,7 @@ mod tests {
             appearance: crate::theme::Appearance::HighContrast,
             custom_themes: Default::default(),
             terminal_independent_palette: true,
+            app_icon: Some(29),
             quit_on_close: true,
             automatic_usage_windows: Default::default(),
             usage_window_targets: Default::default(),
@@ -602,6 +604,7 @@ mod tests {
         assert_eq!(restored.local_profile_name, "Alex");
         assert_eq!(restored.local_profile_email, "alex@example.com");
         assert!(restored.quit_on_close);
+        assert_eq!(restored.app_icon, Some(29));
         assert!(restored.start_without_unpinned_tabs);
         Ok(())
     }

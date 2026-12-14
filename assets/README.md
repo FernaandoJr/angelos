@@ -10,3 +10,14 @@ These marks identify the corresponding third-party providers in Angelos.
 | Grok Build | Supplied `grok.svg`, with light ink for the dark interface. |
 | GitHub Copilot CLI | Supplied `githubcopilot.svg`, with light ink for the dark interface. |
 | Antigravity | Supplied `antigravity-color.svg`. |
+
+## App icon variants
+
+`angelos.svg` is the supplied Angelos mark. The 35 bundled variants in
+`app-icons/` come from the supplied 1024 × 1024 Icon Composer PNG exports.
+The filename is the source PNG suffix. The Bronze exports are omitted.
+The assets are resized in sRGB for the app and packed as multi-resolution
+Windows icons. Resource IDs are 100 plus the source index.
+
+The preference applies to the running window and tray on Windows and to the
+in-app icon on Linux. The installer uses the default brand icon.

@@ -277,6 +277,7 @@ version = "0.4.0"
 dependencies = [
  "chrono",
  "dunce",
+ "embed-resource",
  "fluent-bundle",
  "fluent-syntax",
  "fontdb 0.23.0",
