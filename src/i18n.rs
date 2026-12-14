@@ -1,6 +1,8 @@
-use std::sync::OnceLock;
+use std::{cell::LazyCell, sync::OnceLock};
 
-use fluent_bundle::{FluentArgs, FluentResource, concurrent::FluentBundle};
+use fluent_bundle::{FluentArgs, FluentResource, FluentValue, concurrent::FluentBundle};
+use icu_decimal::{DecimalFormatter, input::Decimal};
+use icu_locale_core::Locale;
 use serde::{Deserialize, Serialize};
 
 macro_rules! message {
@@ -73,6 +75,24 @@ const CATALOGS: [&str; 5] = [
     include_str!("i18n/es.ftl"),
 ];
 
+thread_local! {
+    static DECIMALS: LazyCell<[DecimalFormatter; Language::ALL.len()]> = LazyCell::new(|| {
+        Language::ALL.map(|language| {
+            let locale = language.code().parse::<Locale>().expect("valid locale");
+            DecimalFormatter::try_new(locale.into(), Default::default())
+                .expect("compiled decimal symbols for the supported locale")
+        })
+    });
+}
+
+fn format_number<const INDEX: usize, M>(value: &FluentValue<'_>, _: &M) -> Option<String> {
+    let FluentValue::Number(number) = value else {
+        return None;
+    };
+    let decimal = number.as_string().parse::<Decimal>().ok()?;
+    Some(DECIMALS.with(|formatters| formatters[INDEX].format_to_string(&decimal)))
+}
+
 struct Catalog {
     messages: FluentBundle<FluentResource>,
 }
@@ -85,6 +105,13 @@ impl Catalog {
         messages
             .add_resource(resource)
             .expect("unique locale messages");
+        messages.set_formatter(Some(match language {
+            Language::English => format_number::<{ Language::English as usize }, _>,
+            Language::Portuguese => format_number::<{ Language::Portuguese as usize }, _>,
+            Language::French => format_number::<{ Language::French as usize }, _>,
+            Language::Italian => format_number::<{ Language::Italian as usize }, _>,
+            Language::Spanish => format_number::<{ Language::Spanish as usize }, _>,
+        }));
         Self { messages }
     }
 
@@ -246,6 +273,22 @@ mod tests {
                 Some((message.id.name.to_owned(), names))
             })
             .collect()
+    }
+
+    #[test]
+    fn numeric_arguments_use_local_grouping_and_keep_plural_selection() {
+        for (language, number) in [
+            (Language::English, "12,345"),
+            (Language::Portuguese, "12.345"),
+            (Language::French, "12\u{202f}345"),
+            (Language::Italian, "12.345"),
+            (Language::Spanish, "12.345"),
+        ] {
+            let text = message!(language, "tokenCount", count = 12_345);
+            assert!(text.contains(number), "{}: {text}", language.code());
+        }
+        assert!(message!(Language::English, "tokenCount", count = 1).ends_with(" token"));
+        assert!(message!(Language::English, "tokenCount", count = 2).ends_with(" tokens"));
     }
 
     #[test]

@@ -14,6 +14,8 @@ Migrated so far: language preference, Settings navigation, workspace welcome scr
 
 Application-owned Git failures carry a Fluent message key through the I/O boundary. The Git panel and archive review resolve the message using the current language. OS errors and Git subprocess output retain their original text. Keep the original I/O error kind whenever callers use it for control flow.
 
+Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X decimal formatter](https://docs.rs/icu_decimal/2.4.0/icu_decimal/) for the selected locale. Fluent still selects plural variants from the numeric value. Keep identifiers, paths, version strings, and provider output as text.
+
 ## Verification
 
 - Exercise system-default selection, unsupported locale fallback, and restart persistence for each explicit language.
