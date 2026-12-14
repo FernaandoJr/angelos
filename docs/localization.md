@@ -40,6 +40,7 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 - At commit `3461d83`, after making provider session lock release explicit, 115 tests passed on each platform. The first Linux run timed out waiting for the local Git clone test connection. The full rerun passed without changes.
 - Exercise system-default selection, unsupported locale fallback, and restart persistence for each explicit language.
 - Repeat the provider-session smoke test on Windows. Confirm that tab identity, terminal state, and provider session IDs survive the switch.
+  A Windows Sandbox attempt with isolated data was blocked by application control when launching the unsigned debug executable. The host Angelos session remained open.
 - Review provider settings, account dialogs, workspace creation, usage, and errors in every language on Windows and Linux. Check long French labels, Brazilian Portuguese accents, and singular and plural cases.
 - Audit Rust UI, dialogs, tray or notifications, component labels, and generated UI messages for hardcoded copy before closing the issue.
 
