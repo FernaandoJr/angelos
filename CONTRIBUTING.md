@@ -42,7 +42,7 @@ For a breaking change, add `!` before the colon or include a `BREAKING CHANGE:` 
 ## Local development
 
 - **Windows x64** — Install Rust 1.100.1 and Visual Studio Build Tools with C++ support. Run the commands from a Developer PowerShell. Install Inno Setup if you need to build the installer.
-- **Linux x64** — Install Rust 1.100.1 and the build dependencies listed in the [README](README.md#pacote-para-linux). Run the app in a graphical session with Vulkan support.
+- **Linux x64** — Install Rust 1.100.1 and the build dependencies listed in the [README](README.md#linux-packaging). Run the app in a graphical session with Vulkan support.
 - **Provider testing** — See the [provider qualification log](docs/provider-ecosystem.md#native-qualification-log) for tested Windows and Linux CLI versions, fixture commands, and which checks require a real account.
 - **Codex** — Install the Codex CLI and make sure `codex` is on your PATH if you are testing login, conversations, or delegation. Use test profiles. Each agent gets its own `CODEX_HOME`.
 
@@ -54,7 +54,7 @@ cargo +1.100.1 test --locked
 cargo +1.100.1 run --locked
 ```
 
-If your change affects distribution, use the packaging commands for [Windows](README.md#pacotes-para-windows) and [Linux](README.md#pacote-para-linux). Include `Cargo.lock` updates when you intentionally change dependencies.
+If your change affects distribution, use the packaging commands for [Windows](README.md#windows-packaging) and [Linux](README.md#linux-packaging). Include `Cargo.lock` updates when you intentionally change dependencies.
 
 For subsystem regression checks, isolated desktop runs, and log troubleshooting, see the [development playbook](docs/development-playbook.md). Automated contributors should also read [AGENTS.md](AGENTS.md).
 

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340">
+  <title>Angelos header illustration</title>
+  <defs>
+    <linearGradient id="background" x2="100%" y2="100%">
+      <stop stop-color="#0d151e"/>
+      <stop offset="1" stop-color="#17263a"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#3bc7ba" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#3bc7ba" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" stroke="#6387a4" stroke-opacity=".2" fill="none"/>
+    </pattern>
+  </defs>
+  <rect x="1" y="1" width="1198" height="338" rx="24" fill="url(#background)" stroke="#30465b"/>
+  <rect x="554" y="28" width="598" height="288" rx="18" fill="url(#grid)"/>
+  <ellipse cx="856" cy="170" rx="280" ry="150" fill="url(#halo)"/>
+  <path d="M709 171H833Q857 171 870 149L910 77H1001M851 171H939Q965 171 981 193L1024 254H1070"
+        fill="none" stroke="#76d8cd" stroke-width="3"/>
+  <g fill="#162532" stroke="#5c9da8" stroke-width="2">
+    <rect x="626" y="127" width="115" height="88" rx="18"/>
+    <rect x="1001" y="41" width="101" height="72" rx="16"/>
+    <rect x="1052" y="218" width="101" height="72" rx="16"/>
+  </g>
+  <g fill="none" stroke="#a3ebde" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m656 159 12 12-12 12m23 0h24"/>
+    <path d="m1027 69 8 8-8 8m16 0h25"/>
+    <path d="m1078 246 8 8-8 8m16 0h25"/>
+  </g>
+  <circle cx="851" cy="171" r="6" fill="#b2fae4"/>
+  <rect x="62" y="74" width="48" height="48" rx="12" fill="#162e34" stroke="#498583"/>
+  <path d="M75 108l11-22 11 22m-18-7h14" fill="none" stroke="#96f1d9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="59" y="208" fill="#f0f6fc" font-family="Segoe UI, sans-serif" font-size="76" font-weight="700" letter-spacing="-3">Angelos</text>
+  <text x="64" y="249" fill="#a6bacd" font-family="Segoe UI, sans-serif" font-size="22">A desktop workspace for coding agents</text>
+</svg>
