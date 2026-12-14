@@ -9,6 +9,16 @@ use std::{
 
 #[test]
 fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("codex")
+}
+
+#[test]
+fn claude_can_delegate_to_codex_and_is_reported_as_unavailable_for_inbound_tasks()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("claude")
+}
+
+fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
     let data = fixture
         .path()
@@ -16,11 +26,17 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
     let accounts = data.join("accounts");
     let sender = accounts.join("sender");
     let receiver = accounts.join("receiver");
-    for home in [&sender, &receiver] {
+    let claude_target = accounts.join("z-claude");
+    for (home, provider) in [
+        (&sender, sender_provider),
+        (&receiver, "codex"),
+        (&claude_target, "claude"),
+    ] {
         fs::create_dir_all(home)?;
         fs::write(
             home.join("account.json"),
-            json!({"name":home.file_name().unwrap().to_str(), "home":home}).to_string(),
+            json!({"name":home.file_name().unwrap().to_str(), "home":home, "provider": provider})
+                .to_string(),
         )?;
     }
     let repo = fixture.path().join("repo");
@@ -122,7 +138,13 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
     assert_eq!(own["agent"], "sender");
     assert_eq!(own["is_self"], true);
     assert!(own["limits"].is_null());
-    assert_eq!(own["refresh_failed"], true);
+    assert_eq!(own["usage_supported"], sender_provider == "codex", "{own}");
+    if sender_provider == "codex" {
+        assert_eq!(own["refresh_failed"], true);
+    } else {
+        assert!(own["unavailable_reason"].is_string());
+    }
+    assert_eq!(usage["profiles"][2]["usage_supported"], false);
     let other = &usage["profiles"][1];
     assert_eq!(other["agent"], "receiver");
     assert_eq!(other["thread_id"], "current");
@@ -144,6 +166,16 @@ fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::erro
     assert_eq!(agents[0]["branch"], "topic");
     assert_eq!(agents[0]["agent"], "receiver");
     assert_eq!(agents[0]["thread_id"], "current");
+    assert_eq!(agents[1]["agent"], "z-claude");
+    assert_eq!(agents[1]["available"], false);
+    assert!(agents[1]["unavailable_reason"].is_string());
+    assert_eq!(
+        call(
+            "send_to_agent",
+            json!({"agent":"z-claude", "message":"test"})
+        )["isError"],
+        true
+    );
     for tool in ["send_to_agent", "queue_delegation"] {
         let stale = call(
             tool,

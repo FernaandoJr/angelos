@@ -52,7 +52,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
         &[(
             SettingsPage::Providers,
             LucideIcon::Plug,
-            "codex contas login navegador perfil renomear autenticação",
+            "contas login navegador perfil renomear autenticação",
         )],
     ),
     (
@@ -209,13 +209,23 @@ impl Workspace {
     }
     pub(crate) fn settings_view(&self, page: SettingsPage, cx: &Context<Self>) -> impl IntoElement {
         let query = fold(self.settings_search.read(cx).value().trim());
+        let provider_names = crate::provider::registry()
+            .adapters()
+            .map(|adapter| adapter.name())
+            .collect::<Vec<_>>()
+            .join(" ");
         let groups = GROUPS
             .iter()
             .filter_map(|(heading, entries)| {
                 let rows: Vec<_> = entries
                     .iter()
                     .filter(|(item, _, keywords)| {
-                        let haystack = fold(&format!("{} {keywords}", item.title()));
+                        let names = if *item == SettingsPage::Providers {
+                            provider_names.as_str()
+                        } else {
+                            ""
+                        };
+                        let haystack = fold(&format!("{} {keywords} {names}", item.title()));
                         query.split_whitespace().all(|word| haystack.contains(word))
                     })
                     .map(|(item, icon, _)| {
@@ -1392,7 +1402,7 @@ impl Workspace {
                 .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
                     .child(zoom_buttons(self.ui_zoom(), Workspace::change_ui_zoom, cx)))
                 .child(
-                    setting_row("Indicador de uso", "Mostrar os limites do Codex no rodapé.")
+                    setting_row("Indicador de uso", "Mostrar o uso dos agentes no rodapé.")
                         .child(
                             choice("toggle-status-usage", !self.layout.hide_usage_bar).on_click(
                                 cx.listener(|this, _, _, cx| {
@@ -1405,7 +1415,7 @@ impl Workspace {
                 .child(
                     setting_row(
                         "Percentual de uso",
-                        "Escolha como apresentar o limite do Codex.",
+                        "Escolha como apresentar os limites informados pelos provedores.",
                     )
                     .child(
                         div().flex().gap_1().children(
@@ -1534,7 +1544,7 @@ impl Workspace {
                 .child(setting_row("Versão do Angelos", env!("CARGO_PKG_VERSION")))
                 .child(setting_row(
                     "MCP do Angelos",
-                    "Descoberta de agentes, envio e fila de delegações nas sessões Codex.",
+                    "Descoberta de agentes, envio e fila de delegações nos provedores compatíveis.",
                 ))
                 .child(setting_row(
                     "Logs locais",

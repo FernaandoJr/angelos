@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use crate::{
     accounts::{self, Account, UsageDisplay},
+    provider::{self, Capability, ProviderId},
     theme::{BORDER, ERROR, MUTED, SELECTED, SUCCESS, TEXT, WARNING, spacing},
     usage::{LimitWindow, TokenUsage},
     workspace::{Tab, Workspace},
@@ -37,24 +38,29 @@ impl Workspace {
             |window| format!("{}%", display.percent(window.used_percent)),
         );
         let tooltip = account.map_or_else(
-            || "Uso do Codex".to_owned(),
+            || "Uso dos agentes".to_owned(),
             |account| {
-                format!(
-                    "Codex · {} · {} {}",
-                    account.name,
-                    display.label(),
-                    percentage
-                )
+                let name = provider::display_name(&account.provider);
+                if provider::registry().supports(&account.provider, Capability::Usage) {
+                    format!(
+                        "{name} · {} · {} {}",
+                        account.name,
+                        display.label(),
+                        percentage
+                    )
+                } else {
+                    format!("{name} · {} · Uso indisponível", account.name)
+                }
             },
         );
-        let title = crate::ui::action_button("codex-usage-button")
+        let title = crate::ui::action_button("usage-button")
             .ghost()
             .small()
             .compact()
             .p_0()
             .px(spacing::CONTROL_INSET)
             .h(crate::theme::ui_rem(20.))
-            .accessibility_label("Uso e contas do Codex")
+            .accessibility_label("Uso e contas dos agentes")
             .tooltip(tooltip)
             .child(
                 div()
@@ -63,7 +69,7 @@ impl Workspace {
                     .gap_1()
                     .text_size(crate::theme::ui_rem(11.))
                     .child(div().text_color(rgb(MUTED)).child(display.label()))
-                    .child(openai_logo())
+                    .child(usage_icon(account.map(|account| &account.provider)))
                     .child(
                         div()
                             .text_color(rgb(tightest
@@ -79,7 +85,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .child(
-                Popover::new("codex-usage")
+                Popover::new("agent-usage")
                     .anchor(Anchor::BottomLeft)
                     .offset(px(8.))
                     .trigger(title)
@@ -133,12 +139,12 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(openai_logo())
+                    .child(usage_icon(None))
                     .child(
                         div()
                             .flex_1()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Codex"),
+                            .child("Uso dos agentes"),
                     )
                     .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh")),
             )
@@ -203,7 +209,7 @@ impl Workspace {
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_sm()
                                 .text_color(rgb(MUTED))
-                                .child("Nenhum perfil Codex configurado"),
+                                .child("Nenhum agente configurado"),
                         )
                     }),
             )
@@ -216,6 +222,7 @@ impl Workspace {
         workspace: &WeakEntity<Self>,
         popover: &WeakEntity<PopoverState>,
     ) -> impl IntoElement {
+        let supported = provider::registry().supports(&account.provider, Capability::Usage);
         let data = self.usage.get(&account.id);
         let limits = data.and_then(|usage| usage.limits.as_ref());
         let identity = data.and_then(|usage| usage.identity.as_ref());
@@ -233,14 +240,12 @@ impl Workspace {
         };
         let stale = data.is_some_and(|usage| usage.error.is_some())
             || limits.is_some_and(|limits| limits.stale(self.usage_now));
-        let find_window = |minutes| {
-            limits.and_then(|limits| {
-                limits
-                    .windows()
-                    .find(|window| window.window_duration_mins == Some(minutes))
-            })
-        };
-        let short = find_window(300);
+        let mut windows: Vec<_> = limits
+            .into_iter()
+            .flat_map(|limits| limits.windows())
+            .collect();
+        windows.sort_by_key(|window| window.window_duration_mins.unwrap_or(u64::MAX));
+        let short = windows.first().copied();
         let short_idle = short
             .zip(limits)
             .is_some_and(|(window, limits)| window.is_idle_estimate(limits.observed_at));
@@ -312,20 +317,30 @@ impl Workspace {
                                 )
                             }),
                     )
-                    .child(usage_window(
-                        short,
-                        self.usage_now,
-                        self.layout.usage_display,
-                        stale,
-                        short_idle,
-                    ))
-                    .child(usage_window(
-                        find_window(10_080),
-                        self.usage_now,
-                        self.layout.usage_display,
-                        stale,
-                        false,
-                    )),
+                    .when(supported, |row| {
+                        row.child(usage_window(
+                            short,
+                            self.usage_now,
+                            self.layout.usage_display,
+                            stale,
+                            short_idle,
+                        ))
+                        .child(usage_window(
+                            windows.get(1).copied(),
+                            self.usage_now,
+                            self.layout.usage_display,
+                            stale,
+                            false,
+                        ))
+                    })
+                    .when(!supported, |row| {
+                        row.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(MUTED))
+                                .child("Uso indisponível"),
+                        )
+                    }),
             )
             .on_click(move |_, window, cx| {
                 let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
@@ -351,11 +366,12 @@ impl UsageDisplay {
     }
 }
 
-fn openai_logo() -> impl IntoElement {
-    svg()
-        .path("icons/angelos-openai.svg")
-        .size(px(11.))
-        .text_color(rgb(TEXT))
+fn usage_icon(id: Option<&ProviderId>) -> impl IntoElement {
+    let path = id
+        .and_then(|id| provider::registry().resolve(id).ok())
+        .map(|adapter| adapter.icon().path)
+        .unwrap_or_else(|| LucideIcon::Gauge.asset_path());
+    svg().path(path).size(px(11.)).text_color(rgb(TEXT))
 }
 
 fn usage_color(used: i32, stale: bool) -> u32 {

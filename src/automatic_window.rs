@@ -109,7 +109,7 @@ fn save_record(home: &Path, record: CheckRecord) -> io::Result<Vec<CheckRecord>>
 }
 
 pub(crate) fn check_scheduled(
-    connector: &impl Connector,
+    connector: &(impl Connector + ?Sized),
     home: &Path,
     slot: u64,
     ready: bool,
@@ -171,7 +171,7 @@ pub(crate) fn local_slot(slot: u64) -> String {
 }
 
 pub(crate) fn run_due(
-    connector: &impl Connector,
+    connector: &(impl Connector + ?Sized),
     home: &Path,
     enabled_at: u64,
 ) -> Option<Vec<CheckRecord>> {
@@ -179,7 +179,7 @@ pub(crate) fn run_due(
 }
 
 fn run_due_at(
-    connector: &impl Connector,
+    connector: &(impl Connector + ?Sized),
     home: &Path,
     enabled_at: u64,
     now: u64,

@@ -72,6 +72,36 @@ pub(crate) enum ArchiveStatus {
     Archived,
 }
 
+pub(crate) struct ActivityGuard(fs::File);
+
+impl ActivityGuard {
+    fn exclusive(file: fs::File) -> Result<Self, fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        // A descriptor inherited across fork can outlive this handle until exec.
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn dropping_an_activity_guard_unlocks_duplicated_descriptors() -> io::Result<()> {
+    let file = tempfile::NamedTempFile::new()?;
+    let guard = ActivityGuard::exclusive(file.reopen()?)?;
+    let inherited = guard.0.try_clone()?;
+    let next = file.reopen()?;
+    assert!(matches!(next.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    drop(guard);
+    next.try_lock()?;
+    drop(inherited);
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CheckoutPhase {
@@ -119,12 +149,12 @@ impl Project {
         }
     }
 
-    pub(crate) fn session_guard(&self, data: &Path) -> io::Result<fs::File> {
+    pub(crate) fn session_guard(&self, data: &Path) -> io::Result<ActivityGuard> {
         let guard = self.open_activity_lock(data)?;
         guard
             .try_lock_shared()
             .map_err(|error| io::Error::other(format!("O projeto está em manutenção: {error}")))?;
-        Ok(guard)
+        Ok(ActivityGuard(guard))
     }
 
     fn open_activity_lock(&self, data: &Path) -> io::Result<fs::File> {
@@ -409,10 +439,8 @@ impl Project {
     }
 
     pub(crate) fn archive_candidates(&self, data: &Path) -> io::Result<Vec<ArchiveCandidate>> {
-        let activity = self.open_activity_lock(data)?;
-        let idle = activity.try_lock().is_ok();
         // Only the final archive needs an exclusive lock during Git operations.
-        drop(activity);
+        let idle = ActivityGuard::exclusive(self.open_activity_lock(data)?).is_ok();
         self.visible_checkouts(data).map(|rows| {
             rows.into_iter()
                 .enumerate()
@@ -499,10 +527,8 @@ impl Project {
         preview: &ManagedCheckout,
     ) -> io::Result<()> {
         ProjectOperation::run("worktree.archive", Some(self.id), Some(preview.id), |op| {
-            let activity = self.open_activity_lock(data)?;
-            activity.try_lock().map_err(|error| {
-                io::Error::other(format!("Há uma sessão aberta neste projeto: {error}"))
-            })?;
+            let _activity = ActivityGuard::exclusive(self.open_activity_lock(data)?)
+                .map_err(|error| io::Error::other(format!("Há uma sessão aberta neste projeto: {error}")))?;
             let state = self.checkout_state(data);
             let _lock = lock_file(&state.join("create.lock"))?;
             let mut record = ManagedCheckout::load(&state, preview.id)?;
@@ -552,12 +578,15 @@ impl Project {
         ProjectOperation::run("worktree.restore", Some(self.id), Some(preview.id), |op| {
             let id = preview.id;
             let missing = preview.phase == CheckoutPhase::Ready;
-            let activity = self.open_activity_lock(data)?;
-            if missing {
-                activity.try_lock().map_err(|_| {
-                    io::Error::other("Encerre as sessões do projeto antes de recuperar.")
-                })?;
-            }
+            let _activity = if missing {
+                Some(
+                    ActivityGuard::exclusive(self.open_activity_lock(data)?).map_err(|_| {
+                        io::Error::other("Encerre as sessões do projeto antes de recuperar.")
+                    })?,
+                )
+            } else {
+                None
+            };
             let state = self.checkout_state(data);
             let _lock = lock_file(&state.join("create.lock"))?;
             let mut record = ManagedCheckout::load(&state, id)?;
@@ -646,14 +675,13 @@ impl Project {
             Some(self.id),
             Some(id),
             |op| {
-                let activity = reviewed
-                    .then(|| self.open_activity_lock(data))
+                let _activity = reviewed
+                    .then(|| -> io::Result<_> {
+                        ActivityGuard::exclusive(self.open_activity_lock(data)?).map_err(
+                            |error| io::Error::other(format!("O projeto está em uso: {error}")),
+                        )
+                    })
                     .transpose()?;
-                if let Some(activity) = &activity {
-                    activity.try_lock().map_err(|error| {
-                        io::Error::other(format!("O projeto está em uso: {error}"))
-                    })?;
-                }
                 let state = self.checkout_state(data);
                 let _lock = lock_file(&state.join("create.lock"))?;
                 let record = ManagedCheckout::load(&state, id)?;

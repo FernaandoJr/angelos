@@ -113,6 +113,23 @@ impl Timeline {
     }
 }
 
+/// Builds a timeline from turns in the app-server's JSON shape, oldest first.
+/// Providers without an app-server use it to feed the activity view.
+pub fn timeline_from_turns(
+    thread_id: String,
+    turns: Vec<serde_json::Value>,
+) -> io::Result<Timeline> {
+    let page: Page = serde_json::from_value(serde_json::json!({
+        "data": turns,
+        "nextCursor": null,
+    }))?;
+    Ok(Timeline {
+        thread_id,
+        turns: page.data,
+        next_cursor: None,
+    })
+}
+
 pub fn load(home: &Path) -> io::Result<Timeline> {
     load_page(home, None)
 }

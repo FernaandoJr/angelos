@@ -9,6 +9,7 @@ mod git;
 mod live;
 mod mcp;
 mod platform;
+mod provider;
 mod project_dialog;
 mod projects;
 mod settings;
@@ -33,6 +34,10 @@ fn main() -> io::Result<()> {
         args.next();
         if args.peek().is_some_and(|arg| arg == "serve") {
             return mcp::serve();
+        }
+        if args.peek().is_some_and(|arg| arg == "hook") {
+            args.next();
+            return provider::run_hook(args.next().and_then(|id| id.into_string().ok()));
         }
         return accounts::agent_cli(args);
     }

@@ -7,8 +7,12 @@ pub(crate) struct AngelosAssets;
 
 impl AssetSource for AngelosAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "icons/angelos-openai.svg" {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../assets/openai.svg"))));
+        // Providers ship their own icons, so new adapters need no change here.
+        for adapter in crate::provider::registry().adapters() {
+            let icon = adapter.icon();
+            if let Some(bytes) = icon.bytes.filter(|_| icon.path == path) {
+                return Ok(Some(Cow::Borrowed(bytes)));
+            }
         }
         // The kit's title bar requests its own names for the caption controls.
         let caption = match path {

@@ -1246,10 +1246,12 @@ mod tests {
             .clone();
         std::fs::write(keep.join("late.txt"), "keep")?;
         project.archive_batch(&data, &mut rows);
-        assert!(
-            rows.iter()
-                .any(|row| row.title == "archive" && matches!(row.status, ArchiveStatus::Archived))
-        );
+        let archived = rows.iter().find(|row| row.title == "archive").unwrap();
+        match &archived.status {
+            ArchiveStatus::Archived => {}
+            ArchiveStatus::Blocked(reason) => panic!("Clean workspace could not be archived: {reason}"),
+            ArchiveStatus::Ready(_) => panic!("Clean workspace was not processed"),
+        }
         assert!(
             rows.iter()
                 .any(|row| row.title == "keep" && matches!(row.status, ArchiveStatus::Blocked(_)))
