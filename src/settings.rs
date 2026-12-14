@@ -682,7 +682,7 @@ impl Workspace {
                         .children(rows.iter().map(|row| {
                             let status = match &row.status {
                                 ArchiveStatus::Ready(_) => crate::i18n::message!(language, "readyToArchive"),
-                                ArchiveStatus::Blocked(reason) => reason.clone(),
+                                ArchiveStatus::Blocked(reason) => reason.localized(language),
                                 ArchiveStatus::Archived => crate::i18n::message!(language, "archived"),
                             };
                             setting_row(row.title.clone(), row.path.display().to_string()).child(
@@ -1009,7 +1009,7 @@ impl Workspace {
                 )
                 .child(match result {
                     None => div().child(crate::i18n::message!(language, "loadingCheckout")),
-                    Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.clone())
+                    Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.localized(language))
                         .child(crate::ui::action_button("retry-git").label(crate::i18n::message!(language, "refresh")).small()
                             .on_click(cx.listener(|this, _, window, cx| this.reload_git_preview(window, cx)))),
                     Some(Ok(changes)) => div()

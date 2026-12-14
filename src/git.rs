@@ -23,18 +23,12 @@ pub(crate) fn clone_repository(
 ) -> io::Result<()> {
     let parent = destination
         .parent()
-        .ok_or_else(|| io::Error::other("Destino inválido."))?;
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneDestination"))?;
     if cancelled.load(Ordering::Acquire) {
-        return Err(io::Error::new(
-            io::ErrorKind::Interrupted,
-            "Clone cancelado.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::Interrupted, "cloneCancelled"));
     }
     if destination.symlink_metadata().is_ok() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "O destino já existe.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "cloneDestinationExists"));
     }
     let staging = tempfile::Builder::new()
         .prefix(".angelos-clone-")
@@ -42,7 +36,7 @@ pub(crate) fn clone_repository(
     let folder = staging
         .path()
         .file_name()
-        .ok_or_else(|| io::Error::other("Destino temporário inválido."))?;
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneStaging"))?;
     let relative_checkout = Path::new(folder).join("repository");
     let checkout = parent.join(&relative_checkout);
     let source = git_argument_path(Path::new(source));
@@ -78,18 +72,13 @@ pub(crate) fn clone_repository(
             }
             let _ = child.kill();
             child.wait()?;
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "Clone cancelado.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Interrupted, "cloneCancelled"));
         }
         if let Some(status) = child.try_wait()? {
             if status.success() {
                 return crate::platform::publish_directory(&checkout, destination);
             }
-            return Err(io::Error::other(
-                "O Git não concluiu o clone. Confira a URL, as credenciais e a pasta de destino.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCloneFailed"));
         }
         std::thread::sleep(Duration::from_millis(75));
     }
@@ -247,14 +236,14 @@ pub(crate) fn apply_change(path: &Path, action: ChangeAction) -> io::Result<()> 
         ChangeAction::Unstage(file) => (file, false),
         ChangeAction::Commit(message) => {
             if message.trim().is_empty() {
-                return Err(io::Error::other("Informe a mensagem do commit."));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCommitMessageRequired"));
             }
             run(path, &["commit", "-m", &message])?;
             return Ok(());
         }
         ChangeAction::Fetch => {
             run(path, &["fetch", "--all", "--no-tags"]).map_err(|_| {
-                io::Error::other("O fetch falhou. Confira a conexão e as credenciais do remoto.")
+                crate::i18n::io_message(io::ErrorKind::Other, "gitFetchFailed")
             })?;
             return Ok(());
         }
@@ -265,7 +254,7 @@ pub(crate) fn apply_change(path: &Path, action: ChangeAction) -> io::Result<()> 
         .all(|component| matches!(component, std::path::Component::Normal(_)))
         || file.as_os_str().is_empty()
     {
-        return Err(io::Error::other("Caminho Git inválido."));
+        return Err(crate::i18n::io_message(io::ErrorKind::Other, "invalidGitPath"));
     }
     let args = if stage {
         vec!["--literal-pathspecs", "add", "--"]
@@ -291,7 +280,7 @@ pub(crate) fn apply_change(path: &Path, action: ChangeAction) -> io::Result<()> 
 
 fn push_current(path: &Path) -> io::Result<()> {
     let branch = run(path, &["symbolic-ref", "--quiet", "HEAD"])
-        .map_err(|_| io::Error::other("Selecione uma branch antes de enviar commits."))?;
+        .map_err(|_| crate::i18n::io_message(io::ErrorKind::Other, "gitPushBranchRequired"))?;
     let branch = std::str::from_utf8(&branch)
         .map_err(|_| invalid_output())?
         .trim_end_matches(['\r', '\n']);
@@ -313,7 +302,7 @@ fn push_current(path: &Path) -> io::Result<()> {
             !remote.is_empty() && *remote != "." && target.starts_with("refs/heads/")
         })
         .ok_or_else(|| {
-            io::Error::other("Configure um upstream remoto para esta branch antes de enviar.")
+            crate::i18n::io_message(io::ErrorKind::Other, "gitPushUpstreamRequired")
         })?;
     run(
         path,
@@ -328,9 +317,7 @@ fn push_current(path: &Path) -> io::Result<()> {
         ],
     )
     .map_err(|_| {
-        io::Error::other(
-            "O push falhou. Confira as credenciais e se a branch remota tem commits novos.",
-        )
+        crate::i18n::io_message(io::ErrorKind::Other, "gitPushFailed")
     })?;
     Ok(())
 }
@@ -517,9 +504,10 @@ fn read_diff(
     if truncated {
         output.truncate(LIMIT as usize);
     } else if !status.success() {
-        return Err(io::Error::other(format!(
-            "Falha ao consultar o Git ({status})."
-        )));
+        return Err(io::Error::other(crate::i18n::UiError::Message {
+            key: "gitQueryFailed",
+            detail: Some(status.to_string()),
+        }));
     }
     let mut text = String::from_utf8_lossy(&output).into_owned();
     if truncated {
@@ -546,7 +534,7 @@ impl Repository {
 
     pub(crate) fn verify_clean_for_archive(&self) -> io::Result<()> {
         if pending_operation(&self.git_dir)?.is_some() {
-            return Err(io::Error::other("Há uma operação Git em andamento."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitOperationPending"));
         }
         if !run(
             &self.root,
@@ -562,9 +550,7 @@ impl Repository {
         )?
         .is_empty()
         {
-            return Err(io::Error::other(
-                "O checkout tem alterações ou arquivos locais.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutDirty"));
         }
         Ok(())
     }
@@ -585,7 +571,7 @@ impl Repository {
 
     pub(crate) fn resolve_creation(&self, branch: &str, base: Option<&str>) -> io::Result<String> {
         if branch.starts_with('-') || branch.starts_with("refs/") {
-            return Err(io::Error::other("Nome de branch inválido."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "invalidGitBranch"));
         }
         let reference = format!("refs/heads/{branch}");
         run(&self.root, &["check-ref-format", &reference])?;
@@ -614,7 +600,7 @@ impl Repository {
         base: &str,
     ) -> io::Result<()> {
         if self.resolve_creation(branch, None)? != expected {
-            return Err(io::Error::other("A branch mudou desde o arquivamento."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitArchivedBranchChanged"));
         }
         let base = self.resolve_creation(branch, Some(base))?;
         if self
@@ -622,13 +608,13 @@ impl Repository {
             .iter()
             .any(|row| row.branch.as_deref() == Some(&format!("refs/heads/{branch}")))
         {
-            return Err(io::Error::other("A branch está em uso em outro checkout."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitBranchInUse"));
         }
         run(
             &self.root,
             &["merge-base", "--is-ancestor", expected, &base],
         )
-        .map_err(|_| io::Error::other("O commit arquivado não está contido na base escolhida."))?;
+        .map_err(|_| crate::i18n::io_message(io::ErrorKind::Other, "gitArchivedCommitNotMerged"))?;
         Ok(())
     }
 
@@ -708,10 +694,7 @@ pub(crate) fn validate_checkout_root(path: &Path) -> io::Result<()> {
         .count()
         >= 260
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "O caminho da raiz do checkout é longo demais para o Git no Windows. Escolha uma pasta mais curta.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "gitCheckoutPathTooLong"));
     }
     #[cfg(not(windows))]
     let _ = path;
@@ -757,7 +740,7 @@ fn native_path(bytes: &[u8]) -> io::Result<PathBuf> {
 }
 
 fn invalid_output() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "Resposta inválida do Git.")
+    crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidGitOutput")
 }
 
 fn parse_checkouts(output: &[u8]) -> io::Result<Vec<Checkout>> {

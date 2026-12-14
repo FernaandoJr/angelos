@@ -128,7 +128,7 @@ pub(crate) struct Workspace {
         Uuid,
         crate::projects::Project,
         PathBuf,
-        Option<Result<crate::git::Changes, String>>,
+        Option<Result<crate::git::Changes, crate::i18n::UiError>>,
     )>,
     pub(crate) git_mutating: bool,
     pub(crate) git_panel_open: bool,
@@ -985,7 +985,7 @@ impl Workspace {
                         project
                             .resolve_checkout(&path)
                             .and_then(|checkout| crate::git::changes(&checkout, file.as_deref()))
-                            .map_err(|error| error.to_string())
+                            .map_err(crate::i18n::UiError::from)
                     })
                     .await;
                 last_scan = std::time::Instant::now();
@@ -2524,7 +2524,7 @@ impl Workspace {
                 .background_spawn(async move {
                     if let Some(action) = action {
                         let expected =
-                            reviewed.ok_or_else(|| io::Error::other("Atualize o painel Git."))?;
+                            reviewed.ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "refreshGitPanel"))?;
                         project.apply_reviewed_change(
                             &crate::platform::data_dir()?,
                             &path,
@@ -2549,7 +2549,7 @@ impl Workspace {
                         this.git_commit_message
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                    *preview = Some(result.map_err(|error| error.to_string()));
+                    *preview = Some(result.map_err(crate::i18n::UiError::from));
                     cx.notify();
                 }
             });
@@ -2742,7 +2742,9 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Selecionar pasta pai do clone".into()),
+            prompt: Some(crate::i18n::message!(
+                crate::i18n::Language::resolve(self.layout.language), "selectCloneParent"
+            ).into()),
         });
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.clone_in_progress = Some(cancelled.clone());
@@ -2759,12 +2761,12 @@ impl Workspace {
                             Ok::<_, io::Error>((project, crate::projects::list()?))
                         })
                         .await
-                        .map_err(|error| error.to_string()),
+                        .map_err(crate::i18n::UiError::from),
                     ),
                     None => None,
                 },
                 Ok(Ok(None)) | Err(_) => None,
-                Ok(Err(error)) => Some(Err(error.to_string())),
+                Ok(Err(error)) => Some(Err(crate::i18n::UiError::External(error.to_string()))),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.clone_in_progress = None;
@@ -2776,7 +2778,7 @@ impl Workspace {
                             this.schedule_workspace_scans(cx);
                             this.select_project(project, window, cx);
                         }
-                        Err(error) => this.error = Some(error),
+                        Err(error) => this.error = Some(error.localized(crate::i18n::Language::resolve(this.layout.language))),
                     }
                 }
                 cx.notify();

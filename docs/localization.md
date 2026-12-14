@@ -12,6 +12,8 @@ Migrated so far: language preference, Settings navigation, workspace welcome scr
 4. Localize dates, numbers, durations, and count-dependent messages where displayed. Pass names and other dynamic data as named arguments. Include accessibility names, placeholders, empty states, and tooltip text in the audit.
 5. Document catalog conventions and the process for adding a message. Keep key and named-parameter parity across catalogs. Use a default variant in each selector. Run `cargo test i18n --locked` to parse every catalog and render each message with representative arguments.
 
+Application-owned Git failures carry a Fluent message key through the I/O boundary. The Git panel and archive review resolve the message using the current language. OS errors and Git subprocess output retain their original text. Keep the original I/O error kind whenever callers use it for control flow.
+
 ## Verification
 
 - Exercise system-default selection, unsupported locale fallback, and restart persistence for each explicit language.

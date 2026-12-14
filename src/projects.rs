@@ -68,7 +68,7 @@ pub(crate) struct ArchiveCandidate {
 
 pub(crate) enum ArchiveStatus {
     Ready(ManagedCheckout),
-    Blocked(String),
+    Blocked(crate::i18n::UiError),
     Archived,
 }
 
@@ -453,11 +453,9 @@ impl Project {
                         })
                         .unwrap_or_else(|| "HEAD".into());
                     let result = if index == 0 {
-                        Err(io::Error::other("Checkout principal preservado."))
+                        Err(crate::i18n::io_message(io::ErrorKind::Other, "primaryCheckoutPreserved"))
                     } else if !idle {
-                        Err(io::Error::other(
-                            "Há uma sessão ou manutenção em andamento neste projeto.",
-                        ))
+                        Err(crate::i18n::io_message(io::ErrorKind::Other, "projectActivityInProgress"))
                     } else {
                         self.archive_preview(data, &row.path)
                     };
@@ -466,7 +464,7 @@ impl Project {
                         path: row.path,
                         status: match result {
                             Ok(preview) => ArchiveStatus::Ready(preview),
-                            Err(error) => ArchiveStatus::Blocked(error.to_string()),
+                            Err(error) => ArchiveStatus::Blocked(error.into()),
                         },
                     }
                 })
@@ -479,7 +477,7 @@ impl Project {
             if let ArchiveStatus::Ready(preview) = &row.status {
                 row.status = match self.archive_checkout(data, preview) {
                     Ok(()) => ArchiveStatus::Archived,
-                    Err(error) => ArchiveStatus::Blocked(error.to_string()),
+                    Err(error) => ArchiveStatus::Blocked(error.into()),
                 };
             }
         }
@@ -772,9 +770,7 @@ impl Project {
                 let checkout = self.resolve_checkout(path)?;
                 op.stage("check_snapshot");
                 if crate::git::changes(&checkout, file)? != *expected {
-                    return Err(io::Error::other(
-                        "O checkout mudou. Atualize o painel e revise as alterações antes de continuar.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutStale"));
                 }
                 op.stage("apply");
                 crate::git::apply_change(&checkout, action)
@@ -795,10 +791,10 @@ impl Project {
                             .to_str()
                             .is_some_and(|row| crate::live::same_recorded_path(row, path)))
             })
-            .ok_or_else(|| io::Error::other("Checkout indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutUnavailable"))?;
         let repo = Repository::discover(&checkout.path)?;
         if repo.common_dir != self.common_dir || repo.root != checkout.path.canonicalize()? {
-            return Err(io::Error::other("O checkout neste caminho mudou."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutPathChanged"));
         }
         Ok(repo.root)
     }

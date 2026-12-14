@@ -110,6 +110,54 @@ pub(crate) fn translate(language: Language, key: &str, args: Option<&FluentArgs<
         })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UiError {
+    Message {
+        key: &'static str,
+        detail: Option<String>,
+    },
+    External(String),
+}
+
+impl UiError {
+    pub(crate) fn localized(&self, language: Language) -> String {
+        match self {
+            Self::Message {
+                key,
+                detail: Some(detail),
+            } => {
+                let mut args = FluentArgs::new();
+                args.set("detail", detail.as_str());
+                translate(language, key, Some(&args))
+            }
+            Self::Message { key, detail: None } => translate(language, key, None),
+            Self::External(detail) => detail.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for UiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.localized(Language::Portuguese))
+    }
+}
+
+impl std::error::Error for UiError {}
+
+impl From<std::io::Error> for UiError {
+    fn from(error: std::io::Error) -> Self {
+        error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<Self>())
+            .cloned()
+            .unwrap_or_else(|| Self::External(error.to_string()))
+    }
+}
+
+pub(crate) fn io_message(kind: std::io::ErrorKind, key: &'static str) -> std::io::Error {
+    std::io::Error::new(kind, UiError::Message { key, detail: None })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
@@ -177,6 +225,21 @@ mod tests {
                 Some((message.id.name.to_owned(), names))
             })
             .collect()
+    }
+
+    #[test]
+    fn io_errors_keep_their_kind_and_render_in_the_active_language() {
+        let cancelled = io_message(std::io::ErrorKind::Interrupted, "cloneCancelled");
+        assert_eq!(cancelled.kind(), std::io::ErrorKind::Interrupted);
+        let cancelled = UiError::from(cancelled);
+        assert_eq!(cancelled.localized(Language::English), "Clone cancelled.");
+        assert_eq!(cancelled.localized(Language::French), "Clonage annulé.");
+
+        let external = UiError::from(std::io::Error::other("fatal: repository not found"));
+        assert_eq!(
+            external.localized(Language::Italian),
+            "fatal: repository not found"
+        );
     }
 
     #[test]
