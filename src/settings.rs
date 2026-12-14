@@ -1340,21 +1340,22 @@ impl Workspace {
     }
 
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
+        let language = Language::resolve(self.layout.language);
         match page {
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
             SettingsPage::History => self.history_view(cx).into_any_element(),
-            SettingsPage::Notifications => section("Delegações")
+            SettingsPage::Notifications => section(crate::i18n::message!(language, "delegations"))
                 .child(
                     setting_row(
-                        "Delegação concluída",
-                        "Exibir um aviso no Angelos quando o MCP receber a resposta.",
+                        crate::i18n::message!(language, "notifyDelegationDone"),
+                        crate::i18n::message!(language, "notifyDelegationDoneHelp"),
                     )
                     .child(
                         choice(
                             "notify-delegation-success",
                             self.layout.notify_delegation_success,
                         )
-                        .accessibility_label("Avisar delegação concluída")
+                        .accessibility_label(crate::i18n::message!(language, "notifyDelegationDone"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.notify_delegation_success =
                                 !this.layout.notify_delegation_success;
@@ -1364,15 +1365,15 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
-                        "Falha de delegação",
-                        "Exibir um aviso no Angelos quando a chamada falhar.",
+                        crate::i18n::message!(language, "notifyDelegationFailed"),
+                        crate::i18n::message!(language, "notifyDelegationFailedHelp"),
                     )
                     .child(
                         choice(
                             "notify-delegation-failure",
                             self.layout.notify_delegation_failure,
                         )
-                        .accessibility_label("Avisar falha de delegação")
+                        .accessibility_label(crate::i18n::message!(language, "notifyDelegationFailed"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.notify_delegation_failure =
                                 !this.layout.notify_delegation_failure;
@@ -1382,12 +1383,12 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
-                        "Aprovação pendente",
-                        "Exibir um aviso quando um agente pedir uma decisão no terminal.",
+                        crate::i18n::message!(language, "notifyApprovalPending"),
+                        crate::i18n::message!(language, "notifyApprovalHelp"),
                     )
                     .child(
                         choice("notify-approval", self.layout.notify_approval_pending)
-                            .accessibility_label("Avisar aprovação pendente")
+                            .accessibility_label(crate::i18n::message!(language, "notifyApprovalPending"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.layout.notify_approval_pending =
                                     !this.layout.notify_approval_pending;

@@ -569,6 +569,7 @@ impl Workspace {
     }
 
     fn watch_notifications(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        use crate::i18n::{Language, message};
         use gpui_kit::component::{WindowExt, notification::Notification};
         cx.spawn_in(window, async move |this, cx| {
             let mut cursor = crate::delegations::NotificationCursor::default();
@@ -587,16 +588,16 @@ impl Workspace {
                 cursor = next;
                 if let Ok(rows) = result {
                     let _ = this.update_in(cx, |this, window, cx| {
+                        let language = Language::resolve(this.layout.language);
+                        let agent = message!(language, "genericAgent");
                         for row in rows {
-                            let name = row.recipient.as_deref().unwrap_or("agente");
+                            let name = row.recipient.as_deref().unwrap_or(&agent);
                             let note = match row.outcome {
                                 Some(true) if this.layout.notify_delegation_success => {
-                                    Notification::success(format!(
-                                        "Delegação para {name} concluída"
-                                    ))
+                                    Notification::success(message!(language, "delegationCompletedFor", name = name))
                                 }
                                 Some(false) if this.layout.notify_delegation_failure => {
-                                    Notification::error(format!("Delegação para {name} falhou"))
+                                    Notification::error(message!(language, "delegationFailedFor", name = name))
                                 }
                                 _ => continue,
                             };
@@ -609,6 +610,8 @@ impl Workspace {
                     });
                 }
                 let _ = this.update_in(cx, |this, window, cx| {
+                    let language = Language::resolve(this.layout.language);
+                    let agent = message!(language, "genericAgent");
                     for (id, state) in &this.agents {
                         let AgentState::Ready { live, .. } = state else {
                             continue;
@@ -620,10 +623,11 @@ impl Workspace {
                         for kind in approvals {
                             let name = this
                                 .agent(id)
-                                .map_or("Agente", |account| account.name.as_str());
+                                .map_or(agent.as_str(), |account| account.name.as_str());
                             window.push_notification(
-                                Notification::warning(format!(
-                                    "{name} aguarda aprovação de {kind}"
+                                Notification::warning(message!(
+                                    language, "agentAwaitingApproval", name = name,
+                                    kind = crate::i18n::translate(language, kind, None)
                                 )),
                                 cx,
                             );

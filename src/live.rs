@@ -1013,9 +1013,9 @@ impl TrackedThread {
 
 fn observe_approval(pending: &Approvals, packet: &Value) {
     let kind = match packet["method"].as_str() {
-        Some("item/commandExecution/requestApproval") => "comando",
-        Some("item/fileChange/requestApproval") => "alteração de arquivos",
-        Some("item/permissions/requestApproval") => "permissão",
+        Some("item/commandExecution/requestApproval") => "approvalCommand",
+        Some("item/fileChange/requestApproval") => "approvalFileChange",
+        Some("item/permissions/requestApproval") => "approvalPermission",
         Some("serverRequest/resolved") => {
             let id = &packet["params"]["requestId"];
             if !id.is_null() {
@@ -1975,7 +1975,7 @@ mod tests {
         observe_approval(&pending, &packet);
         assert_eq!(
             pending.lock().unwrap().get_mut("4").and_then(Option::take),
-            Some("comando")
+            Some("approvalCommand")
         );
         observe_approval(&pending, &packet);
         assert_eq!(pending.lock().unwrap().get("4"), Some(&None));
