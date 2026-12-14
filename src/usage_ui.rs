@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::{
-    accounts::{self, Account, UsageDisplay},
+    accounts::{Account, UsageDisplay},
     provider::{self, Capability, ProviderId},
     theme::{BORDER, ERROR, MUTED, SELECTED, SUCCESS, TEXT, WARNING, spacing},
     usage::{LimitWindow, TokenUsage},
@@ -194,14 +194,11 @@ impl Workspace {
                                         UsageDisplay::Used => UsageDisplay::Remaining,
                                     };
                                     this.layout.usage_display = display;
-                                    if let Err(error) = accounts::save_workspace(&this.layout) {
-                                        this.error = Some(error.into());
-                                    }
+                                    this.persist(cx);
                                     crate::diagnostics::event(
                                         "workspace.usage.display",
                                         serde_json::json!({"display": display}),
                                     );
-                                    cx.notify();
                                 });
                                 let _ = mode_popover.update(cx, |_, cx| cx.notify());
                             }),

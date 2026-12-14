@@ -230,6 +230,7 @@ cloneByUrl = Clonar por URL…
 sourceControl = Controle de versão
 selectProjectForGit = Selecione um projeto para abrir o Git
 repositoryUnavailable = Repositório indisponível
+workspaceSaveFailed = Não foi possível salvar as configurações do workspace. { $detail }
 loadingWorkspaces = Carregando workspaces…
 reviewArchiveSuggestions = Revisar sugestões de arquivamento
 archiveSuggestionCount = { $count }

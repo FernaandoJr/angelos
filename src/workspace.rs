@@ -1065,7 +1065,11 @@ impl Workspace {
             None => None,
         };
         if let Err(error) = accounts::save_workspace(&self.layout) {
-            self.error = Some(error.into());
+            self.error = Some(UiError::with_arg(
+                "workspaceSaveFailed",
+                "detail",
+                error.to_string(),
+            ));
         }
         cx.notify();
     }

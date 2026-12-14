@@ -230,6 +230,7 @@ cloneByUrl = Cloner depuis une URL…
 sourceControl = Gestion de versions
 selectProjectForGit = Sélectionnez un projet pour ouvrir Git
 repositoryUnavailable = Dépôt indisponible
+workspaceSaveFailed = Impossible d’enregistrer les paramètres de l’espace de travail. { $detail }
 loadingWorkspaces = Chargement des espaces de travail…
 reviewArchiveSuggestions = Examiner les suggestions d’archivage
 archiveSuggestionCount = { $count }
