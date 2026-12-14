@@ -26,6 +26,8 @@ impl<T: Transport> Render for TerminalView<T> {
             });
         }
         let metrics = self.cell_metrics(cx);
+        let grid_left = f32::from(self.origin.x);
+        let scale = _window.scale_factor();
         let colors = self.style.palette;
         let blink = self.focus.is_focused(_window) && _window.is_window_active()
             && self.terminal.with_grid(|grid| grid.cursor_blinks() && grid.visible_cursor().is_some());
@@ -84,9 +86,21 @@ impl<T: Transport> Render for TerminalView<T> {
              }))
              .child(fit)
              .children(rows.into_iter().map(|spans| {
-                 div().flex().flex_row().w_full().h(px(metrics.height)).flex_shrink_0().children(spans.into_iter().map(|span| {
-                     render_span(span, metrics.width, &self.style, _window)
-                 }))
+                 let mut column = 0;
+                 let edge = |column: usize| {
+                     ((grid_left + column as f32 * metrics.width) * scale).round() / scale
+                         - grid_left
+                 };
+                 div().relative().w_full().h(px(metrics.height)).flex_shrink_0()
+                     .children(spans.into_iter().map(|span| {
+                         // Adjacent spans share the same physical pixel boundary,
+                         // even when their widths or font runs differ.
+                         let left = edge(column);
+                         column += span.cells;
+                         let right = edge(column);
+                         render_span(span, right - left, &self.style, _window)
+                             .absolute().left(px(left)).top(px(0.)).h_full()
+                     }))
              }))
              .children(preedit)
              .children(link_menu)
@@ -251,10 +265,10 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
     spans
 }
 
-fn render_span(span: Span, cell_width: f32, style: &super::TerminalStyle, window: &Window) -> Div {
+fn render_span(span: Span, span_width: f32, style: &super::TerminalStyle, window: &Window) -> Div {
     // Terminal cells own layout width. A fallback glyph, such as a warning
     // symbol or emoji, must not push the following text past the pane edge.
-    let width = px(span.cells as f32 * cell_width);
+    let width = px(span_width);
     // A box-drawing rule spans the full cell. Font fallback and zoom
     // can give the glyph a narrower ink width and leave gaps.
     if span.horizontal_rule {
