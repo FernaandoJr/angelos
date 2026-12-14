@@ -4,7 +4,7 @@ Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
 
 The branch embeds five Fluent catalogs and applies the selected locale to the desktop. The migrated surfaces include settings and search, project and workspace management, Git preview and archive review, profile and provider controls, updates, usage and token summaries, conversation activity, terminal controls, and their app-owned validation and errors.
 
-Coverage is still under review. Angelos dialogs disable the GPUI kit close control and provide localized dismissal actions. The GPUI kit notification close button still exposes a fixed English accessibility label. Windows desktop interaction still needs a visual pass with isolated data.
+Coverage is still under review. Angelos dialogs disable the GPUI Kit close control and provide localized dismissal actions. The dependency's notification close button exposes a fixed English accessibility label. Its built-in number-input steppers use the dependency's locale tables and fall back to English for French, Italian, and Spanish. Windows desktop interaction still needs a visual pass with isolated data.
 
 ## Architecture and catalog conventions
 
@@ -27,6 +27,8 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 - At commit `077da0d`, `cargo test --locked` passed on Windows (106 unit tests and six MCP integration tests) and Linux via WSL (105 unit tests and six MCP integration tests).
 
 - At commit `5c0c111`, the Windows desktop binary passed 107 unit tests. Linux via WSL passed 106 unit tests and six MCP integration tests. Terminal input failure notices use the selected language and keep the transport error as diagnostic detail.
+
+- At commit `c656642`, `cargo test --locked` passed on Windows (114 tests) and Linux via WSL (113 tests). The suites include catalog key and parameter parity, representative localized usage formatting, workspace preference persistence, MCP integration, and a startup test that launches the executable with a saved preference for each locale.
 
 - Linux desktop smoke test under Xvfb with temporary app data. Opened a shell tab, printed a marker, switched from the system English locale to French in Appearance, then returned to the shell. The translated settings and workspace labels appeared immediately. The previous output stayed visible and a second command ran in the same tab. After restarting with the same temporary app data, the desktop opened in French and the persisted language was fr.
 
