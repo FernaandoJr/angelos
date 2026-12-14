@@ -293,10 +293,10 @@ impl LiveSession {
                             "error_kind": format!("{:?}", error.kind()),
                         }),
                     );
-                    return Err(io::Error::other(crate::i18n::UiError::with_arg(
+                    return Err(io::Error::other(crate::i18n::UiError::context_with_args(
                         "codexServerStartFailed",
-                        "detail",
-                        format!("{error}. {log}"),
+                        error,
+                        [("log", log)],
                     )));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(60)),
