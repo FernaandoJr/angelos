@@ -2,9 +2,30 @@
 
 ## Unreleased
 
+## v0.2.1
+
+Angelos adds desktop themes and a shared permission preference for managed agent sessions.
+
 ### Added
 
-- **Desktop themes.** Choose Light, Dark, or High Contrast in Settings > Appearance. Changes apply immediately and persist across launches. Terminals can follow the desktop theme or keep the independent dark palette.
+- **Desktop themes.** Choose Light, Dark, High Contrast, or System in Settings > Appearance. The choice applies immediately and persists across launches. System follows the operating system's appearance.
+- **Agent permissions.** Set an approval preference for newly opened or reopened sessions. Each supported CLI uses its native permission options, subject to provider policies.
+
+### Improved
+
+- **Terminal appearance.** Terminals can follow the desktop theme or keep the independent dark palette.
+- **Usage display settings.** Switch between Remaining and Used with a segmented control that animates the active indicator.
+- **Project documentation.** The README now includes a quick start, provider capabilities, and an MCP delegation example.
+
+### Fixed
+
+- **Light terminal contrast.** The shared renderer adjusts low-contrast CLI text while preserving backgrounds. The Codex prompt styled by Angelos also uses the light palette.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
 
 ## v0.2.0
 
