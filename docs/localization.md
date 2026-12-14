@@ -2,7 +2,7 @@
 
 Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
 
-Migrated so far: language preference, Settings navigation, workspace welcome screen, usage popover, conversation token summary, conversation history and delegation activity, provider account controls and capability messages, repository cloning and workspace creation forms, delegation and approval notifications, appearance and terminal settings, keyboard shortcuts and diagnostics settings, and update checks and notifications. Project management, remaining settings, and user-facing errors still need migration and review.
+Migrated so far: language preference, Settings navigation, workspace welcome screen, usage popover, conversation token summary, conversation history and delegation activity, provider account controls and capability messages, repository cloning and workspace creation forms, delegation and approval notifications, appearance and terminal settings, keyboard shortcuts and diagnostics settings, update checks and notifications, and project and workspace cards and menus in the sidebar. The Git panel, remaining dialogs and settings, and user-facing errors still need migration and review.
 
 ## Implementation plan
 
@@ -10,7 +10,7 @@ Migrated so far: language preference, Settings navigation, workspace welcome scr
 2. Introduce a persisted language preference with a system-default option. Normalize system locale identifiers, resolve supported regional variants to the corresponding catalog, and fall back to English for unsupported locales. Changes refresh rendered views and GPUI component translations without recreating the window, terminals, or agent sessions.
 3. Migrate interface text by surface: shell navigation and onboarding, Settings and providers, dialogs and projects, usage and terminal controls, then notifications and validation. Keep structured errors translatable at the presentation boundary. Preserve CLI output, conversation content, paths, branch names, and external diagnostics verbatim when displayed as details.
 4. Localize dates, numbers, durations, and count-dependent messages where displayed. Pass names and other dynamic data as named arguments. Include accessibility names, placeholders, empty states, and tooltip text in the audit.
-5. Document catalog conventions and the process for adding a message. Add validation for key parity, malformed message patterns, mismatched named parameters, and missing plural fallbacks.
+5. Document catalog conventions and the process for adding a message. Keep key and named-parameter parity across catalogs. Use a default variant in each selector. Run `cargo test i18n --locked` to parse every catalog and render each message with representative arguments.
 
 ## Verification
 

@@ -870,6 +870,7 @@ impl Workspace {
         checkout: &crate::git::Checkout,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         const WORKSPACE_CARD_GROUP: &str = "workspace-card";
         let id = project.id;
         let path = checkout.path.clone();
@@ -918,15 +919,15 @@ impl Workspace {
                     && matches!(&self.active, Some(Tab::Agent(current)) if current == &account.id)
             });
         let badge = if !available {
-            Some("Ausente")
+            Some(crate::i18n::message!(language, "workspaceMissing"))
         } else if checkout.locked {
-            Some("Bloqueado")
+            Some(crate::i18n::message!(language, "workspaceLocked"))
         } else if index == 0 {
-            Some("Principal")
+            Some(crate::i18n::message!(language, "primaryWorkspace"))
         } else if checkout.imported {
-            Some("Importado")
+            Some(crate::i18n::message!(language, "importedWorkspace"))
         } else if !checkout.managed {
-            Some("Externo")
+            Some(crate::i18n::message!(language, "externalWorkspace"))
         } else {
             None
         };
@@ -1022,9 +1023,9 @@ impl Workspace {
                         icon_control(
                             SharedString::from(format!("checkout-agent-{id}-{index}")),
                             LucideIcon::Bot,
-                            "Abrir agente padrão",
+                            crate::i18n::message!(language, "openDefaultAgent"),
                         )
-                        .tooltip(format!("Abrir {}", agent.name))
+                        .tooltip(crate::i18n::message!(language, "openNamedAgent", name = agent.name.as_str()))
                         .custom(ButtonCustomVariant::new(cx))
                         .xsmall()
                         .on_click(cx.listener(
@@ -1055,11 +1056,11 @@ impl Workspace {
                             icon_control(
                                 SharedString::from(format!("checkout-menu-{id}-{index}")),
                                 LucideIcon::Ellipsis,
-                                "Ações do workspace",
+                                crate::i18n::message!(language, "workspaceActions"),
                             )
                             .custom(ButtonCustomVariant::new(cx))
                             .xsmall()
-                            .tooltip("Ações do workspace")
+                            .tooltip(crate::i18n::message!(language, "workspaceActions"))
                             .dropdown_menu_with_anchor(
                                 Anchor::TopRight,
                                 move |menu, _, _| {
@@ -1067,7 +1068,7 @@ impl Workspace {
                                     let archive_project = menu_project.clone();
                                     let archive_path = menu_path.clone();
                                     let menu = if can_archive {
-                                        menu.item(PopupMenuItem::new("Arquivar…").on_click(
+                                        menu.item(PopupMenuItem::new(crate::i18n::message!(language, "archiveWorkspaceMenu")).on_click(
                                             move |_, window, cx| {
                                                 let _ = archive.update(cx, |this, cx| {
                                                     this.select_project(
@@ -1088,11 +1089,11 @@ impl Workspace {
                                         menu
                                     };
                                     let menu = std::iter::once((
-                                        "Mostrar no gerenciador de arquivos".to_owned(),
+                                        crate::i18n::message!(language, "showInFileManager"),
                                         None,
                                     ))
                                     .chain(editor_apps.iter().map(|app| {
-                                        (format!("Abrir com {}", app.name), Some(app.clone()))
+                                        (crate::i18n::message!(language, "openWithApp", app = app.name.as_str()), Some(app.clone()))
                                     }))
                                     .fold(
                                         menu,
@@ -1120,9 +1121,8 @@ impl Workspace {
                                         let path = menu_path.clone();
                                         let account_id = account.id.clone();
                                         menu.item(
-                                            PopupMenuItem::new(format!(
-                                                "Abrir agente · {}",
-                                                account.name
+                                            PopupMenuItem::new(crate::i18n::message!(
+                                                language, "openWorkspaceAgent", name = account.name.as_str()
                                             ))
                                             .on_click(move |_, window, cx| {
                                                 let _ = target.update(cx, |this, cx| {

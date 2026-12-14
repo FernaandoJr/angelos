@@ -236,3 +236,16 @@ importWorktreeMenu = Importer un worktree…
 archivedAndMissingMenu = Archivés et manquants…
 reviewBatchArchiveMenu = Examiner l’archivage groupé…
 hideFromSidebar = Masquer de la barre latérale
+
+workspaceMissing = Manquant
+workspaceLocked = Verrouillé
+primaryWorkspace = Principal
+importedWorkspace = Importé
+externalWorkspace = Externe
+openDefaultAgent = Ouvrir l’agent par défaut
+openNamedAgent = Ouvrir { $name }
+workspaceActions = Actions de l’espace de travail
+archiveWorkspaceMenu = Archiver…
+showInFileManager = Afficher dans le gestionnaire de fichiers
+openWithApp = Ouvrir avec { $app }
+openWorkspaceAgent = Ouvrir l’agent · { $name }

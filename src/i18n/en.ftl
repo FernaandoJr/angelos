@@ -236,3 +236,16 @@ importWorktreeMenu = Import worktree…
 archivedAndMissingMenu = Archived and missing…
 reviewBatchArchiveMenu = Review batch archive…
 hideFromSidebar = Hide from sidebar
+
+workspaceMissing = Missing
+workspaceLocked = Locked
+primaryWorkspace = Primary
+importedWorkspace = Imported
+externalWorkspace = External
+openDefaultAgent = Open default agent
+openNamedAgent = Open { $name }
+workspaceActions = Workspace actions
+archiveWorkspaceMenu = Archive…
+showInFileManager = Show in file manager
+openWithApp = Open with { $app }
+openWorkspaceAgent = Open agent · { $name }
