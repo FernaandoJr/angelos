@@ -1571,42 +1571,46 @@ impl Workspace {
                         }))))
                 .child(self.terminal_snippets(cx))
                 .into_any_element(),
-            SettingsPage::Shortcuts => section("Teclado")
+            SettingsPage::Shortcuts => section(translate(language, "keyboard", None))
                 .children(
                     [
-                        ("Abrir ou fechar configurações", "Ctrl + ,"),
-                        ("Buscar agentes", "Ctrl + K"),
-                        ("Alternar barra lateral", "Ctrl + B"),
-                        ("Fechar aba", "Ctrl + Shift + W"),
-                        ("Buscar no terminal", "Ctrl + F"),
-                        ("Dividir terminal à direita", "Ctrl + Shift + D"),
-                        ("Dividir terminal abaixo", "Alt + Shift + D"),
-                        ("Alternar foco dos terminais", "Ctrl + Shift + J"),
-                        ("Expandir ou restaurar terminal", "Ctrl + Shift + M"),
-                        ("Criar workspace", "Ctrl + N"),
-                        ("Workspace anterior", "Ctrl + Shift + ↑"),
-                        ("Próximo workspace", "Ctrl + Shift + ↓"),
+                        ("toggleSettings", "Ctrl + ,"),
+                        ("searchAgents", "Ctrl + K"),
+                        ("toggleSidebar", "Ctrl + B"),
+                        ("closeTab", "Ctrl + Shift + W"),
+                        ("searchTerminal", "Ctrl + F"),
+                        ("splitTerminalRight", "Ctrl + Shift + D"),
+                        ("splitTerminalBelow", "Alt + Shift + D"),
+                        ("switchTerminalFocus", "Ctrl + Shift + J"),
+                        ("toggleTerminalExpansion", "Ctrl + Shift + M"),
+                        ("createWorkspace", "Ctrl + N"),
+                        ("previousWorkspace", "Ctrl + Shift + ↑"),
+                        ("nextWorkspace", "Ctrl + Shift + ↓"),
                     ]
                     .into_iter()
                     .map(|(label, binding)| {
-                        setting_row(label, "")
+                        setting_row(translate(language, label, None), "")
                             .child(div().text_sm().text_color(rgb(MUTED)).child(binding))
                     }),
                 )
                 .into_any_element(),
             SettingsPage::Updates => self.updates_view(cx).into_any_element(),
-            SettingsPage::Diagnostics => section("Ambiente")
-                .child(setting_row("Versão do Angelos", env!("CARGO_PKG_VERSION")))
+            SettingsPage::Diagnostics => section(crate::i18n::message!(language, "environment"))
+                .child(setting_row(crate::i18n::message!(language, "angelosVersion"), env!("CARGO_PKG_VERSION")))
                 .child(setting_row(
-                    "MCP do Angelos",
-                    "Descoberta de agentes, envio e fila de delegações nos provedores compatíveis.",
+                    crate::i18n::message!(language, "angelosMcp"),
+                    crate::i18n::message!(language, "angelosMcpHelp"),
                 ))
                 .child(setting_row(
-                    "Logs locais",
+                    crate::i18n::message!(language, "localLogs"),
                     if cfg!(windows) {
-                        "%LOCALAPPDATA% / Angelos / logs"
+                        "%LOCALAPPDATA% / Angelos / logs".to_owned()
                     } else {
-                        "$XDG_DATA_HOME/angelos/logs (padrão: ~/.local/share/angelos/logs)"
+                        crate::i18n::message!(
+                            language, "xdgLogLocation",
+                            path = "$XDG_DATA_HOME/angelos/logs",
+                            fallback = "~/.local/share/angelos/logs"
+                        )
                     },
                 ))
                 .into_any_element(),
