@@ -524,12 +524,13 @@ pub(crate) fn prepare_history_switch(
             json!({"threadId":target,"includeTurns":false}),
         )?;
         if !thread_in_checkout(&response["thread"], &checkout) {
-            return Err(io::Error::other("A conversa pertence a outro checkout."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationOutsideProfile"));
         }
     }
     if thread_is_active(&mut rpc, &current)? {
-        return Err(io::Error::other(
-            "Aguarde o turno terminar antes de trocar de conversa.",
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::Other,
+            "conversationSwitchTurnActive",
         ));
     }
     // Stop accepting new delegations before handing the profile to a new session.

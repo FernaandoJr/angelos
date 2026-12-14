@@ -494,6 +494,7 @@ acpSessionEnded = La sessione ACP è terminata.
 providerSignInRequired = Accedi al profilo del provider prima di aprire la sessione.
 invalidGrokLoginStatus = Stato di accesso a Grok non valido.
 conversationOutsideProfile = La conversazione non appartiene a questo profilo e spazio di lavoro.
+conversationSwitchTurnActive = Attendi la fine del turno in corso prima di cambiare conversazione.
 conversationFolderChanged = La cartella della conversazione è cambiata. Angelos ha conservato la cronologia.
 invalidCliSession = La CLI ha restituito una sessione non valida.
 cliVersionCheckFailed = La CLI è stata trovata, ma non ha risposto al controllo della versione.
