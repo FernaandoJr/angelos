@@ -778,13 +778,16 @@ impl Workspace {
                                 match result {
                                     Ok(()) => {
                                         failures.remove(&id);
-                                        if let Some(enabled_at) = automatic_window
-                                            && let Some(records) = adapter.and_then(|adapter| adapter.automatic_window()).and_then(|window| automatic_window::run_due(window, &home, enabled_at))
-                                        {
-                                            window_history.push((id.clone(), records));
-                                        }
                                     }
-                                    Err(error) => { failures.insert(id.clone(), error.to_string()); }
+                                    Err(error) => {
+                                        failures.insert(id.clone(), error.to_string());
+                                    }
+                                }
+                                if let Some(enabled_at) = automatic_window
+                                    && let Some(connector) = adapter.and_then(|adapter| adapter.automatic_window())
+                                    && let Some(records) = automatic_window::run_due(connector, &home, enabled_at)
+                                {
+                                    window_history.push((id.clone(), records));
                                 }
                             }
                             let thread = ready.then(|| source.usage_conversation(&home)).flatten();

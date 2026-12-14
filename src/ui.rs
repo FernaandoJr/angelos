@@ -2374,6 +2374,10 @@ impl Workspace {
                         } else {
                             this.layout.automatic_usage_windows.remove(&switch_id);
                         }
+                        crate::diagnostics::event(
+                            "usage.automatic_window.preference",
+                            serde_json::json!({"profile": switch_id, "enabled": enabled}),
+                        );
                         this.usage_schedule_error = None;
                         this.persist(cx);
                     })),
