@@ -2709,7 +2709,7 @@ impl Workspace {
                 match result {
                     Ok(Some(path)) if !choose_editor => cx.reveal_path(&path),
                     Ok(_) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -3587,7 +3587,11 @@ fn launch_editor(
         .map_err(|error| {
             io::Error::new(
                 error.kind(),
-                format!("Não foi possível abrir {}: {error}", editor.name),
+                UiError::with_arg(
+                    "openEditorFailed",
+                    "detail",
+                    format!("{}: {error}", editor.name),
+                ),
             )
         })?;
     std::thread::spawn(move || {

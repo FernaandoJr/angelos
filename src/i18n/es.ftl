@@ -522,3 +522,4 @@ opencodeDelegationNotAccepted = OpenCode no confirmó la delegación.
 opencodeDelegationTimeout = Se agotó el tiempo de espera de la delegación de OpenCode.
 opencodeInvalidConversationData = Conversación de OpenCode no válida.
 opencodeTerminalClosed = La terminal de OpenCode está cerrada.
+openEditorFailed = No se pudo abrir el editor. { $detail }
