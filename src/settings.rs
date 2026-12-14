@@ -175,6 +175,7 @@ pub(crate) type TerminalFontPicker = SelectState<TerminalFontOptions>;
 impl Workspace {
     pub(crate) fn update_input_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
         let language = Language::resolve(self.layout.language);
+        gpui_kit::component::set_locale(language.code());
         for (input, placeholder) in [
             (&self.account_name, translate(language, "accountName", None)),
             (&self.local_profile_name, translate(language, "profileName", None)),
