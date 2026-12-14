@@ -198,9 +198,8 @@ impl<T: Transport> TerminalView<T> {
         }
     }
 
-    /// Changes the font, re-measuring and refitting on the next frame. A
-    /// no-op when `style` is the one already in use, so a host may call it
-    /// every frame.
+    /// Applies the style. Font changes remeasure and refit on the next frame.
+    /// A no-op when `style` is the one already in use.
     pub fn set_style(&mut self, mut style: TerminalStyle, cx: &mut Context<Self>) {
         self.base_font_size = style.font_size;
         style.font_size = self.panel_font_size();
@@ -225,8 +224,10 @@ impl<T: Transport> TerminalView<T> {
 
     fn update_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
         if self.style != style {
+            if self.style.font_family != style.font_family || self.style.font_size != style.font_size {
+                self.metrics = None;
+            }
             self.style = style;
-            self.metrics = None;
             cx.notify();
         }
     }
