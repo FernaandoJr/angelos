@@ -584,3 +584,8 @@ acpRequestFailed = L’operazione ACP { $method } non è riuscita (codice { $cod
 
 providerCapabilityExplanation = { $capability } · { $reason }
 accountAndProvider = { $account } · { $provider }
+
+invalidAngelosDataRoot = Cartella dei dati di Angelos non valida.
+invalidMcpConfiguration = Configurazione MCP non valida.
+angelosMcpServerExists = Questo profilo ha già un server MCP chiamato angelos.
+renameConflictingMcpConfiguration = Questo profilo ha già una configurazione MCP chiamata angelos. Rinominala per collegare il server MCP dell’app.

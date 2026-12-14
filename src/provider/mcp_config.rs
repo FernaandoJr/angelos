@@ -11,13 +11,13 @@ pub(super) fn register(
 ) -> io::Result<()> {
     let data_root = data
         .parent()
-        .ok_or_else(|| io::Error::other("Raiz de dados do Angelos inválida."))?;
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidAngelosDataRoot"))?;
     let mut settings: Value = match fs::read(path) {
         Ok(contents) => serde_json::from_slice(&contents)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
         Err(error) => return Err(error),
     };
-    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Configuração do MCP inválida.");
+    let invalid = || crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidMcpConfiguration");
     let servers = settings
         .as_object_mut()
         .ok_or_else(invalid)?
@@ -41,10 +41,7 @@ pub(super) fn register(
         if existing["args"] != desired["args"]
             || existing["env"]["ANGELOS_AGENT"] != desired["env"]["ANGELOS_AGENT"]
         {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "O perfil já tem um servidor MCP chamado angelos.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "angelosMcpServerExists"));
         }
         if let Some(fields) = existing.as_object() {
             for (name, value) in fields {

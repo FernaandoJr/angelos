@@ -136,10 +136,7 @@ fn isolated_terminal(program: &Path, home: &Path) -> PtyCommand {
 
 fn mcp_configuration(executable: &Path, profile: &Path, data: &Path) -> io::Result<String> {
     let data_root = data.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Raiz de dados do Angelos inválida.",
-        )
+        crate::i18n::io_message(io::ErrorKind::InvalidInput, "invalidAngelosDataRoot")
     })?;
     let platform_key = if cfg!(windows) {
         "LOCALAPPDATA"
