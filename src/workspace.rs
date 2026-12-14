@@ -1877,6 +1877,11 @@ impl Workspace {
         .detach();
     }
 
+    fn set_io_error(&mut self, error: io::Error) {
+        let language = crate::i18n::Language::resolve(self.layout.language);
+        self.error = Some(crate::i18n::UiError::from(error).localized(language));
+    }
+
     pub(crate) fn save_project_defaults(&mut self, window: &Window, cx: &mut Context<Self>) {
         let [base, root, prefix] = self.default_inputs.each_ref().map(|input| {
             let text = input.read(cx).value().trim().to_owned();
@@ -1975,7 +1980,7 @@ impl Workspace {
                             this.refresh_project(project, window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -2026,7 +2031,7 @@ impl Workspace {
                     if this.worktree_form == Some(id) {
                         match result {
                             Ok(review) => this.worktree_review = Some(review),
-                            Err(error) => this.error = Some(error.to_string()),
+                            Err(error) => this.set_io_error(error),
                         }
                     }
                     cx.notify();
@@ -2066,7 +2071,7 @@ impl Workspace {
                             this.open_checkout_terminal(project.clone(), path, window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -2116,7 +2121,7 @@ impl Workspace {
                             this.refresh_project(project, window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -2166,7 +2171,7 @@ impl Workspace {
                 if this.selected_project == Some(id) {
                     match result.1 {
                         Ok(rows) => this.archived_checkouts = rows,
-                        Err(error) => this.error = Some(error.to_string()),
+                        Err(error) => this.set_io_error(error),
                     }
                 }
                 cx.notify();
@@ -2197,7 +2202,7 @@ impl Workspace {
                             this.error = None;
                             this.archive_confirmation = Some((id, preview));
                         }
-                        Err(error) => this.error = Some(error.to_string()),
+                        Err(error) => this.set_io_error(error),
                     }
                     cx.notify();
                 }
@@ -2235,7 +2240,7 @@ impl Workspace {
                 {
                     match result {
                         Ok(rows) => this.archive_batch = Some((id, rows)),
-                        Err(error) => this.error = Some(error.to_string()),
+                        Err(error) => this.set_io_error(error),
                     }
                 }
                 cx.notify();
@@ -2309,7 +2314,7 @@ impl Workspace {
                             this.archive_batch = Some((id, rows));
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 this.refresh_project(project, window, cx);
                 cx.notify();
@@ -2389,7 +2394,7 @@ impl Workspace {
                     this.archive_confirmation = None;
                 }
                 match result {
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                     Ok(Some(path))
                         if this.selected_project == Some(project.id)
                             && this.layout.selected_checkout.as_ref() == Some(&path) =>
@@ -2437,7 +2442,7 @@ impl Workspace {
                     Ok(()) if reviewed => this.refresh_project(project, window, cx),
                     Ok(()) if this.selected_project == Some(key.0) && this.show_archived => this.branch_removal = Some(key),
                     Ok(()) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });

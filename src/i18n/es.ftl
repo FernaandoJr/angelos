@@ -440,3 +440,14 @@ gitCheckoutPathChanged = La copia de trabajo de esta ruta ha cambiado.
 primaryCheckoutPreserved = Se conserva la copia de trabajo principal.
 projectActivityInProgress = Este proyecto tiene una sesión o una tarea de mantenimiento en curso.
 selectCloneParent = Seleccionar la carpeta que contendrá el clon
+
+workspaceReviewWrongProject = Esta revisión pertenece a otro proyecto.
+workspaceSourceChanged = El origen ha cambiado. Revisa de nuevo el espacio de trabajo.
+workspaceDestinationChanged = La carpeta de destino ha cambiado. Revisa de nuevo el espacio de trabajo.
+workspaceDestinationBusy = El destino ya está en uso. Revisa de nuevo el espacio de trabajo.
+workspaceRecordNeedsReview = Revisa la entrada de registro de este espacio de trabajo.
+workspaceChangedAfterReview = El espacio de trabajo ha cambiado después de la revisión.
+workspaceCommitChangedAfterReview = El commit del espacio de trabajo ha cambiado después de la revisión.
+workspaceRestoreRequiresIdle = Termina las sesiones del proyecto antes de restaurar el espacio de trabajo.
+workspaceOriginalDestinationUnavailable = El destino original del espacio de trabajo no está disponible.
+workspaceMustBeArchived = Archiva el espacio de trabajo antes de continuar.

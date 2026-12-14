@@ -227,7 +227,7 @@ impl Project {
             Some(plan.workspace.id),
             |op| {
                 if plan.project != self.id {
-                    return Err(io::Error::other("A revisão pertence a outro projeto."));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceReviewWrongProject"));
                 }
                 let state = self.checkout_state(data);
                 crate::platform::create_data_dir(&state)?;
@@ -236,25 +236,19 @@ impl Project {
                 let head = repo.resolve_creation(&plan.branch, plan.base.as_deref())?;
                 let mut managed = plan.workspace;
                 if managed.head.as_deref() != Some(&head) {
-                    return Err(io::Error::other(
-                        "A origem mudou. Revise o workspace novamente.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceSourceChanged"));
                 }
                 let root = managed
                     .path
                     .parent()
                     .ok_or_else(|| io::Error::other("Destino inválido."))?;
                 if canonical_destination(root)? != root {
-                    return Err(io::Error::other(
-                        "A pasta de destino mudou. Revise o workspace novamente.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationChanged"));
                 }
                 crate::platform::create_data_dir(root)?;
                 let id = managed.id;
                 if managed.path.try_exists()? || state.join(format!("{id}.json")).try_exists()? {
-                    return Err(io::Error::other(
-                        "O destino já está em uso. Revise o workspace novamente.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationBusy"));
                 }
                 op.stage("reserve");
                 managed.save(&state)?;
@@ -416,9 +410,7 @@ impl Project {
             .ok_or_else(|| io::Error::other("Este checkout não foi criado pelo Angelos."))?;
         let mut record = ManagedCheckout::load(&self.checkout_state(data), id)?;
         if record.phase != CheckoutPhase::Ready || record.path != path {
-            return Err(io::Error::other(
-                "O registro deste workspace precisa de revisão.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceRecordNeedsReview"));
         }
         let (_, row, link) = self.archive_target(&record)?;
         link.verify_clean_for_archive()?;
@@ -534,13 +526,11 @@ impl Project {
                 || record.path != preview.path
                 || record.branch != preview.branch
             {
-                return Err(io::Error::other("O workspace mudou após a revisão."));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceChangedAfterReview"));
             }
             let (repo, row, link) = self.archive_target(&record)?;
             if row.head != preview.head {
-                return Err(io::Error::other(
-                    "O commit do workspace mudou após a revisão.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceCommitChangedAfterReview"));
             }
             op.stage("check_clean");
             link.verify_clean_for_archive()?;
@@ -579,7 +569,7 @@ impl Project {
             let _activity = if missing {
                 Some(
                     ActivityGuard::exclusive(self.open_activity_lock(data)?).map_err(|_| {
-                        io::Error::other("Encerre as sessões do projeto antes de recuperar.")
+                        crate::i18n::io_message(io::ErrorKind::Other, "workspaceRestoreRequiresIdle")
                     })?,
                 )
             } else {
@@ -600,9 +590,7 @@ impl Project {
                     .parent()
                     .is_none_or(|parent| parent.canonicalize().as_deref().ok() != Some(parent))
             {
-                return Err(io::Error::other(
-                    "O destino original do workspace não está disponível.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceOriginalDestinationUnavailable"));
             }
             let repo = self.repository()?;
             if missing {
@@ -684,7 +672,7 @@ impl Project {
                 let _lock = lock_file(&state.join("create.lock"))?;
                 let record = ManagedCheckout::load(&state, id)?;
                 if record.phase != CheckoutPhase::Archived {
-                    return Err(io::Error::other("O workspace precisa estar arquivado."));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceMustBeArchived"));
                 }
                 let branch = record
                     .branch
