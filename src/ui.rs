@@ -1801,7 +1801,7 @@ impl Workspace {
                                         )
                                     }))
                                     .into_any_element(),
-                                Err(error) => message(error.clone()).into_any_element(),
+                                Err(error) => message(error.localized(language)).into_any_element(),
                             }),
                     )
                     .into_any_element()
@@ -1887,7 +1887,7 @@ impl Workspace {
                     .children(
                         details
                             .and_then(|details| details.error.as_ref())
-                            .map(|error| message(error.clone())),
+                            .map(|error| message(error.localized(language))),
                     )
                     .when(
                         timeline.is_none() && details.is_none_or(|details| details.error.is_none()),

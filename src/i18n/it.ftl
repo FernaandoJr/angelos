@@ -506,3 +506,4 @@ profileSignedIn = Accesso effettuato
 profileSignedOut = Accesso non effettuato
 profileCliVersionUnavailable = Impossibile determinare la versione della CLI di { $provider }.
 profileVersionAndStatus = { $version } · { $status }
+activityUnavailable = Attività non disponibile.

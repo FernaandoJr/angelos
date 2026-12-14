@@ -106,8 +106,8 @@ pub(crate) enum Inspector {
 #[derive(Default)]
 pub(crate) struct SessionDetails {
     pub(crate) timeline: Option<Timeline>,
-    pub(crate) error: Option<String>,
-    pub(crate) conversations: Option<Result<Vec<Conversation>, String>>,
+    pub(crate) error: Option<UiError>,
+    pub(crate) conversations: Option<Result<Vec<Conversation>, UiError>>,
     task: Option<Task<()>>,
 }
 
@@ -157,7 +157,7 @@ pub(crate) struct Workspace {
         std::collections::HashMap<Uuid, Result<Vec<crate::git::Checkout>, String>>,
     pub(crate) history_search: Entity<InputState>,
     pub(crate) history_loading: bool,
-    pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, String>)>,
+    pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, UiError>)>,
     history_switch_pending: bool,
     pub(crate) settings_page: Option<SettingsPage>,
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
@@ -3301,7 +3301,7 @@ impl Workspace {
                             .require(&provider, Capability::Activity)
                             .map_err(io::Error::from)?
                             .activity()
-                            .ok_or_else(|| io::Error::other("Atividade indisponível."))?
+                            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Unsupported, "activityUnavailable"))?
                             .stamp(&home)
                     })
                     .await
@@ -3352,7 +3352,7 @@ impl Workspace {
                         .require(&provider, Capability::Activity)
                         .map_err(io::Error::from)?
                         .activity()
-                        .ok_or_else(|| io::Error::other("Atividade indisponível."))?;
+                        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Unsupported, "activityUnavailable"))?;
                     match request {
                         Some((thread, cursor)) => feed.load_older(&home, &thread, &cursor),
                         None => feed.load(&home),
@@ -3376,7 +3376,7 @@ impl Workspace {
                         }
                         None
                     }
-                    Err(error) => Some(error.to_string()),
+                    Err(error) => Some(error.into()),
                 };
                 cx.notify();
             });
@@ -3410,7 +3410,7 @@ impl Workspace {
                             (
                                 id,
                                 list_conversations(&provider, &home, checkout.as_deref())
-                                    .map_err(|error| error.to_string()),
+                                    .map_err(UiError::from),
                             )
                         })
                         .collect()
@@ -3535,7 +3535,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.details.entry(id).or_default().conversations =
-                    Some(result.map_err(|error| error.to_string()));
+                    Some(result.map_err(UiError::from));
                 cx.notify();
             });
         }));

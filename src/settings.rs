@@ -483,7 +483,7 @@ impl Workspace {
                     Err(error) => div()
                         .text_sm()
                         .text_color(rgb(crate::theme::ERROR))
-                        .child(format!("{} · {error}", account.name))
+                        .child(format!("{} · {}", account.name, error.localized(language)))
                         .into_any_element(),
                 })
             })
