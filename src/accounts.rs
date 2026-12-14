@@ -137,8 +137,11 @@ fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<Workspac
 }
 
 pub fn save_workspace(state: &WorkspaceState) -> io::Result<()> {
-    let root = root()?;
-    crate::platform::create_data_dir(&root)?;
+    save_workspace_to(&root()?, state)
+}
+
+fn save_workspace_to(root: &Path, state: &WorkspaceState) -> io::Result<()> {
+    crate::platform::create_data_dir(root)?;
     write_atomic(&root.join("workspace.json"), &serde_json::to_vec(state)?)
 }
 
@@ -400,6 +403,30 @@ mod tests {
         let accounts = read_accounts(root.path())?;
         let state = load_workspace_from(root.path(), &accounts)?;
         assert_eq!(state.tabs, ["first"]);
+        Ok(())
+    }
+
+    #[test]
+    fn language_preferences_survive_reloading_the_workspace() -> io::Result<()> {
+        use crate::i18n::Language;
+
+        let root = tempfile::tempdir()?;
+        legacy_account(root.path(), "first", "First", false)?;
+        let accounts = read_accounts(root.path())?;
+        let mut state = WorkspaceState {
+            tabs: vec!["first".into()],
+            active: Some("first".into()),
+            ..WorkspaceState::default()
+        };
+
+        for choice in Language::ALL.map(Some).into_iter().chain([None]) {
+            state.language = choice;
+            save_workspace_to(root.path(), &state)?;
+            let restored = load_workspace_from(root.path(), &accounts)?;
+            assert_eq!(restored.language, choice);
+            assert_eq!(restored.tabs, state.tabs);
+            assert_eq!(restored.active, state.active);
+        }
         Ok(())
     }
 
