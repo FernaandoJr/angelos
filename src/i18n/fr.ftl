@@ -557,3 +557,4 @@ newWorkspaceForProject = Nouvel espace de travail · { $project }
 commandPromptShell = Invite de commandes
 powerShellName = PowerShell
 terminalInFolder = { $shell } · { $folder }
+closeProjectDialog = Fermer

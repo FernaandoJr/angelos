@@ -59,7 +59,8 @@ impl Workspace {
             let owner = target.clone();
             window.open_dialog(cx, move |dialog, window, cx| {
                 let height = window.viewport_size().height * 0.68;
-                let Ok((title, busy, body, wide)) = owner.update(cx, |this, cx| {
+                let Ok((title, busy, body, wide, close_label)) = owner.update(cx, |this, cx| {
+                    let language = Language::resolve(this.layout.language);
                     let busy = this.worktree_creating
                         || this.saving_project
                         || this.archive_busy
@@ -75,27 +76,40 @@ impl Workspace {
                         .children(
                             this.error
                                 .iter()
-                                .map(|e| div().text_sm().text_color(rgb(ERROR)).child(e.localized(Language::resolve(this.layout.language)))),
+                                .map(|e| div().text_sm().text_color(rgb(ERROR)).child(e.localized(language))),
                         );
                     (
-                        translate(Language::resolve(this.layout.language), this.dialog_title().unwrap_or_default(), None),
+                        translate(language, this.dialog_title().unwrap_or_default(), None),
                         busy,
                         content,
                         this.editing_project.is_some()
                             || this.show_archived
                             || this.archive_batch.is_some(),
+                        message!(language, "closeProjectDialog"),
                     )
                 }) else {
                     return dialog;
                 };
                 let close = owner.clone();
+                let footer_owner = owner.clone();
                 dialog
                     .centered()
                     .w(px(if wide { 640. } else { 480. }))
                     .overlay(true)
                     .keyboard(!busy)
                     .overlay_closable(!busy)
-                    .close_button(!busy)
+                    .close_button(false)
+                    .when(wide, |dialog| {
+                        dialog.footer(footer().child(
+                            action_button("close-project-dialog")
+                                .ghost()
+                                .disabled(busy)
+                                .label(close_label)
+                                .on_click(move |_, _, cx| {
+                                    let _ = footer_owner.update(cx, |this, cx| this.clear_dialog(cx));
+                                }),
+                        ))
+                    })
                     .title(title)
                     .on_ok(|_, _, _| false)
                     .on_close(move |_, _, cx| {
