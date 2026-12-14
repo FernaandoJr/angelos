@@ -1910,24 +1910,12 @@ impl Workspace {
             .filter(|account| registry.resolve(&account.provider).is_err())
             .collect();
         let planned: Vec<_> = crate::provider::catalog::planned(registry).collect();
-        let detecting = registry
-            .adapters()
-            .any(|adapter| !self.provider_cli.contains_key(&adapter.id()));
         div().id("accounts-view").w_full().child(
             div()
                 .max_w(crate::theme::ui_rem(660.))
                 .flex()
                 .flex_col()
                 .gap_6()
-                .when(!detecting, |view| view.child(
-                    div().flex().justify_end().child(
-                        control("refresh-provider-cli", "Verificar CLIs")
-                            .icon(Icon::default().path(LucideIcon::RefreshCw.asset_path()))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.refresh_provider_cli(window, cx);
-                            })),
-                    ),
-                ))
                 .children(
                     registry
                         .adapters()
@@ -1982,18 +1970,6 @@ impl Workspace {
                 .and_then(|id| self.agent(id))
                 .is_some_and(|account| account.provider == provider),
         };
-        let cli = match self.provider_cli.get(&provider) {
-            Some(Ok((path, Some(version)))) => (
-                format!("CLI encontrada: {} · {version}", path.display()),
-                SUCCESS,
-            ),
-            Some(Ok((path, None))) => (
-                format!("CLI encontrada: {} · Versão não identificada", path.display()),
-                MUTED,
-            ),
-            Some(Err(message)) => (message.clone(), ERROR),
-            None => ("Procurando a CLI…".to_owned(), MUTED),
-        };
         let missing = self.provider_cli.get(&provider).is_some_and(Result::is_err);
         let installing = self.installing_cli.contains(&provider);
         div()
@@ -2028,50 +2004,56 @@ impl Workspace {
                     .text_color(rgb(MUTED))
                     .child(adapter.description()),
             )
+            .when(missing || installing, |section| {
+                let row = div().flex().items_center();
+                let id = provider.clone();
+                if adapter.installer().is_some() {
+                    section.child(row.child(
+                        control(
+                            SharedString::from(format!("install-cli-{id}")),
+                            if installing { "Instalando CLI…" } else { "Instalar CLI" },
+                        )
+                        .disabled(installing)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.install_provider_cli(id.clone(), window, cx);
+                        })),
+                    ))
+                } else {
+                    section.when_some(
+                        crate::provider::catalog::CANDIDATES.iter().find(|entry| entry.id == id),
+                        |section, entry| section.child(row.child(
+                            control(SharedString::from(format!("install-guide-{id}")), "Como instalar")
+                                .on_click(move |_, _, cx| cx.open_url(entry.setup)),
+                        )),
+                    )
+                }
+            })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_xs().text_color(rgb(cli.1)).child(cli.0))
-                    .when(missing || installing, |row| {
-                        let id = provider.clone();
-                        if adapter.installer().is_some() {
-                            row.child(
-                                control(
-                                    SharedString::from(format!("install-cli-{id}")),
-                                    if installing { "Instalando CLI…" } else { "Instalar CLI" },
-                                )
-                                .disabled(installing)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.install_provider_cli(id.clone(), window, cx);
-                                })),
-                            )
-                        } else {
-                            row.when_some(
-                                crate::provider::catalog::CANDIDATES.iter().find(|entry| entry.id == id),
-                                |row, entry| row.child(
-                                    control(SharedString::from(format!("install-guide-{id}")), "Como instalar")
-                                        .on_click(move |_, _, cx| cx.open_url(entry.setup)),
-                                ),
-                            )
-                        }
-                    }),
-            )
-            .child(
-                div().flex().flex_col().gap_1().children(Capability::ALL.map(|capability| {
-                    let (mark, color, text) = match adapter.support(capability) {
-                        Support::Supported => ("✓", SUCCESS, capability.label().to_owned()),
-                        Support::Unsupported(reason) => {
-                            ("—", MUTED, format!("{}: {reason}", capability.label()))
-                        }
-                    };
-                    div()
-                        .flex()
-                        .gap_2()
-                        .text_xs()
-                        .child(div().text_color(rgb(color)).child(mark))
-                        .child(div().flex_1().min_w_0().text_color(rgb(MUTED)).child(text))
+                div().flex().flex_col().gap_1().children(Capability::ALL.chunks(3).map(|row| {
+                    div().flex().gap_4().children(row.iter().map(|&capability| {
+                        let (icon, color, text) = match adapter.support(capability) {
+                            Support::Supported => (LucideIcon::Check, SUCCESS, capability.label().to_owned()),
+                            Support::Unsupported(reason) => (
+                                LucideIcon::Minus,
+                                MUTED,
+                                format!("{}: {reason}", capability.label()),
+                            ),
+                        };
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .gap_2()
+                            .text_xs()
+                            .child(div().flex_shrink_0().child(
+                                Icon::default()
+                                    .path(icon.asset_path())
+                                    .size(crate::theme::ui_rem(12.))
+                                    .text_color(rgb(color)),
+                            ))
+                            .child(div().flex_1().min_w_0().text_color(rgb(MUTED)).child(text))
+                    }))
+                    .children((row.len()..3).map(|_| div().flex_1().min_w_0()))
                 })),
             )
             .child(

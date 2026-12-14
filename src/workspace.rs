@@ -2873,6 +2873,8 @@ impl Workspace {
         self.settings_page = Some(page);
         if page == SettingsPage::Terminal {
             self.prepare_terminal_font_picker(window, cx);
+        } else if page == SettingsPage::Providers {
+            self.refresh_provider_cli(window, cx);
         }
         self.settings_search.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -2935,6 +2937,7 @@ impl Workspace {
                     "error": result.as_ref().err(),
                 }));
                 this.installing_cli.remove(&id);
+                this.error = result.as_ref().err().cloned();
                 this.provider_cli.insert(id, result);
                 cx.notify();
             });
@@ -2943,8 +2946,6 @@ impl Workspace {
     }
 
     pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.provider_cli.clear();
-        cx.notify();
         for adapter in provider::registry().adapters() {
             if self.installing_cli.contains(&adapter.id()) {
                 continue;
@@ -2959,8 +2960,11 @@ impl Workspace {
                     })
                     .await;
                 let _ = this.update_in(cx, |this, _, cx| {
-                    this.provider_cli.insert(adapter.id(), found);
-                    cx.notify();
+                    let id = adapter.id();
+                    if !this.installing_cli.contains(&id) && this.provider_cli.get(&id) != Some(&found) {
+                        this.provider_cli.insert(id, found);
+                        cx.notify();
+                    }
                 });
             })
             .detach();

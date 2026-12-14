@@ -239,6 +239,8 @@ impl Workspace {
                                 this.settings_page = Some(item);
                                 if item == SettingsPage::Terminal {
                                     this.prepare_terminal_font_picker(window, cx);
+                                } else if item == SettingsPage::Providers && item != page {
+                                    this.refresh_provider_cli(window, cx);
                                 }
                                 crate::diagnostics::event(
                                     "workspace.settings.page",
