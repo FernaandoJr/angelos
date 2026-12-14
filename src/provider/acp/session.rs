@@ -69,6 +69,7 @@ pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
     lock.try_lock().map_err(|error| {
         io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
     })?;
+    let lock = ProfileLock(lock);
     let checkout = request.checkout.as_ref();
     let canonical = checkout
         .map(|target| target.path.to_owned())
@@ -135,8 +136,18 @@ pub(in crate::provider) struct Binding {
 struct TerminalSession<Resource> {
     terminal: PtyCommand,
     _resource: Resource,
-    _profile: fs::File,
+    _profile: ProfileLock,
     checkout: Option<ActivityGuard>,
+}
+
+struct ProfileLock(fs::File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // On Unix a child between fork and exec can still hold the shared
+        // file description. Release the lock before dropping our descriptor.
+        let _ = self.0.unlock();
+    }
 }
 
 impl<Resource: Send> AgentSession for TerminalSession<Resource> {
