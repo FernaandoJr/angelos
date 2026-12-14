@@ -245,22 +245,11 @@ impl Workspace {
                 Some(error.to_string()),
             ),
         };
-        let account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
-        let rename_account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
-        let git_commit_message =
-            cx.new(|cx| {
-                let language = crate::i18n::Language::resolve(layout.language);
-                InputState::new(window, cx).placeholder(crate::i18n::message!(language, "gitCommitMessage"))
-            });
-        let clone_inputs = ["URL do repositório", "Nome da pasta"]
-            .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
-        let project_preferences_inputs = [
-            "Nome do projeto",
-            "HEAD",
-            "Pasta padrão do Angelos",
-            "Sem prefixo",
-        ]
-        .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        let account_name = cx.new(|cx| InputState::new(window, cx));
+        let rename_account_name = cx.new(|cx| InputState::new(window, cx));
+        let git_commit_message = cx.new(|cx| InputState::new(window, cx));
+        let clone_inputs = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
+        let project_preferences_inputs = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
         if let Some(family) = &layout.terminal_font_family
             && !cx.text_system().all_font_names().contains(family)
         {
@@ -268,36 +257,24 @@ impl Workspace {
         }
         let defaults = &layout.project_defaults;
         let default_inputs = [
-            ("HEAD", defaults.base.clone()),
-            (
-                "Pasta do Angelos",
-                defaults
-                    .worktree_root
-                    .as_ref()
-                    .map(|path| path.display().to_string()),
-            ),
-            ("Sem prefixo", defaults.branch_prefix.clone()),
+            defaults.base.clone(),
+            defaults.worktree_root.as_ref().map(|path| path.display().to_string()),
+            defaults.branch_prefix.clone(),
         ]
-        .map(|(hint, value)| {
+        .map(|value| {
             cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder(hint);
+                let mut input = InputState::new(window, cx);
                 input.set_value(value.unwrap_or_default(), window, cx);
                 input
             })
         });
-        let worktree_branch = cx.new(|cx| InputState::new(window, cx).placeholder("Nova branch"));
-        let worktree_name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Nome do workspace (opcional)"));
-        let worktree_base =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Branch base ou commit"));
+        let worktree_branch = cx.new(|cx| InputState::new(window, cx));
+        let worktree_name = cx.new(|cx| InputState::new(window, cx));
+        let worktree_base = cx.new(|cx| InputState::new(window, cx));
         worktree_base.update(cx, |input, cx| input.set_value("HEAD", window, cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar agentes"));
-        let history_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
-        let settings_search = cx.new(|cx| {
-            let language = crate::i18n::Language::resolve(layout.language);
-            InputState::new(window, cx).placeholder(crate::i18n::translate(language, "searchSettings", None))
-        });
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let history_search = cx.new(|cx| InputState::new(window, cx));
+        let settings_search = cx.new(|cx| InputState::new(window, cx));
         let mut new_zoom_input = || {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).validate(|value, _| {
@@ -344,7 +321,6 @@ impl Workspace {
         let selected_project = layout
             .selected_project
             .filter(|id| projects.iter().any(|project| project.id == *id));
-        let language = crate::i18n::Language::resolve(layout.language);
         let entity = cx.new(|cx| {
             cx.observe(&history_search, |_, _, cx| cx.notify()).detach();
             cx.observe(&settings_search, |_, _, cx| cx.notify())
@@ -429,15 +405,14 @@ impl Workspace {
                 tabs,
                 active,
                 agents: Default::default(),
-                snippet_name: cx.new(|cx| InputState::new(window, cx).placeholder(crate::i18n::message!(language, "snippetName"))),
+                snippet_name: cx.new(|cx| InputState::new(window, cx)),
                 snippet_text: cx.new(|cx| {
                     TextareaState::new(window, cx)
-                        .placeholder(crate::i18n::message!(language, "commandOrPrompt"))
                         .auto_grow(2, 6)
                 }),
                 snippet_project_only: false,
                 terminal_find: cx
-                    .new(|cx| InputState::new(window, cx).placeholder("Buscar no terminal")),
+                    .new(|cx| InputState::new(window, cx)),
                 terminal_find_target: None,
                 terminal_find_case: false,
                 terminal_find_regex: false,
@@ -455,6 +430,7 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
+            this.update_input_placeholders(window, cx);
             for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
                 let input = this.zoom_input(surface).clone();
                 let current = this.zoom_percent(surface, cx);
