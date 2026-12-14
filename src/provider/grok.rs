@@ -212,6 +212,7 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(parse_identity(&output.stdout)?, LoginState::LoggedOut);
         let request = SessionRequest {
+            permission_mode: Default::default(),
             account: &account,
             conversation: None,
             checkout: Some(CheckoutRequest {
@@ -259,6 +260,7 @@ mod tests {
         let start = |conversation| {
             Grok.start_session(
                 SessionRequest {
+                    permission_mode: Default::default(),
                     account: &account,
                     conversation,
                     checkout: Some(CheckoutRequest {

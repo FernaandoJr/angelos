@@ -525,6 +525,7 @@ mod tests {
         for home in [first.path(), second.path()] {
             let session = ClaudeAdapter.start_session(
                 SessionRequest {
+                    permission_mode: Default::default(),
                     account: &account(home),
                     conversation: None,
                     checkout: Some(CheckoutRequest {
@@ -552,6 +553,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let account = account(home.path());
         let request = || SessionRequest {
+            permission_mode: Default::default(),
             account: &account,
             conversation: None,
             checkout: None,

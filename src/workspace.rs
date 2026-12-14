@@ -1223,6 +1223,7 @@ impl Workspace {
         let Some(account) = self.agent(id).cloned() else {
             return;
         };
+        let permission_mode = self.layout.agent_permission_mode;
         let binding = self
             .layout
             .active_checkouts
@@ -1251,11 +1252,11 @@ impl Workspace {
                             let guard = project.session_guard(&crate::platform::data_dir()?)?;
                             let path = project.resolve_checkout(project.current_checkout(&session.path))?;
                             let previous = project.previous_checkout_paths(&path);
-                            let mut live = start_agent(&account, thread.as_deref(), Some((&path, session.id, previous)))?;
+                            let mut live = start_agent(&account, thread.as_deref(), Some((&path, session.id, previous)), permission_mode)?;
                             live.hold_checkout(guard);
                             Ok(live)
                         } else {
-                            start_agent(&account, thread.as_deref(), None)
+                            start_agent(&account, thread.as_deref(), None, permission_mode)
                         }
                     })
                     .await;
@@ -3609,9 +3610,11 @@ fn start_agent(
     account: &Account,
     thread: Option<&str>,
     checkout: Option<(&std::path::Path, Uuid, &[PathBuf])>,
+    permission_mode: accounts::AgentPermissionMode,
 ) -> io::Result<Box<dyn AgentSession>> {
     provider::registry().start_session(provider::SessionRequest {
         account,
+        permission_mode,
         conversation: thread,
         checkout: checkout.map(|(path, id, previous)| provider::CheckoutRequest {
             path,

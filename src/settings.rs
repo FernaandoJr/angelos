@@ -9,7 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::{prelude::FluentBuilder, *};
 
 use crate::{
-    accounts::UsageDisplay,
+    accounts::{AgentPermissionMode, UsageDisplay},
     i18n::{Language, UiError, translate},
     theme::{BORDER, CANVAS, CHROME, ERROR, MUTED, SURFACE, TEXT, spacing},
     updates::{self, UpdateCheck, UpdateCheckSource},
@@ -21,6 +21,7 @@ pub(crate) enum SettingsPage {
     LocalProfile,
     General,
     Providers,
+    Permissions,
     Appearance,
     Shortcuts,
     Terminal,
@@ -36,6 +37,7 @@ impl SettingsPage {
             Self::LocalProfile => "profile",
             Self::General => "general",
             Self::Providers => "providers",
+            Self::Permissions => "permissions",
             Self::Appearance => "appearance",
             Self::Shortcuts => "shortcuts",
             Self::Terminal => "terminal",
@@ -50,11 +52,10 @@ impl SettingsPage {
 const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
     (
         "agents",
-        &[(
-            SettingsPage::Providers,
-            LucideIcon::Plug,
-            "providerSearch",
-        )],
+        &[
+            (SettingsPage::Providers, LucideIcon::Plug, "providerSearch"),
+            (SettingsPage::Permissions, LucideIcon::Shield, "permissionsSearch"),
+        ],
     ),
     (
         "application",
@@ -1418,6 +1419,44 @@ impl Workspace {
         let language = Language::resolve(self.layout.language);
         match page {
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
+            SettingsPage::Permissions => section(translate(language, "permissions", None))
+                .child(
+                    setting_row(
+                        translate(language, "codexPermissionMode", None),
+                        translate(language, "codexPermissionModeHelp", None),
+                    )
+                    .child(div().flex().flex_wrap().gap_1().children(
+                        [
+                            ("codexPermissionAsk", AgentPermissionMode::Ask),
+                            ("codexPermissionYolo", AgentPermissionMode::Yolo),
+                        ]
+                        .into_iter()
+                        .map(|(label, mode)| {
+                            crate::ui::action_button(label)
+                                .label(translate(language, label, None))
+                                .small()
+                                .ghost()
+                                .selected(self.layout.agent_permission_mode == mode)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.layout.agent_permission_mode != mode {
+                                        this.layout.agent_permission_mode = mode;
+                                        this.persist(cx);
+                                        crate::diagnostics::event(
+                                            "workspace.permissions.changed",
+                                            serde_json::json!({"mode": mode}),
+                                        );
+                                    }
+                                }))
+                        }),
+                    )),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(MUTED))
+                        .child(translate(language, "codexPermissionYoloHelp", None)),
+                )
+                .into_any_element(),
             SettingsPage::History => self.history_view(cx).into_any_element(),
             SettingsPage::Notifications => section(crate::i18n::message!(language, "delegations"))
                 .child(

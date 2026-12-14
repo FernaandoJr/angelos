@@ -33,6 +33,14 @@ pub(crate) enum UsageDisplay {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub(crate) enum AgentPermissionMode {
+    #[default]
+    Ask,
+    Yolo,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum TerminalLinkClick {
     #[default]
     Menu,
@@ -45,6 +53,7 @@ pub(crate) enum TerminalLinkClick {
 pub struct WorkspaceState {
     #[serde(deserialize_with = "crate::i18n::deserialize_language_preference")]
     pub(crate) language: Option<crate::i18n::Language>,
+    pub(crate) agent_permission_mode: AgentPermissionMode,
     pub(crate) automatic_usage_windows: std::collections::HashMap<AccountId, u64>,
     pub(crate) usage_window_targets: std::collections::HashMap<AccountId, u16>,
     pub(crate) local_profile_name: String,
@@ -118,7 +127,10 @@ pub(crate) fn saved_language() -> Option<crate::i18n::Language> {
 fn read_workspace_state(root: &Path) -> io::Result<WorkspaceState> {
     match fs::read(root.join("workspace.json")) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(WorkspaceState::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(WorkspaceState {
+            agent_permission_mode: AgentPermissionMode::Yolo,
+            ..WorkspaceState::default()
+        }),
         Err(error) => Err(error),
     }
 }
@@ -457,6 +469,24 @@ mod tests {
     }
 
     #[test]
+    fn defaults_new_installations_to_yolo_and_preserves_the_legacy_approval_default()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let fresh = load_workspace_from(root.path(), &[])?;
+        assert_eq!(fresh.agent_permission_mode, AgentPermissionMode::Yolo);
+
+        let layout = root.path().join("workspace.json");
+        write_atomic(&layout, b"{}")?;
+        let legacy = load_workspace_from(root.path(), &[])?;
+        assert_eq!(legacy.agent_permission_mode, AgentPermissionMode::Ask);
+
+        write_atomic(&layout, &serde_json::to_vec(&fresh)?)?;
+        let restored = load_workspace_from(root.path(), &[])?;
+        assert_eq!(restored.agent_permission_mode, AgentPermissionMode::Yolo);
+        Ok(())
+    }
+
+    #[test]
     fn restores_workspace_after_rename_and_removes_stale_tabs() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         legacy_account(root.path(), "first", "First", true)?;
@@ -471,6 +501,7 @@ mod tests {
         };
         let state = WorkspaceState {
             language: Some(crate::i18n::Language::French),
+            agent_permission_mode: AgentPermissionMode::Ask,
             automatic_usage_windows: Default::default(),
             usage_window_targets: Default::default(),
             local_profile_name: "Alex".into(),

@@ -612,3 +612,11 @@ terminalImageFailed = 画像を準備できませんでした。
 terminalInputFailed = 入力を端末に送信できませんでした。
 chatTerminalCommand = ターミナル・{ $command }
 terminalPreviewSuccess = テスト結果: 合格
+
+permissions = 権限
+permissionsSearch = codex 権限 yolo 承認 サンドボックス フルアクセス
+codexPermissionMode = Codex の権限モード
+codexPermissionModeHelp = Codex セッションを開くときや開き直すときに適用します。
+codexPermissionAsk = 承認を求める
+codexPermissionYolo = フルアクセス (YOLO)
+codexPermissionYoloHelp = YOLO モードでは、Codex は承認を求めず、プロセスに許可されたファイルとネットワークにアクセスしてコマンドを実行します。

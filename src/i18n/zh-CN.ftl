@@ -612,3 +612,11 @@ terminalImageFailed = 无法准备图像。
 terminalInputFailed = 无法将输入发送到终端。
 chatTerminalCommand = 端子·{ $command }
 terminalPreviewSuccess = 测试结果：通过
+
+permissions = 权限
+permissionsSearch = codex 权限 yolo 审批 沙盒 完全访问
+codexPermissionMode = Codex 权限模式
+codexPermissionModeHelp = 打开或重新打开 Codex 会话时生效。
+codexPermissionAsk = 请求批准
+codexPermissionYolo = 完全访问 (YOLO)
+codexPermissionYoloHelp = 在 YOLO 模式下，Codex 无需批准即可执行命令，并使用进程可用的文件和网络访问权限。

@@ -386,6 +386,7 @@ mod tests {
         )?;
         let session = start_managed_session(
             SessionRequest {
+                permission_mode: Default::default(),
                 account: &profile,
                 conversation: None,
                 checkout: Some(CheckoutRequest {
@@ -561,6 +562,7 @@ mod tests {
         let start = |account, conversation| {
             OpenCode.start_session(
                 SessionRequest {
+                    permission_mode: Default::default(),
                     account,
                     conversation,
                     checkout: Some(CheckoutRequest {

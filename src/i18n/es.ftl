@@ -624,3 +624,11 @@ terminalImageFailed = No se pudo preparar la imagen.
 terminalInputFailed = No se pudo enviar la entrada al terminal.
 chatTerminalCommand = Terminal · { $command }
 terminalPreviewSuccess = Resultado de la prueba: correcto
+
+permissions = Permisos
+permissionsSearch = codex permisos yolo aprobación aislamiento acceso total
+codexPermissionMode = Modo de permisos de Codex
+codexPermissionModeHelp = Se aplica al abrir o reabrir una sesión de Codex.
+codexPermissionAsk = Pedir aprobación
+codexPermissionYolo = Acceso total (YOLO)
+codexPermissionYoloHelp = En el modo YOLO, Codex ejecuta comandos sin aprobación, con el acceso a archivos y red del proceso.

@@ -246,6 +246,7 @@ mod tests {
         let start = |account, conversation| {
             Copilot.start_session(
                 SessionRequest {
+                    permission_mode: Default::default(),
                     account,
                     conversation,
                     checkout: Some(CheckoutRequest {

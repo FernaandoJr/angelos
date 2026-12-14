@@ -632,3 +632,11 @@ terminalImageFailed = Не удалось подготовить изображ�
 terminalInputFailed = Не удалось отправить ввод на терминал.
 chatTerminalCommand = Терминал · { $command }
 terminalPreviewSuccess = Результат теста: пройден
+
+permissions = Разрешения
+permissionsSearch = codex разрешения yolo подтверждение песочница полный доступ
+codexPermissionMode = Режим разрешений Codex
+codexPermissionModeHelp = Применяется при открытии или повторном открытии сеанса Codex.
+codexPermissionAsk = Запрашивать подтверждение
+codexPermissionYolo = Полный доступ (YOLO)
+codexPermissionYoloHelp = В режиме YOLO Codex выполняет команды без подтверждения с доступом к файлам и сети, доступным процессу.

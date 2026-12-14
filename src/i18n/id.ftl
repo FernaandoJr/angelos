@@ -612,3 +612,11 @@ terminalImageFailed = Tidak dapat menyiapkan gambar.
 terminalInputFailed = Tidak dapat mengirim masukan ke terminal.
 chatTerminalCommand = Terminal · { $command }
 terminalPreviewSuccess = Hasil tes: lulus
+
+permissions = Izin
+permissionsSearch = codex izin yolo persetujuan sandbox akses penuh
+codexPermissionMode = Mode izin Codex
+codexPermissionModeHelp = Berlaku saat membuka atau membuka kembali sesi Codex.
+codexPermissionAsk = Minta persetujuan
+codexPermissionYolo = Akses penuh (YOLO)
+codexPermissionYoloHelp = Dalam mode YOLO, Codex menjalankan perintah tanpa persetujuan dengan akses berkas dan jaringan yang dimiliki proses.

@@ -624,3 +624,11 @@ terminalImageFailed = Das Bild konnte nicht vorbereitet werden.
 terminalInputFailed = Die Eingabe konnte nicht an das Terminal gesendet werden.
 chatTerminalCommand = Terminal · { $command }
 terminalPreviewSuccess = Testergebnis: bestanden
+
+permissions = Berechtigungen
+permissionsSearch = codex berechtigungen yolo genehmigung sandbox vollzugriff
+codexPermissionMode = Codex-Berechtigungsmodus
+codexPermissionModeHelp = Gilt beim Öffnen oder erneuten Öffnen einer Codex-Sitzung.
+codexPermissionAsk = Genehmigung anfordern
+codexPermissionYolo = Vollzugriff (YOLO)
+codexPermissionYoloHelp = Im YOLO-Modus führt Codex Befehle ohne Genehmigung aus und nutzt den Datei- und Netzwerkzugriff des Prozesses.
