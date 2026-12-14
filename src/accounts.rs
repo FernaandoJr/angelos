@@ -127,6 +127,10 @@ fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<Workspac
             .map(|account| account.id.clone()),
     );
     state.active = state.active.filter(|id| state.tabs.contains(id));
+    state.automatic_usage_windows.retain(|id, _| exists(id));
+    state.usage_window_targets.retain(|id, _| exists(id));
+    state.active_checkouts.retain(|id, _| exists(id));
+    state.checkout_sessions.retain(|session| exists(&session.account));
     Ok(state)
 }
 
@@ -198,6 +202,48 @@ pub fn rename_account(account: &Account, name: &str) -> io::Result<Account> {
     };
     save_account(&updated)?;
     Ok(updated)
+}
+
+pub(crate) fn delete_account(account: &Account) -> io::Result<()> {
+    delete_account_in(&root()?, account)
+}
+
+fn delete_account_in(root: &Path, account: &Account) -> io::Result<()> {
+    let root = root.canonicalize()?;
+    let home = match account.home.canonicalize() {
+        Ok(home) => home,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if home.parent() != Some(root.as_path()) || account_id(&home)? != account.id {
+        return Err(io::Error::other("A pasta do perfil está fora do diretório de contas."));
+    }
+    fs::remove_dir_all(home)
+}
+
+#[test]
+fn deleting_a_profile_removes_its_data_and_preserves_other_directories() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let outside = tempfile::tempdir()?;
+    let home = root.path().join("test-profile");
+    let sibling = root.path().join("other-profile");
+    fs::create_dir_all(home.join("sessions"))?;
+    fs::create_dir(&sibling)?;
+    fs::write(home.join("sessions/history.json"), "{}")?;
+    let mut account = Account {
+        id: "test-profile".to_owned(),
+        name: "Test profile".to_owned(),
+        home,
+        pinned: false,
+        provider: ProviderId::default(),
+    };
+    delete_account_in(root.path(), &account)?;
+    assert!(!account.home.exists());
+    assert!(sibling.is_dir());
+    account.home = outside.path().to_owned();
+    assert!(delete_account_in(root.path(), &account).is_err());
+    assert!(outside.path().is_dir());
+    Ok(())
 }
 
 fn save_account(account: &Account) -> io::Result<()> {

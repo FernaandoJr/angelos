@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path};
 
-use chrono::{DateTime, Local, NaiveTime, TimeDelta, TimeZone, Timelike};
+use chrono::{DateTime, NaiveTime, TimeDelta, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 
 use crate::{accounts, diagnostics, usage};
@@ -162,12 +162,6 @@ pub(crate) fn check_scheduled(
         }),
     );
     Ok(records)
-}
-
-pub(crate) fn local_slot(slot: u64) -> String {
-    DateTime::from_timestamp(slot as i64, 0)
-        .map(|time| time.with_timezone(&Local).format("%d/%m %H:%M").to_string())
-        .unwrap_or_default()
 }
 
 pub(crate) fn run_due(

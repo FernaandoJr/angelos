@@ -352,6 +352,10 @@ pub trait ProviderAdapter: Send + Sync {
         Err(self.unsupported(Capability::ResumeConversation).into())
     }
 
+    fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
+        self.usage().map_or(Ok(None), |source| source.identity(home))
+    }
+
     fn usage(&self) -> Option<&dyn UsageSource> {
         None
     }

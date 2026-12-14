@@ -175,13 +175,28 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState> {
+        parse_login_state(&self.auth_status(home)?)
+    }
+
+    fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
+        let status: serde_json::Value = serde_json::from_slice(&self.auth_status(home)?)?;
+        Ok(status["email"].as_str()
+            .filter(|email| status["loggedIn"] == true && !email.trim().is_empty())
+            .map(|email| AccountIdentity {
+                email: email.to_owned(),
+                plan_type: status["subscriptionType"].as_str().map(str::to_owned),
+            }))
+    }
+}
+
+impl ClaudeAdapter {
+    fn auth_status(&self, home: &Path) -> io::Result<Vec<u8>> {
         let mut command = profile_command(&self.locate()?, home);
-        // The CLI exits non-zero when logged out but still prints the JSON.
         let (_, output) = cli_output::capture(
             command.args(["auth", "status", "--json"]),
             std::time::Duration::from_secs(15),
         )?;
-        parse_login_state(&output)
+        Ok(output)
     }
 }
 

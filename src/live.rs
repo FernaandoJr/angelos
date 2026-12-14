@@ -1132,8 +1132,16 @@ fn live_endpoint(home: &Path) -> io::Result<Endpoint> {
 }
 
 pub(crate) fn read_account_identity(home: &Path) -> io::Result<Option<crate::usage::AccountIdentity>> {
-    let endpoint = live_endpoint(home)?;
-    let mut rpc = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(2))?;
+    if let Ok(endpoint) = live_endpoint(home)
+        && let Ok(mut rpc) = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(2))
+        && let Ok(identity) = account_identity(&mut rpc)
+    {
+        return Ok(identity);
+    }
+    with_profile_server(home, Duration::from_secs(8), account_identity)
+}
+
+fn account_identity(rpc: &mut Rpc<'_>) -> io::Result<Option<crate::usage::AccountIdentity>> {
     let response = rpc.call("account/read", json!({"refreshToken": false}))?;
     let account = &response["account"];
     if account["type"] != "chatgpt" {

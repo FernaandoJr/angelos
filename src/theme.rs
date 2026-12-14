@@ -38,6 +38,7 @@ pub(crate) fn install(cx: &mut App) {
     theme.popover = rgb(SURFACE).into();
     theme.popover_foreground = theme.foreground;
     theme.primary = rgb(PRIMARY).into();
+    theme.tokens.primary = theme.primary.into();
     theme.primary_foreground = rgb(0xffffff).into();
     theme.primary_hover = rgb(0x2f60d9).into();
     theme.primary_active = rgb(0x2956c1).into();
