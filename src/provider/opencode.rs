@@ -48,13 +48,13 @@ impl ProviderAdapter for OpenCode {
             Capability::ResumeConversation | Capability::McpTools | Capability::Usage => {
                 Support::Supported
             }
-            Capability::SignIn => Support::Unsupported("configure sua conta com /connect na CLI"),
+            Capability::SignIn => Support::Unsupported("opencodeConnect"),
             Capability::AutomaticUsageWindow => {
-                Support::Unsupported("o Angelos ainda não verifica os limites do OpenCode")
+                Support::Unsupported("opencodeNoUsage")
             }
             Capability::Delegation => Support::Supported,
             Capability::Activity | Capability::ListConversations => {
-                Support::Unsupported("o histórico está disponível na CLI")
+                Support::Unsupported("opencodeHistoryInCli")
             }
         }
     }

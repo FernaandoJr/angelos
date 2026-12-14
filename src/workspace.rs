@@ -1847,7 +1847,7 @@ impl Workspace {
         let mut command = match command {
             Ok(command) => command,
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.error = Some(error.localized(crate::i18n::Language::resolve(self.layout.language)));
                 self.browser_logins.insert(id.clone(), Some(false));
                 cx.notify();
                 return;

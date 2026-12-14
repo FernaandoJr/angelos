@@ -71,7 +71,7 @@ impl ProviderAdapter for Copilot {
             | Capability::ResumeConversation
             | Capability::McpTools
             | Capability::Usage => Support::Supported,
-            _ => Support::Unsupported("este recurso ainda está em validação no Copilot"),
+            _ => Support::Unsupported("copilotFeaturePending"),
         }
     }
 

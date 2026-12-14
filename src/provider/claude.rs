@@ -32,11 +32,9 @@ const AMBIENT_AUTH: &[&str] = &[
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-const NO_USAGE: &str =
-    "a CLI do Claude Code não expõe limites de uso em um formato legível por máquina";
-const NO_HISTORY: &str = "a CLI do Claude Code não lista conversas em um formato estável; o Angelos retoma a conversa que ele mesmo registrou";
-const NO_INBOUND: &str =
-    "a sessão interativa do Claude Code não oferece um canal de entrada habilitado no Angelos";
+const NO_USAGE: &str = "claudeNoUsage";
+const NO_HISTORY: &str = "claudeNoHistory";
+const NO_INBOUND: &str = "claudeNoInbound";
 
 pub(crate) struct ClaudeAdapter;
 

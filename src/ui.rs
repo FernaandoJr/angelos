@@ -2044,7 +2044,7 @@ impl Workspace {
                             Support::Unsupported(reason) => (
                                 LucideIcon::Minus,
                                 MUTED,
-                                format!("{}: {reason}", crate::i18n::translate(language, capability.label_key(), None)),
+                                format!("{} · {}", crate::i18n::translate(language, capability.label_key(), None), crate::i18n::translate(language, reason, None)),
                             ),
                         };
                         div()
@@ -2132,7 +2132,7 @@ impl Workspace {
                     .border_1()
                     .border_color(rgb(BORDER))
                     .child(format!("{} · {}", account.name, account.provider))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(reason.to_string()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(reason.localized(language)))
             }))
     }
 

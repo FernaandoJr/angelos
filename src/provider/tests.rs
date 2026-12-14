@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn provider_capabilities_and_reasons_resolve_in_each_locale() {
+    use crate::i18n::{Language, translate};
+
+    for language in Language::ALL {
+        for adapter in registry().adapters() {
+            let description = adapter.description_key();
+            assert_ne!(translate(language, description, None), description);
+            for capability in Capability::ALL {
+                let label = capability.label_key();
+                assert_ne!(translate(language, label, None), label);
+                if let Support::Unsupported(reason) = adapter.support(capability) {
+                    let explanation = translate(language, reason, None);
+                    assert_ne!(explanation, reason);
+                    assert!(adapter.unsupported(capability).localized(language).contains(&explanation));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn legacy_provider_ids_default_to_codex_and_unknown_ids_round_trip() {
     assert_eq!(ProviderId::default(), ProviderId::CODEX);
     let unknown: ProviderId = serde_json::from_str("\"future\"").unwrap();
@@ -146,7 +167,7 @@ mod fake_provider {
                 | Capability::ResumeConversation
                 | Capability::Usage
                 | Capability::Delegation => Support::Supported,
-                _ => Support::Unsupported("o provedor de teste não implementa esta ação"),
+                _ => Support::Unsupported("providerActionUnavailable"),
             }
         }
 

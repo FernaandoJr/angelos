@@ -44,9 +44,9 @@ impl ProviderAdapter for Grok {
             | Capability::Usage
             | Capability::McpTools => Support::Supported,
             Capability::AutomaticUsageWindow => {
-                Support::Unsupported("a janela automática do Grok ainda está em validação")
+                Support::Unsupported("grokWindowPending")
             }
-            _ => Support::Unsupported("o conector do Grok ainda não oferece este recurso"),
+            _ => Support::Unsupported("grokFeatureUnavailable"),
         }
     }
 

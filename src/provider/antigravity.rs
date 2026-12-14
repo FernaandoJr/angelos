@@ -36,7 +36,7 @@ impl ProviderAdapter for Antigravity {
             Capability::SignIn | Capability::ResumeConversation | Capability::McpTools => {
                 Support::Supported
             }
-            _ => Support::Unsupported("este recurso ainda está em validação no Antigravity"),
+            _ => Support::Unsupported("antigravityFeaturePending"),
         }
     }
 
