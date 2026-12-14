@@ -18,6 +18,8 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 
 ## Verification
 
+- Linux desktop smoke test under Xvfb with temporary app data. Opened a shell tab, printed a marker, switched from the system English locale to French in Appearance, then returned to the shell. The translated settings and workspace labels appeared immediately. The previous output stayed visible and a second command ran in the same tab. This check exercised a shell, with provider session verification still pending.
+
 - Exercise system-default selection, unsupported locale fallback, and restart persistence for each explicit language.
 - Switch languages with open tabs and a live agent. Verify that tab identity, terminal state, and provider session IDs survive.
 - Review provider settings, account dialogs, workspace creation, usage, and errors in every language on Windows and Linux. Check long French labels, Brazilian Portuguese accents, and singular and plural cases.
