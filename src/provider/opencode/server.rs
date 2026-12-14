@@ -77,7 +77,7 @@ impl Server {
                 let _ = io::copy(&mut stream, &mut io::sink());
             })?;
         let address = receiver.recv_timeout(STARTUP_TIMEOUT).map_err(|_| {
-            io::Error::new(io::ErrorKind::TimedOut, "O servidor OpenCode não iniciou.")
+            crate::i18n::io_message(io::ErrorKind::TimedOut, "opencodeStartupTimeout")
         })??;
         server.url = format!("http://{address}");
         #[derive(Deserialize)]
@@ -87,10 +87,7 @@ impl Server {
         }
         let health: HealthResponse = server.request("/global/health", false)?;
         if !health.healthy || !semver::Version::parse(&health.version).is_ok_and(|v| v.major == 1) {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Este conector requer OpenCode 1.x.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "opencodeVersionRequired"));
         }
         Ok(server)
     }
@@ -104,10 +101,7 @@ impl Server {
         let session: Session = match saved {
             Some(id) if valid_session(id) => self.request(&format!("/session/{id}"), false)?,
             Some(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "ID de conversa do OpenCode inválido.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "opencodeInvalidConversation"));
             }
             None => self.request("/session", true)?,
         };
@@ -115,10 +109,7 @@ impl Server {
             || saved.is_some_and(|id| id != session.id)
             || session.directory.canonicalize()? != cwd.canonicalize()?
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "O OpenCode retornou outra conversa.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "opencodeUnexpectedConversation"));
         }
         Ok((session.id, session.directory))
     }
@@ -149,10 +140,7 @@ fn server_address(line: &str) -> io::Result<SocketAddrV4> {
         .and_then(|address| address.parse::<SocketAddrV4>().ok())
         .filter(|address| address.ip().is_loopback() && address.port() != 0)
         .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Endereço local do OpenCode inválido.",
-            )
+            crate::i18n::io_message(io::ErrorKind::InvalidData, "opencodeInvalidAddress")
         })
 }
 
