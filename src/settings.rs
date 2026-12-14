@@ -122,17 +122,11 @@ fn matches_settings_search(
 }
 
 fn fold(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .map(|ch| match ch {
-            'á' | 'à' | 'ã' | 'â' => 'a',
-            'é' | 'ê' => 'e',
-            'í' => 'i',
-            'ó' | 'õ' | 'ô' => 'o',
-            'ú' => 'u',
-            'ç' => 'c',
-            _ => ch,
-        })
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+    text.nfd()
+        .filter(|character| !is_combining_mark(*character))
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
@@ -1818,11 +1812,16 @@ mod tests {
     }
 
     #[test]
-    fn accent_free_search_matches_portuguese_settings() {
-        assert_eq!(
-            super::fold("Configurações e Aparência"),
-            "configuracoes e aparencia"
-        );
+    fn accent_free_search_matches_supported_languages() {
+        for (original, expected) in [
+            ("Configurações e Aparência", "configuracoes e aparencia"),
+            ("Fenêtre et accès", "fenetre et acces"),
+            ("Priorità e più", "priorita e piu"),
+            ("Configuración en español", "configuracion en espanol"),
+            ("Re\u{301}glages", "reglages"),
+        ] {
+            assert_eq!(super::fold(original), expected);
+        }
     }
 }
 
