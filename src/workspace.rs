@@ -1771,6 +1771,10 @@ impl Workspace {
                                 Notification::info(crate::i18n::message!(language, "versionAvailable", version = release.tag_name.as_str()))
                                 .title(crate::i18n::message!(language, "angelosUpdate"))
                                 .action(move |_, _, cx| {
+                                    let language = workspace
+                                        .upgrade()
+                                        .map(|entity| crate::i18n::Language::resolve(entity.read(cx).layout.language))
+                                        .unwrap_or(language);
                                     let workspace = workspace.clone();
                                     crate::ui::action_button("view-available-update")
                                         .label(crate::i18n::message!(language, "viewUpdate"))
