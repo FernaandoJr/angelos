@@ -1,3 +1,4 @@
+use crate::i18n::{Language, message};
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable,
@@ -8,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::{
-    accounts::{self, Account, UsageDisplay},
+    accounts::{Account, UsageDisplay},
     provider::{self, Capability, ProviderId},
     theme::{BORDER, ERROR, MUTED, SELECTED, SUCCESS, TEXT, WARNING, spacing},
     usage::{LimitWindow, TokenUsage},
@@ -24,6 +25,7 @@ impl Workspace {
     }
 
     pub(crate) fn usage_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         let display = self.layout.usage_display;
         let account = self.usage_account();
         let usage = account.and_then(|account| self.usage.get(&account.id));
@@ -35,30 +37,34 @@ impl Workspace {
         });
         let percentage = tightest.map_or_else(
             || "—".to_owned(),
-            |window| format!("{}%", display.percent(window.used_percent)),
+            |window| {
+                message!(
+                    language,
+                    "quotaPercent",
+                    value = display.percent(window.used_percent)
+                )
+            },
         );
         let tooltip = account.map_or_else(
-            || "Uso dos agentes".to_owned(),
+            || message!(language, "agentUsage"),
             |account| {
                 let name = provider::display_name(&account.provider);
-                if limits.is_none()
+                let detail = if limits.is_none()
                     && let Some(tokens) = usage.and_then(|usage| usage.tokens.as_ref())
                 {
-                    return format!(
-                        "{name} · {} · {} tokens na conversa",
-                        account.name, tokens.total.total_tokens
-                    );
-                }
-                if provider::registry().supports(&account.provider, Capability::Usage) {
-                    format!(
-                        "{name} · {} · {} {}",
-                        account.name,
-                        display.label(),
-                        percentage
+                    message!(language, "tokenCount", count = tokens.total.total_tokens)
+                } else if provider::registry().supports(&account.provider, Capability::Usage) {
+                    message!(
+                        language, "usagePercentageDetail",
+                        mode = display.label(language), percentage = percentage.as_str(),
                     )
                 } else {
-                    format!("{name} · {} · Uso indisponível", account.name)
-                }
+                    message!(language, "usageUnavailable")
+                };
+                message!(
+                    language, "accountUsageTooltip",
+                    provider = name, account = account.name.as_str(), detail = detail,
+                )
             },
         );
         let title = crate::ui::action_button("usage-button")
@@ -68,7 +74,7 @@ impl Workspace {
             .p_0()
             .px(spacing::CONTROL_INSET)
             .h(crate::theme::ui_rem(20.))
-            .accessibility_label("Uso e contas dos agentes")
+            .accessibility_label(message!(language, "agentUsageAndAccounts"))
             .tooltip(tooltip)
             .child(
                 div()
@@ -76,7 +82,7 @@ impl Workspace {
                     .items_center()
                     .gap_1()
                     .text_size(crate::theme::ui_rem(11.))
-                    .child(div().text_color(rgb(MUTED)).child(display.label()))
+                    .child(div().text_color(rgb(MUTED)).child(display.label(language)))
                     .child(usage_icon(account.map(|account| &account.provider)))
                     .child(
                         div()
@@ -111,17 +117,18 @@ impl Workspace {
     }
 
     fn usage_refresh_button(&self, workspace: WeakEntity<Self>, id: &'static str) -> Button {
+        let language = Language::resolve(self.layout.language);
         crate::ui::action_button(id)
             .ghost()
             .small()
             .compact()
             .h(crate::theme::ui_rem(20.))
             .icon(Icon::default().path(LucideIcon::RefreshCw.asset_path()))
-            .accessibility_label("Atualizar uso")
+            .accessibility_label(message!(language, "refreshUsage"))
             .tooltip(if self.usage_refreshing {
-                "Atualizando uso…"
+                message!(language, "refreshingUsage")
             } else {
-                "Atualizar uso"
+                message!(language, "refreshUsage")
             })
             .disabled(self.usage_refreshing)
             .when(self.usage_refreshing, |button| button.cursor_default())
@@ -136,6 +143,7 @@ impl Workspace {
         workspace: WeakEntity<Self>,
         popover: WeakEntity<PopoverState>,
     ) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         let selected = self.usage_account();
         let display = self.layout.usage_display;
         let mode_workspace = workspace.clone();
@@ -154,7 +162,7 @@ impl Workspace {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Uso dos agentes"),
+                            .child(message!(language, "agentUsage")),
                     )
                     .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh"))
                     .child(
@@ -169,7 +177,7 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .gap_1()
-                                    .child(display.label())
+                                    .child(display.label(language))
                                     .child(
                                         Icon::default()
                                             .path(LucideIcon::ArrowUpDown.asset_path())
@@ -177,8 +185,8 @@ impl Workspace {
                                             .text_color(rgb(MUTED)),
                                     ),
                             )
-                            .accessibility_label("Alternar entre uso restante e usado")
-                            .tooltip("Alternar entre restante e usado")
+                            .accessibility_label(message!(language, "toggleUsageDisplay"))
+                            .tooltip(message!(language, "toggleUsageDisplay"))
                             .on_click(move |_, _, cx| {
                                 let _ = mode_workspace.update(cx, |this, cx| {
                                     let display = match this.layout.usage_display {
@@ -186,14 +194,11 @@ impl Workspace {
                                         UsageDisplay::Used => UsageDisplay::Remaining,
                                     };
                                     this.layout.usage_display = display;
-                                    if let Err(error) = accounts::save_workspace(&this.layout) {
-                                        this.error = Some(error.to_string());
-                                    }
+                                    this.persist(cx);
                                     crate::diagnostics::event(
                                         "workspace.usage.display",
                                         serde_json::json!({"display": display}),
                                     );
-                                    cx.notify();
                                 });
                                 let _ = mode_popover.update(cx, |_, cx| cx.notify());
                             }),
@@ -204,7 +209,7 @@ impl Workspace {
                     .p(spacing::CONTROL_INSET)
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("Contas"),
+                    .child(message!(language, "accounts")),
             )
             .child(
                 div()
@@ -228,7 +233,7 @@ impl Workspace {
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_sm()
                                 .text_color(rgb(MUTED))
-                                .child("Nenhum agente configurado"),
+                                .child(message!(language, "noAgentsConfigured")),
                         )
                     }),
             )
@@ -242,8 +247,13 @@ impl Workspace {
                             .ghost()
                             .small()
                             .w_full()
-                            .child(div().w_full().text_left().child("Gerenciar contas…"))
-                            .accessibility_label("Gerenciar contas")
+                            .child(
+                                div()
+                                    .w_full()
+                                    .text_left()
+                                    .child(message!(language, "manageAccounts")),
+                            )
+                            .accessibility_label(message!(language, "manageAccounts"))
                             .on_click(move |_, window, cx| {
                                 let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
                                 let _ = workspace.update(cx, |this, cx| {
@@ -265,6 +275,7 @@ impl Workspace {
         workspace: &WeakEntity<Self>,
         popover: &WeakEntity<PopoverState>,
     ) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         let supported = provider::registry().supports(&account.provider, Capability::Usage);
         let data = self.usage.get(&account.id);
         let limits = data.and_then(|usage| usage.limits.as_ref());
@@ -279,10 +290,10 @@ impl Workspace {
         let plan = identity.and_then(|identity| identity.plan_type.as_deref());
         let caption = match (email, plan) {
             (Some(email), Some(plan)) if !email.eq_ignore_ascii_case(&account.name) => {
-                format!("{email} / {}", plan_label(plan))
+                message!(language, "accountEmailAndPlan", email = email, plan = plan_label(language, plan))
             }
             (Some(email), None) if !email.eq_ignore_ascii_case(&account.name) => email.to_owned(),
-            (_, Some(plan)) => plan_label(plan),
+            (_, Some(plan)) => plan_label(language, plan),
             _ => String::new(),
         };
         let stale = data.is_some_and(|usage| usage.error.is_some())
@@ -366,6 +377,7 @@ impl Workspace {
                     )
                     .when(supported && tokens_without_limits.is_none(), |row| {
                         row.child(usage_window(
+                            language,
                             short,
                             self.usage_now,
                             self.layout.usage_display,
@@ -373,6 +385,7 @@ impl Workspace {
                             short_idle,
                         ))
                         .child(usage_window(
+                            language,
                             windows.get(1).copied(),
                             self.usage_now,
                             self.layout.usage_display,
@@ -381,19 +394,18 @@ impl Workspace {
                         ))
                     })
                     .when_some(tokens_without_limits, |row, tokens| {
-                        row.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(MUTED))
-                                .child(format!("{} tokens", tokens.total.total_tokens)),
-                        )
+                        row.child(div().text_xs().text_color(rgb(MUTED)).child(message!(
+                            language,
+                            "tokenCount",
+                            count = tokens.total.total_tokens
+                        )))
                     })
                     .when(!supported, |row| {
                         row.child(
                             div()
                                 .text_xs()
                                 .text_color(rgb(MUTED))
-                                .child("Uso indisponível"),
+                                .child(message!(language, "usageUnavailable")),
                         )
                     }),
             )
@@ -405,10 +417,10 @@ impl Workspace {
 }
 
 impl UsageDisplay {
-    fn label(self) -> &'static str {
+    fn label(self, language: Language) -> String {
         match self {
-            Self::Remaining => "Restante",
-            Self::Used => "Usado",
+            Self::Remaining => message!(language, "remainingQuota"),
+            Self::Used => message!(language, "usedQuota"),
         }
     }
 
@@ -439,7 +451,11 @@ fn usage_color(used: i32, stale: bool) -> u32 {
 
 const LIMIT_COLUMN: Rems = rems(5.75);
 
-fn plan_label(plan: &str) -> String {
+fn plan_label(language: Language, plan: &str) -> String {
+    if plan.eq_ignore_ascii_case("free") {
+        return message!(language, "freePlan");
+    }
+
     let mut chars = plan.chars();
     match chars.next() {
         Some(initial) => format!("{}{}", initial.to_uppercase(), chars.as_str()),
@@ -448,6 +464,7 @@ fn plan_label(plan: &str) -> String {
 }
 
 fn usage_window(
+    language: Language,
     window: Option<&LimitWindow>,
     now: u64,
     display: UsageDisplay,
@@ -494,16 +511,16 @@ fn usage_window(
                         .text_right()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{percentage}%")),
+                        .child(message!(language, "quotaPercent", value = percentage)),
                 ),
         )
         .when_some(window.resets_at, |column, reset| {
             let caption = if idle {
-                "Sem janela ativa".to_owned()
+                message!(language, "noActiveWindow")
             } else if reset <= now {
-                "Renovando".to_owned()
+                message!(language, "quotaResetting")
             } else {
-                short_duration(reset - now)
+                short_duration(language, reset - now)
             };
             column.child(
                 div()
@@ -514,30 +531,39 @@ fn usage_window(
         })
 }
 
-fn short_duration(seconds: u64) -> String {
+fn short_duration(language: Language, seconds: u64) -> String {
     let minutes = seconds.div_ceil(60);
     let hours = minutes / 60;
     if hours >= 24 {
         let days = hours / 24;
         let hours = hours % 24;
         if hours == 0 {
-            format!("{days}d")
+            message!(language, "shortDays", count = days)
         } else {
-            format!("{days}d {hours}h")
+            message!(
+                language, "shortDaysAndHours",
+                days = days, hours = hours,
+            )
         }
     } else if hours > 0 {
         let minutes = minutes % 60;
         if minutes == 0 {
-            format!("{hours}h")
+            message!(language, "shortHours", count = hours)
         } else {
-            format!("{hours}h {minutes}m")
+            message!(
+                language, "shortHoursAndMinutes",
+                hours = hours, minutes = minutes,
+            )
         }
     } else {
-        format!("{minutes}m")
+        message!(language, "shortMinutes", count = minutes)
     }
 }
 
-pub(crate) fn conversation_tokens(value: Option<&TokenUsage>) -> impl IntoElement {
+pub(crate) fn conversation_tokens(
+    language: Language,
+    value: Option<&TokenUsage>,
+) -> impl IntoElement {
     div()
         .flex()
         .flex_col()
@@ -549,36 +575,42 @@ pub(crate) fn conversation_tokens(value: Option<&TokenUsage>) -> impl IntoElemen
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
-                .child("Tokens da conversa"),
+                .child(message!(language, "conversationTokens")),
         )
         .when_some(value, |panel, usage| {
             let total = &usage.total;
             panel
-                .child(format!(
-                    "{} no total · {} na última medição",
-                    total.total_tokens, usage.last.total_tokens
+                .child(message!(
+                    language,
+                    "tokenTotals",
+                    total = total.total_tokens,
+                    last = usage.last.total_tokens
                 ))
-                .child(div().text_color(rgb(MUTED)).child(format!(
-                    "{} entrada · {} cache",
-                    total.input_tokens, total.cached_input_tokens
+                .child(div().text_color(rgb(MUTED)).child(message!(
+                    language,
+                    "inputTokenTotals",
+                    input = total.input_tokens,
+                    cached = total.cached_input_tokens
                 )))
-                .child(div().text_color(rgb(MUTED)).child(format!(
-                    "{} saída · {} raciocínio",
-                    total.output_tokens, total.reasoning_output_tokens
+                .child(div().text_color(rgb(MUTED)).child(message!(
+                    language,
+                    "outputTokenTotals",
+                    output = total.output_tokens,
+                    reasoning = total.reasoning_output_tokens
                 )))
                 .when_some(usage.model_context_window, |panel, size| {
-                    panel.child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .child(format!("Janela de contexto · {size}")),
-                    )
+                    panel.child(div().text_color(rgb(MUTED)).child(message!(
+                        language,
+                        "contextWindowSize",
+                        size = size
+                    )))
                 })
         })
         .when(value.is_none(), |panel| {
             panel.child(
                 div()
                     .text_color(rgb(MUTED))
-                    .child("Aguardando dados de uso do perfil"),
+                    .child(message!(language, "waitingForProfileUsage")),
             )
         })
 }

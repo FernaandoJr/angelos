@@ -13,6 +13,7 @@ use crate::{
     accounts::{self, Account, AccountId, WorkspaceState},
     automatic_window::{self, CheckRecord},
     chat::Timeline,
+    i18n::UiError,
     live::{self, Conversation},
     provider::{self, AgentSession, Capability, ProviderId},
     settings::SettingsPage,
@@ -21,6 +22,28 @@ use crate::{
 };
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
+
+pub(crate) enum TerminalTitle {
+    Named(String),
+    Shell { key: &'static str, folder: Option<String> },
+}
+
+impl TerminalTitle {
+    pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
+        use crate::i18n::{message, translate};
+
+        match self {
+            Self::Named(name) => name.clone(),
+            Self::Shell { key, folder } => {
+                let shell = translate(language, key, None);
+                match folder {
+                    Some(folder) => message!(language, "terminalInFolder", shell = shell, folder = folder.as_str()),
+                    None => shell,
+                }
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum ZoomSurface {
@@ -93,7 +116,7 @@ pub(crate) enum AgentState {
         turn_status: live::TurnStatus,
         _subscription: Subscription,
     },
-    Failed(String),
+    Failed(UiError),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,8 +128,8 @@ pub(crate) enum Inspector {
 #[derive(Default)]
 pub(crate) struct SessionDetails {
     pub(crate) timeline: Option<Timeline>,
-    pub(crate) error: Option<String>,
-    pub(crate) conversations: Option<Result<Vec<Conversation>, String>>,
+    pub(crate) error: Option<UiError>,
+    pub(crate) conversations: Option<Result<Vec<Conversation>, UiError>>,
     task: Option<Task<()>>,
 }
 
@@ -128,7 +151,7 @@ pub(crate) struct Workspace {
         Uuid,
         crate::projects::Project,
         PathBuf,
-        Option<Result<crate::git::Changes, String>>,
+        Option<Result<crate::git::Changes, crate::i18n::UiError>>,
     )>,
     pub(crate) git_mutating: bool,
     pub(crate) git_panel_open: bool,
@@ -156,14 +179,14 @@ pub(crate) struct Workspace {
         std::collections::HashMap<Uuid, Result<Vec<crate::git::Checkout>, String>>,
     pub(crate) history_search: Entity<InputState>,
     pub(crate) history_loading: bool,
-    pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, String>)>,
+    pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, UiError>)>,
     history_switch_pending: bool,
     pub(crate) settings_page: Option<SettingsPage>,
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
     pub(crate) ui_zoom_input: Entity<InputState>,
     pub(crate) terminal_zoom_input: Entity<InputState>,
-    pub(crate) usage_schedule_error: Option<String>,
+    pub(crate) usage_schedule_error: Option<UiError>,
     pub(crate) expanded_provider_account: Option<AccountId>,
     pub(crate) deleting_provider_account: Option<AccountId>,
     pub(crate) usage_schedule_input: Option<Entity<InputState>>,
@@ -174,10 +197,10 @@ pub(crate) struct Workspace {
     pub(crate) local_profile_email: Entity<InputState>,
     pub(crate) local_profile_photo: Option<std::sync::Arc<Image>>,
     pub(crate) local_profile_photo_pending: bool,
-    pub(crate) local_profile_error: Option<String>,
+    pub(crate) local_profile_error: Option<crate::local_profile::ProfileError>,
     pub(crate) update_check: UpdateCheck,
     pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
-    pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<String>>,
+    pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<Result<ProfileHealth, UiError>>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
     usage_poll_running: bool,
@@ -198,18 +221,18 @@ pub(crate) struct Workspace {
     pub(crate) terminal_find_target: Option<Entity<Terminal>>,
     pub(crate) terminal_find_case: bool,
     pub(crate) terminal_find_regex: bool,
-    pub(crate) terminal_find_error: Option<String>,
+    pub(crate) terminal_find_error: Option<gpui_terminal::FindError>,
     pub(crate) terminal_match: Option<(usize, usize)>,
     pub(crate) split_terminals: Vec<TerminalSplit>,
-    pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, String>)>,
+    pub(crate) terminals: Vec<(Uuid, TerminalTitle, Result<Entity<Terminal>, UiError>)>,
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
     pub(crate) rename_account_name: Entity<InputState>,
     /// Provider chosen for the account being added.
     pub(crate) adding_provider: Option<ProviderId>,
-    pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), String>>,
+    pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), UiError>>,
     pub(crate) installing_cli: std::collections::HashSet<ProviderId>,
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<UiError>,
     pub(crate) focus: FocusHandle,
     pub(crate) narrow_sidebar_open: bool,
 }
@@ -237,27 +260,26 @@ impl Workspace {
         let (accounts, mut layout, error) = match accounts::accounts() {
             Ok(accounts) => match accounts::load_workspace(&accounts) {
                 Ok(layout) => (accounts, layout, None),
-                Err(error) => (accounts, WorkspaceState::default(), Some(error.to_string())),
+                Err(error) => (
+                    accounts,
+                    WorkspaceState::default(),
+                    Some(UiError::context("workspaceLoadFailed", error)),
+                ),
             },
             Err(error) => (
                 Vec::new(),
-                WorkspaceState::default(),
-                Some(error.to_string()),
+                WorkspaceState {
+                    language: accounts::saved_language(),
+                    ..WorkspaceState::default()
+                },
+                Some(UiError::context("accountsLoadFailed", error)),
             ),
         };
-        let account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
-        let rename_account_name = cx.new(|cx| InputState::new(window, cx).placeholder("Nome da conta"));
-        let git_commit_message =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Mensagem do commit"));
-        let clone_inputs = ["URL do repositório", "Nome da pasta"]
-            .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
-        let project_preferences_inputs = [
-            "Nome do projeto",
-            "HEAD",
-            "Pasta padrão do Angelos",
-            "Sem prefixo",
-        ]
-        .map(|placeholder| cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)));
+        let account_name = cx.new(|cx| InputState::new(window, cx));
+        let rename_account_name = cx.new(|cx| InputState::new(window, cx));
+        let git_commit_message = cx.new(|cx| InputState::new(window, cx));
+        let clone_inputs = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
+        let project_preferences_inputs = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
         if let Some(family) = &layout.terminal_font_family
             && !cx.text_system().all_font_names().contains(family)
         {
@@ -265,34 +287,24 @@ impl Workspace {
         }
         let defaults = &layout.project_defaults;
         let default_inputs = [
-            ("HEAD", defaults.base.clone()),
-            (
-                "Pasta do Angelos",
-                defaults
-                    .worktree_root
-                    .as_ref()
-                    .map(|path| path.display().to_string()),
-            ),
-            ("Sem prefixo", defaults.branch_prefix.clone()),
+            defaults.base.clone(),
+            defaults.worktree_root.as_ref().map(|path| path.display().to_string()),
+            defaults.branch_prefix.clone(),
         ]
-        .map(|(hint, value)| {
+        .map(|value| {
             cx.new(|cx| {
-                let mut input = InputState::new(window, cx).placeholder(hint);
+                let mut input = InputState::new(window, cx);
                 input.set_value(value.unwrap_or_default(), window, cx);
                 input
             })
         });
-        let worktree_branch = cx.new(|cx| InputState::new(window, cx).placeholder("Nova branch"));
-        let worktree_name =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Nome do workspace (opcional)"));
-        let worktree_base =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Branch base ou commit"));
+        let worktree_branch = cx.new(|cx| InputState::new(window, cx));
+        let worktree_name = cx.new(|cx| InputState::new(window, cx));
+        let worktree_base = cx.new(|cx| InputState::new(window, cx));
         worktree_base.update(cx, |input, cx| input.set_value("HEAD", window, cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Buscar agentes"));
-        let history_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Buscar conversa ou perfil"));
-        let settings_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Buscar configurações"));
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let history_search = cx.new(|cx| InputState::new(window, cx));
+        let settings_search = cx.new(|cx| InputState::new(window, cx));
         let mut new_zoom_input = || {
             cx.new(|cx| {
                 let mut input = InputState::new(window, cx).validate(|value, _| {
@@ -306,12 +318,12 @@ impl Workspace {
         let ui_zoom_input = new_zoom_input();
         let terminal_zoom_input = new_zoom_input();
         let local_profile_name = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Seu nome");
+            let mut input = InputState::new(window, cx);
             input.set_value(layout.local_profile_name.clone(), window, cx);
             input
         });
         let local_profile_email = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("seu@email.com");
+            let mut input = InputState::new(window, cx);
             input.set_value(layout.local_profile_email.clone(), window, cx);
             input
         });
@@ -423,15 +435,14 @@ impl Workspace {
                 tabs,
                 active,
                 agents: Default::default(),
-                snippet_name: cx.new(|cx| InputState::new(window, cx).placeholder("Nome")),
+                snippet_name: cx.new(|cx| InputState::new(window, cx)),
                 snippet_text: cx.new(|cx| {
                     TextareaState::new(window, cx)
-                        .placeholder("Comando ou prompt")
                         .auto_grow(2, 6)
                 }),
                 snippet_project_only: false,
                 terminal_find: cx
-                    .new(|cx| InputState::new(window, cx).placeholder("Buscar no terminal")),
+                    .new(|cx| InputState::new(window, cx)),
                 terminal_find_target: None,
                 terminal_find_case: false,
                 terminal_find_regex: false,
@@ -449,6 +460,7 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
+            this.update_input_placeholders(window, cx);
             for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
                 let input = this.zoom_input(surface).clone();
                 let current = this.zoom_percent(surface, cx);
@@ -552,7 +564,7 @@ impl Workspace {
                     && let Ok(program) = adapter.locate()
                 {
                     this.open_terminal(
-                        format!("{} {}", adapter.name(), index + 1),
+                        TerminalTitle::Named(format!("{} {}", adapter.name(), index + 1)),
                         adapter.interactive_terminal(home, &program),
                         window,
                         cx,
@@ -567,6 +579,7 @@ impl Workspace {
     }
 
     fn watch_notifications(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        use crate::i18n::{Language, message};
         use gpui_kit::component::{WindowExt, notification::Notification};
         cx.spawn_in(window, async move |this, cx| {
             let mut cursor = crate::delegations::NotificationCursor::default();
@@ -585,16 +598,16 @@ impl Workspace {
                 cursor = next;
                 if let Ok(rows) = result {
                     let _ = this.update_in(cx, |this, window, cx| {
+                        let language = Language::resolve(this.layout.language);
+                        let agent = message!(language, "genericAgent");
                         for row in rows {
-                            let name = row.recipient.as_deref().unwrap_or("agente");
+                            let name = row.recipient.as_deref().unwrap_or(&agent);
                             let note = match row.outcome {
                                 Some(true) if this.layout.notify_delegation_success => {
-                                    Notification::success(format!(
-                                        "Delegação para {name} concluída"
-                                    ))
+                                    Notification::success(message!(language, "delegationCompletedFor", name = name))
                                 }
                                 Some(false) if this.layout.notify_delegation_failure => {
-                                    Notification::error(format!("Delegação para {name} falhou"))
+                                    Notification::error(message!(language, "delegationFailedFor", name = name))
                                 }
                                 _ => continue,
                             };
@@ -607,6 +620,8 @@ impl Workspace {
                     });
                 }
                 let _ = this.update_in(cx, |this, window, cx| {
+                    let language = Language::resolve(this.layout.language);
+                    let agent = message!(language, "genericAgent");
                     for (id, state) in &this.agents {
                         let AgentState::Ready { live, .. } = state else {
                             continue;
@@ -618,10 +633,11 @@ impl Workspace {
                         for kind in approvals {
                             let name = this
                                 .agent(id)
-                                .map_or("Agente", |account| account.name.as_str());
+                                .map_or(agent.as_str(), |account| account.name.as_str());
                             window.push_notification(
-                                Notification::warning(format!(
-                                    "{name} aguarda aprovação de {kind}"
+                                Notification::warning(message!(
+                                    language, "agentAwaitingApproval", name = name,
+                                    kind = crate::i18n::translate(language, kind, None)
                                 )),
                                 cx,
                             );
@@ -999,7 +1015,7 @@ impl Workspace {
                         project
                             .resolve_checkout(&path)
                             .and_then(|checkout| crate::git::changes(&checkout, file.as_deref()))
-                            .map_err(|error| error.to_string())
+                            .map_err(crate::i18n::UiError::from)
                     })
                     .await;
                 last_scan = std::time::Instant::now();
@@ -1056,7 +1072,7 @@ impl Workspace {
             None => None,
         };
         if let Err(error) = accounts::save_workspace(&self.layout) {
-            self.error = Some(error.to_string());
+            self.error = Some(UiError::context("workspaceSaveFailed", error));
         }
         cx.notify();
     }
@@ -1222,7 +1238,7 @@ impl Workspace {
                             .find(|project| project.id == session.project)
                             .map(|project| (project.clone(), session.clone()))
                     })
-                    .ok_or_else(|| io::Error::other("O projeto da conversa está indisponível."))
+                    .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::NotFound, "conversationProjectUnavailable"))
             })
             .transpose();
         let id = id.clone();
@@ -1271,7 +1287,7 @@ impl Workspace {
                             }
                             Err(error) => AgentState::Failed(error),
                         },
-                        Err(error) => AgentState::Failed(error.to_string()),
+                        Err(error) => AgentState::Failed(error.into()),
                     };
                     this.agents.insert(id, state);
                     cx.notify();
@@ -1289,7 +1305,7 @@ impl Workspace {
         };
         let name = self
             .agent(id)
-            .map_or_else(|| "agente".to_owned(), |account| provider::display_name(&account.provider));
+            .map_or_else(|| crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "genericAgent"), |account| provider::display_name(&account.provider));
         let id = id.clone();
         let task = cx.spawn_in(window, {
             let id = id.clone();
@@ -1298,7 +1314,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, _, cx| {
                     this.agents.insert(
                         id,
-                        AgentState::Failed(format!("A sessão do {name} foi encerrada.")),
+                        AgentState::Failed(UiError::with_arg("agentSessionEnded", "name", name)),
                     );
                     cx.notify();
                 });
@@ -1348,7 +1364,7 @@ impl Workspace {
 
     pub(crate) fn open_terminal(
         &mut self,
-        name: String,
+        name: TerminalTitle,
         command: PtyCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1399,7 +1415,7 @@ impl Workspace {
                     guard = Some(activity);
                 }
                 Err(error) => {
-                    self.error = Some(error.to_string());
+                    self.set_io_error(error);
                     cx.notify();
                     return;
                 }
@@ -1418,7 +1434,7 @@ impl Workspace {
                 });
                 self.error = None;
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.error = Some(error.into()),
         }
         cx.notify();
     }
@@ -1644,6 +1660,17 @@ impl Workspace {
             accounts::TerminalLinkClick::Open => gpui_terminal::LinkClick::Open,
             accounts::TerminalLinkClick::Modifier => gpui_terminal::LinkClick::Modifier,
         };
+        let language = crate::i18n::Language::resolve(self.layout.language);
+        style.link_browser_label = crate::i18n::message!(language, "terminalLinkBrowser").into();
+        style.link_modifier_hint = crate::i18n::message!(language, "terminalLinkCtrlClick").into();
+        style.link_copy_label = crate::i18n::message!(language, "terminalLinkCopy").into();
+        style.link_settings_label = crate::i18n::message!(language, "terminalLinkSettings").into();
+        style.paste_requires_protection = crate::i18n::message!(language, "terminalProtectedPasteRequired").into();
+        style.file_path_rejected = crate::i18n::message!(language, "terminalFilePathRejected").into();
+        style.image_limit = crate::i18n::message!(language, "terminalImageLimit").into();
+        style.preparing_image = crate::i18n::message!(language, "terminalPreparingImage").into();
+        style.image_failed = crate::i18n::message!(language, "terminalImageFailed").into();
+        style.input_failed = crate::i18n::message!(language, "terminalInputFailed").into();
         style.clipboard_writes = self.layout.terminal_clipboard_writes;
         style
     }
@@ -1689,35 +1716,28 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         diagnostics::event("workspace.terminal_tab", json!({}));
-        let (label, command) = self.shell_command();
-        let (label, command) = match checkout {
-            Some(path) => {
-                let name = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy();
-                (
-                    format!("{label} · {name}"),
-                    command.cwd(crate::platform::terminal_directory(&path)),
-                )
-            }
-            None => (label.into(), command),
+        let (key, mut command) = self.shell_command();
+        let folder = if let Some(path) = checkout {
+            command = command.cwd(crate::platform::terminal_directory(&path));
+            Some(path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned())
+        } else {
+            None
         };
-        self.open_terminal(label, command, window, cx);
+        self.open_terminal(TerminalTitle::Shell { key, folder }, command, window, cx);
     }
 
     fn shell_command(&self) -> (&'static str, PtyCommand) {
         #[cfg(windows)]
         let (label, command) = if self.layout.terminal_cmd {
-            ("Prompt de Comando", PtyCommand::new("cmd.exe").arg("/Q"))
+            ("commandPromptShell", PtyCommand::new("cmd.exe").arg("/Q"))
         } else {
             (
-                "PowerShell",
+                "powerShellName",
                 PtyCommand::new("powershell.exe").arg("-NoLogo"),
             )
         };
         #[cfg(not(windows))]
-        let (label, command) = ("Terminal", PtyCommand::new(crate::platform::shell()));
+        let (label, command) = ("terminal", PtyCommand::new(crate::platform::shell()));
         (label, command)
     }
 
@@ -1738,6 +1758,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 use gpui_kit::component::{WindowExt, notification::Notification};
 
+                let language = crate::i18n::Language::resolve(this.layout.language);
                 this.update_check = match result {
                     Ok(Some(release)) => {
                         diagnostics::event(
@@ -1747,15 +1768,16 @@ impl Workspace {
                         if source != UpdateCheckSource::Settings {
                             let workspace = cx.weak_entity();
                             window.push_notification(
-                                Notification::info(format!(
-                                    "Versão {} disponível",
-                                    release.tag_name
-                                ))
-                                .title("Atualização do Angelos")
+                                Notification::info(crate::i18n::message!(language, "versionAvailable", version = release.tag_name.as_str()))
+                                .title(crate::i18n::message!(language, "angelosUpdate"))
                                 .action(move |_, _, cx| {
+                                    let language = workspace
+                                        .upgrade()
+                                        .map(|entity| crate::i18n::Language::resolve(entity.read(cx).layout.language))
+                                        .unwrap_or(language);
                                     let workspace = workspace.clone();
                                     crate::ui::action_button("view-available-update")
-                                        .label("Ver atualização")
+                                        .label(crate::i18n::message!(language, "viewUpdate"))
                                         .on_click(cx.listener(move |toast, _, window, cx| {
                                             let _ = workspace.update(cx, |this, cx| {
                                                 this.show_settings_page(
@@ -1775,7 +1797,7 @@ impl Workspace {
                     Ok(None) => {
                         diagnostics::event("workspace.updates.current", json!({}));
                         if source == UpdateCheckSource::ProfileMenu {
-                            window.push_notification(Notification::success("O Angelos está atualizado."), cx);
+                            window.push_notification(Notification::success(crate::i18n::message!(language, "upToDate")), cx);
                         }
                         UpdateCheck::Current
                     }
@@ -1783,7 +1805,8 @@ impl Workspace {
                         diagnostics::event("workspace.updates.failed", json!({"reason": error}));
                         if source == UpdateCheckSource::ProfileMenu {
                             window.push_notification(
-                                Notification::warning(error).title("Falha ao verificar atualizações"),
+                                Notification::warning(crate::i18n::translate(language, error, None))
+                                    .title(crate::i18n::message!(language, "updateCheckFailed")),
                                 cx,
                             );
                         }
@@ -1818,7 +1841,7 @@ impl Workspace {
                     json!({"profile": id, "ok": result.is_ok()}),
                 );
                 this.profile_checks
-                    .insert(id, Some(result.unwrap_or_else(|error| error.to_string())));
+                    .insert(id, Some(result.map_err(UiError::from)));
                 cx.notify();
             });
         })
@@ -1845,7 +1868,7 @@ impl Workspace {
         let mut command = match command {
             Ok(command) => command,
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.error = Some(UiError::Provider(error));
                 self.browser_logins.insert(id.clone(), Some(false));
                 cx.notify();
                 return;
@@ -1892,6 +1915,10 @@ impl Workspace {
         .detach();
     }
 
+    fn set_io_error(&mut self, error: io::Error) {
+        self.error = Some(error.into());
+    }
+
     pub(crate) fn save_project_defaults(&mut self, window: &Window, cx: &mut Context<Self>) {
         let [base, root, prefix] = self.default_inputs.each_ref().map(|input| {
             let text = input.read(cx).value().trim().to_owned();
@@ -1899,7 +1926,7 @@ impl Workspace {
         });
         let root = root.map(PathBuf::from);
         if root.as_ref().is_some_and(|path| !path.is_absolute()) {
-            self.error = Some("Informe um caminho absoluto para a pasta de worktrees.".into());
+            self.error = Some(UiError::message("absoluteWorktreeFolder"));
             cx.notify();
             return;
         }
@@ -1990,7 +2017,7 @@ impl Workspace {
                             this.refresh_project(project, window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -2014,7 +2041,7 @@ impl Workspace {
         let base = (!self.use_existing_branch).then_some(base);
         if branch.is_empty() || base.as_ref().is_some_and(String::is_empty) {
             self.error =
-                Some("Informe a branch e, para uma branch nova, a referência de base.".into());
+                Some(UiError::message("missingWorktreeBranch"));
             cx.notify();
             return;
         }
@@ -2041,7 +2068,7 @@ impl Workspace {
                     if this.worktree_form == Some(id) {
                         match result {
                             Ok(review) => this.worktree_review = Some(review),
-                            Err(error) => this.error = Some(error.to_string()),
+                            Err(error) => this.set_io_error(error),
                         }
                     }
                     cx.notify();
@@ -2081,7 +2108,7 @@ impl Workspace {
                             this.open_checkout_terminal(project.clone(), path, window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -2099,12 +2126,23 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Selecionar worktree existente".into()),
+            prompt: Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "selectExistingWorktree").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = match picker.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                _ => None,
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.error = Some(UiError::with_arg(
+                            "folderPickerFailed",
+                            "detail",
+                            error.to_string(),
+                        ));
+                        cx.notify();
+                    });
+                    return;
+                }
             };
             let Some(path) = path else { return };
             let result = cx
@@ -2131,7 +2169,7 @@ impl Workspace {
                             this.refresh_project(project, window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -2173,7 +2211,7 @@ impl Workspace {
                     Err(error) => {
                         let message = error.to_string();
                         if this.selected_project == Some(id) {
-                            this.error = Some(message.clone());
+                            this.error = Some(error.into());
                         }
                         this.project_checkouts.insert(id, Err(message));
                     }
@@ -2181,7 +2219,7 @@ impl Workspace {
                 if this.selected_project == Some(id) {
                     match result.1 {
                         Ok(rows) => this.archived_checkouts = rows,
-                        Err(error) => this.error = Some(error.to_string()),
+                        Err(error) => this.set_io_error(error),
                     }
                 }
                 cx.notify();
@@ -2212,7 +2250,7 @@ impl Workspace {
                             this.error = None;
                             this.archive_confirmation = Some((id, preview));
                         }
-                        Err(error) => this.error = Some(error.to_string()),
+                        Err(error) => this.set_io_error(error),
                     }
                     cx.notify();
                 }
@@ -2250,7 +2288,7 @@ impl Workspace {
                 {
                     match result {
                         Ok(rows) => this.archive_batch = Some((id, rows)),
-                        Err(error) => this.error = Some(error.to_string()),
+                        Err(error) => this.set_io_error(error),
                     }
                 }
                 cx.notify();
@@ -2324,7 +2362,7 @@ impl Workspace {
                             this.archive_batch = Some((id, rows));
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 this.refresh_project(project, window, cx);
                 cx.notify();
@@ -2352,7 +2390,7 @@ impl Workspace {
                     )
                 }))
         {
-            self.error = Some("Encerre as sessões dos agentes e feche os terminais antes de arquivar.".into());
+            self.error = Some(UiError::message("archiveRequiresClosedSessions"));
             cx.notify();
             return;
         }
@@ -2404,7 +2442,7 @@ impl Workspace {
                     this.archive_confirmation = None;
                 }
                 match result {
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                     Ok(Some(path))
                         if this.selected_project == Some(project.id)
                             && this.layout.selected_checkout.as_ref() == Some(&path) =>
@@ -2452,7 +2490,7 @@ impl Workspace {
                     Ok(()) if reviewed => this.refresh_project(project, window, cx),
                     Ok(()) if this.selected_project == Some(key.0) && this.show_archived => this.branch_removal = Some(key),
                     Ok(()) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -2539,7 +2577,7 @@ impl Workspace {
                 .background_spawn(async move {
                     if let Some(action) = action {
                         let expected =
-                            reviewed.ok_or_else(|| io::Error::other("Atualize o painel Git."))?;
+                            reviewed.ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "refreshGitPanel"))?;
                         project.apply_reviewed_change(
                             &crate::platform::data_dir()?,
                             &path,
@@ -2564,7 +2602,7 @@ impl Workspace {
                         this.git_commit_message
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                    *preview = Some(result.map_err(|error| error.to_string()));
+                    *preview = Some(result.map_err(crate::i18n::UiError::from));
                     cx.notify();
                 }
             });
@@ -2604,8 +2642,7 @@ impl Workspace {
                 self.open_agent(account, window, cx);
             } else {
                 self.error = Some(
-                    "Encerre a sessão ativa do agente antes de abrir outro checkout."
-                        .into(),
+                    UiError::message("closeAgentBeforeCheckout"),
                 );
                 cx.notify();
             }
@@ -2679,7 +2716,7 @@ impl Workspace {
                         }
                     }
                     Ok(_) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(error.into()),
                 }
                 cx.notify();
             });
@@ -2719,7 +2756,7 @@ impl Workspace {
                 match result {
                     Ok(Some(path)) if !choose_editor => cx.reveal_path(&path),
                     Ok(_) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.set_io_error(error),
                 }
                 cx.notify();
             });
@@ -2750,7 +2787,7 @@ impl Workspace {
             .each_ref()
             .map(|input| input.read(cx).value().trim().to_owned());
         if source.is_empty() || name.is_empty() {
-            self.error = Some("Informe a URL e o nome da pasta.".into());
+            self.error = Some(UiError::message("cloneRequiresUrlAndFolder"));
             cx.notify();
             return;
         }
@@ -2758,7 +2795,9 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Selecionar pasta pai do clone".into()),
+            prompt: Some(crate::i18n::message!(
+                crate::i18n::Language::resolve(self.layout.language), "selectCloneParent"
+            ).into()),
         });
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.clone_in_progress = Some(cancelled.clone());
@@ -2775,12 +2814,12 @@ impl Workspace {
                             Ok::<_, io::Error>((project, crate::projects::list()?))
                         })
                         .await
-                        .map_err(|error| error.to_string()),
+                        .map_err(crate::i18n::UiError::from),
                     ),
                     None => None,
                 },
                 Ok(Ok(None)) | Err(_) => None,
-                Ok(Err(error)) => Some(Err(error.to_string())),
+                Ok(Err(error)) => Some(Err(UiError::with_arg("folderPickerFailed", "detail", error.to_string()))),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.clone_in_progress = None;
@@ -2815,7 +2854,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Selecionar repositório Git".into()),
+            prompt: Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "selectGitRepository").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
@@ -2829,10 +2868,10 @@ impl Workspace {
                         Ok::<_, io::Error>((project, projects))
                     })
                     .await
-                    .map_err(|error| error.to_string())
+                    .map_err(crate::i18n::UiError::from)
                 }
                 Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => Err(error.to_string()),
+                Ok(Err(error)) => Err(UiError::with_arg("folderPickerFailed", "detail", error.to_string())),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
@@ -2874,7 +2913,7 @@ impl Workspace {
                             this.persist(cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(error.into()),
                 }
                 cx.notify();
             });
@@ -3014,9 +3053,9 @@ impl Workspace {
                     if adapter.locate().is_err() {
                         installer.run()?;
                     }
-                    let cli = adapter.detect().map_err(|error| error.to_string())?;
+                    let cli = adapter.detect().map_err(UiError::Provider)?;
                     if cli.version.is_none() {
-                        return Err("A CLI foi encontrada, mas não respondeu à verificação de versão.".to_owned());
+                        return Err(UiError::message("cliVersionCheckFailed"));
                     }
                     Ok((cli.path, cli.version))
                 })
@@ -3025,7 +3064,7 @@ impl Workspace {
                 diagnostics::event("provider.cli.install.finished", json!({
                     "provider": id,
                     "ok": result.is_ok(),
-                    "error": result.as_ref().err(),
+                    "error": result.as_ref().err().map(ToString::to_string),
                 }));
                 this.installing_cli.remove(&id);
                 this.error = result.as_ref().err().cloned();
@@ -3047,7 +3086,7 @@ impl Workspace {
                         adapter
                             .detect()
                             .map(|cli| (cli.path, cli.version))
-                            .map_err(|error| error.to_string())
+                            .map_err(UiError::Provider)
                     })
                     .await;
                 let _ = this.update_in(cx, |this, _, cx| {
@@ -3102,7 +3141,7 @@ impl Workspace {
                     if this.usage_poll_running
                         || matches!(this.agents.get(&id), Some(AgentState::Starting { .. }))
                         || this.browser_logins.get(&id) == Some(&None)
-                        || this.profile_checks.get(&id) == Some(&None)
+                        || this.profile_checks.get(&id).is_some_and(Option::is_none)
                         || this.usage_schedule_running.contains(&id)
                     {
                         return None;
@@ -3124,7 +3163,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.deleting_provider_account = None;
                 if let Err(error) = result {
-                    this.error = Some(format!("Não foi possível excluir a conta: {error}"));
+                    this.error = Some(UiError::with_arg("accountDeletionFailed", "detail", error.to_string()));
                     cx.notify();
                     return;
                 }
@@ -3174,7 +3213,7 @@ impl Workspace {
                 self.error = None;
                 self.rename_account_name.update(cx, |input, cx| input.set_value(name, window, cx));
             }
-            Err(error) => self.error = Some(error.to_string()),
+            Err(error) => self.set_io_error(error),
         }
         cx.notify();
     }
@@ -3205,7 +3244,7 @@ impl Workspace {
                     "workspace.account.error",
                     json!({"kind": format!("{:?}", error.kind())}),
                 );
-                self.error = Some(error.to_string());
+                self.set_io_error(error);
             }
         }
         cx.notify();
@@ -3225,7 +3264,7 @@ impl Workspace {
             Ok(()) if account.pinned => self.open_agent(id.clone(), window, cx),
             Ok(()) => cx.notify(),
             Err(error) => {
-                self.error = Some(error.to_string());
+                self.set_io_error(error);
                 cx.notify();
             }
         }
@@ -3308,7 +3347,7 @@ impl Workspace {
                             .require(&provider, Capability::Activity)
                             .map_err(io::Error::from)?
                             .activity()
-                            .ok_or_else(|| io::Error::other("Atividade indisponível."))?
+                            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Unsupported, "activityUnavailable"))?
                             .stamp(&home)
                     })
                     .await
@@ -3359,7 +3398,7 @@ impl Workspace {
                         .require(&provider, Capability::Activity)
                         .map_err(io::Error::from)?
                         .activity()
-                        .ok_or_else(|| io::Error::other("Atividade indisponível."))?;
+                        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Unsupported, "activityUnavailable"))?;
                     match request {
                         Some((thread, cursor)) => feed.load_older(&home, &thread, &cursor),
                         None => feed.load(&home),
@@ -3383,7 +3422,7 @@ impl Workspace {
                         }
                         None
                     }
-                    Err(error) => Some(error.to_string()),
+                    Err(error) => Some(error.into()),
                 };
                 cx.notify();
             });
@@ -3417,7 +3456,7 @@ impl Workspace {
                             (
                                 id,
                                 list_conversations(&provider, &home, checkout.as_deref())
-                                    .map_err(|error| error.to_string()),
+                                    .map_err(UiError::from),
                             )
                         })
                         .collect()
@@ -3449,7 +3488,7 @@ impl Workspace {
         let checkout = self.active_checkout_path(&id);
         match self.agents.get(&id) {
             Some(AgentState::Starting { .. }) => {
-                self.error = Some("Aguarde a sessão iniciar.".into());
+                self.error = Some(UiError::message("waitForAgentSession"));
                 cx.notify();
             }
             Some(AgentState::Ready { .. }) => {
@@ -3478,7 +3517,7 @@ impl Workspace {
                         }
                         Err(error) => {
                             this.history_switch_pending = false;
-                            this.error = Some(error.to_string());
+                            this.error = Some(error.into());
                             cx.notify();
                             None
                         }
@@ -3542,7 +3581,7 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 this.details.entry(id).or_default().conversations =
-                    Some(result.map_err(|error| error.to_string()));
+                    Some(result.map_err(UiError::from));
                 cx.notify();
             });
         }));
@@ -3594,7 +3633,11 @@ fn launch_editor(
         .map_err(|error| {
             io::Error::new(
                 error.kind(),
-                format!("Não foi possível abrir {}: {error}", editor.name),
+                UiError::with_arg(
+                    "openEditorFailed",
+                    "detail",
+                    format!("{}: {error}", editor.name),
+                ),
             )
         })?;
     std::thread::spawn(move || {
@@ -3608,7 +3651,7 @@ fn terminal(
     style: gpui_terminal::TerminalStyle,
     prompt_input: Option<gpui_terminal::PromptInput>,
     cx: &mut App,
-) -> Result<Entity<Terminal>, String> {
+) -> Result<Entity<Terminal>, UiError> {
     TerminalBuilder::new()
         .connect(|sink| PtyTransport::spawn(&command, sink))
         .map(|terminal| {
@@ -3621,7 +3664,7 @@ fn terminal(
                 }
             })
         })
-        .map_err(|error| format!("Falha ao abrir terminal: {error}"))
+        .map_err(|error| UiError::with_arg("terminalOpenFailed", "detail", error.to_string()))
 }
 
 fn list_conversations(
@@ -3634,15 +3677,38 @@ fn list_conversations(
         .list_conversations(home, checkout)
 }
 
-fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<String> {
-    let adapter = provider::registry().resolve(provider)?;
-    let version = adapter.detect()?.version.ok_or_else(|| io::Error::other(format!("Não foi possível identificar a versão do {}.", adapter.name())))?;
-    if !adapter.support(Capability::SignIn).is_supported() {
-        return Ok(format!("{version} · Login gerenciado pela CLI"));
+pub(crate) struct ProfileHealth {
+    version: String,
+    login: Option<provider::LoginState>,
+}
+
+impl ProfileHealth {
+    pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
+        use crate::i18n::{message, translate};
+
+        let status = match self.login {
+            None => "cliManagedLogin",
+            Some(provider::LoginState::LoggedIn) => "profileSignedIn",
+            Some(provider::LoginState::LoggedOut) => "profileSignedOut",
+        };
+        message!(language, "profileVersionAndStatus",
+            version = self.version.as_str(),
+            status = translate(language, status, None),
+        )
     }
-    let login = match adapter.login_state(home)? {
-        provider::LoginState::LoggedIn => "Login ativo",
-        provider::LoginState::LoggedOut => "Login indisponível",
-    };
-    Ok(format!("{version} · {login}"))
+}
+
+fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<ProfileHealth> {
+    let adapter = provider::registry().resolve(provider)?;
+    let version = adapter.detect()?.version.ok_or_else(|| {
+        io::Error::other(UiError::with_arg(
+            "profileCliVersionUnavailable",
+            "provider",
+            adapter.name().to_owned(),
+        ))
+    })?;
+    let login = adapter.support(Capability::SignIn).is_supported()
+        .then(|| adapter.login_state(home))
+        .transpose()?;
+    Ok(ProfileHealth { version, login })
 }

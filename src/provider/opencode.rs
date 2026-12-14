@@ -28,8 +28,8 @@ impl ProviderAdapter for OpenCode {
         "OpenCode"
     }
 
-    fn description(&self) -> &'static str {
-        "Prévia para OpenCode 1.x. Use /connect no terminal do agente para configurar o modelo e a conta. O Angelos ainda não verifica a cobrança ou os limites."
+    fn description_key(&self) -> &'static str {
+        "opencodeDescription"
     }
 
     fn icon(&self) -> IconSource {
@@ -48,13 +48,13 @@ impl ProviderAdapter for OpenCode {
             Capability::ResumeConversation | Capability::McpTools | Capability::Usage => {
                 Support::Supported
             }
-            Capability::SignIn => Support::Unsupported("configure sua conta com /connect na CLI"),
+            Capability::SignIn => Support::Unsupported("opencodeConnect"),
             Capability::AutomaticUsageWindow => {
-                Support::Unsupported("o Angelos ainda não verifica os limites do OpenCode")
+                Support::Unsupported("opencodeNoUsage")
             }
             Capability::Delegation => Support::Supported,
             Capability::Activity | Capability::ListConversations => {
-                Support::Unsupported("o histórico está disponível na CLI")
+                Support::Unsupported("opencodeHistoryInCli")
             }
         }
     }
@@ -136,10 +136,7 @@ fn isolated_terminal(program: &Path, home: &Path) -> PtyCommand {
 
 fn mcp_configuration(executable: &Path, profile: &Path, data: &Path) -> io::Result<String> {
     let data_root = data.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Raiz de dados do Angelos inválida.",
-        )
+        crate::i18n::io_message(io::ErrorKind::InvalidInput, "invalidAngelosDataRoot")
     })?;
     let platform_key = if cfg!(windows) {
         "LOCALAPPDATA"

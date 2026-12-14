@@ -29,8 +29,8 @@ impl ProviderAdapter for Copilot {
         "GitHub Copilot"
     }
 
-    fn description(&self) -> &'static str {
-        "Prévia da CLI do GitHub Copilot. Faça login pelo navegador e reabra a mesma conversa no perfil. O isolamento entre duas contas reais e os limites ainda estão em validação."
+    fn description_key(&self) -> &'static str {
+        "copilotDescription"
     }
 
     fn icon(&self) -> IconSource {
@@ -71,7 +71,7 @@ impl ProviderAdapter for Copilot {
             | Capability::ResumeConversation
             | Capability::McpTools
             | Capability::Usage => Support::Supported,
-            _ => Support::Unsupported("este recurso ainda está em validação no Copilot"),
+            _ => Support::Unsupported("copilotFeaturePending"),
         }
     }
 
@@ -145,7 +145,9 @@ impl ProviderAdapter for Copilot {
             .arg(configuration);
         acp::session::open_terminal(request, terminal, |_, saved| {
             let id = match saved {
-                Some(id) => Uuid::parse_str(id).map_err(io::Error::other)?,
+                Some(id) => Uuid::parse_str(id).map_err(|_| {
+                    crate::i18n::io_message(io::ErrorKind::Other, "copilotInvalidConversation")
+                })?,
                 None => Uuid::new_v4(),
             };
             let id = id.to_string();
@@ -157,10 +159,7 @@ impl ProviderAdapter for Copilot {
 
 fn mcp_configuration(executable: &Path, home: &Path, data: &Path) -> io::Result<String> {
     let data_root = data.parent().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Raiz de dados do Angelos inválida.",
-        )
+        crate::i18n::io_message(io::ErrorKind::InvalidInput, "invalidAngelosDataRoot")
     })?;
     let platform_key = if cfg!(windows) {
         "LOCALAPPDATA"

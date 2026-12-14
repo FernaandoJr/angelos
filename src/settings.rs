@@ -2,7 +2,7 @@ use gpui_icons::LucideIcon;
 use gpui_kit::component::{
     Disableable, Icon, IndexPath, Selectable, Sizable,
     button::{Button, ButtonVariants},
-    input::{Input, InputState, NumberInput, Textarea},
+    input::{Input, InputState, Textarea},
     menu::{DropdownMenu, PopupMenuItem},
     select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
@@ -10,6 +10,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 
 use crate::{
     accounts::UsageDisplay,
+    i18n::{Language, UiError, translate},
     theme::{BORDER, CANVAS, CHROME, ERROR, MUTED, SURFACE, TEXT, spacing},
     updates::{self, UpdateCheck, UpdateCheckSource},
     workspace::{ShowAccounts, Workspace},
@@ -32,93 +33,100 @@ pub(crate) enum SettingsPage {
 impl SettingsPage {
     fn title(self) -> &'static str {
         match self {
-            Self::LocalProfile => "Perfil",
-            Self::General => "Geral",
-            Self::Providers => "Provedores",
-            Self::Appearance => "Aparência",
-            Self::Shortcuts => "Atalhos",
-            Self::Terminal => "Terminal",
-            Self::History => "Conversas",
-            Self::Notifications => "Notificações",
-            Self::Updates => "Atualizações",
-            Self::Diagnostics => "Diagnóstico",
+            Self::LocalProfile => "profile",
+            Self::General => "general",
+            Self::Providers => "providers",
+            Self::Appearance => "appearance",
+            Self::Shortcuts => "shortcuts",
+            Self::Terminal => "terminal",
+            Self::History => "conversations",
+            Self::Notifications => "notifications",
+            Self::Updates => "updates",
+            Self::Diagnostics => "diagnostics",
         }
     }
 }
 
 const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
     (
-        "Agentes",
+        "agents",
         &[(
             SettingsPage::Providers,
             LucideIcon::Plug,
-            "contas login navegador perfil renomear autenticação",
+            "providerSearch",
         )],
     ),
     (
-        "Aplicativo",
+        "application",
         &[
             (
                 SettingsPage::LocalProfile,
                 LucideIcon::UserRound,
-                "pessoa usuário conta perfil local nome foto avatar",
+                "profileSearch",
             ),
             (
                 SettingsPage::General,
                 LucideIcon::SlidersHorizontal,
-                "inicialização restaurar abas fixadas comportamento projetos worktrees pasta base branch prefixo arquivamento revisão workspaces open in abrir com editor aplicativos",
+                "generalSearch",
             ),
             (
                 SettingsPage::Appearance,
                 LucideIcon::Palette,
-                "rodapé barra de uso porcentagem restante usado zoom escala interface",
+                "appearanceSearch",
             ),
             (
                 SettingsPage::Shortcuts,
                 LucideIcon::Keyboard,
-                "teclado fechar aba buscar configurações",
+                "shortcutSearch",
             ),
             (
                 SettingsPage::History,
                 LucideIcon::Search,
-                "histórico sessão buscar conversa retomar",
+                "historySearch",
             ),
             (
                 SettingsPage::Terminal,
                 LucideIcon::Terminal,
-                "shell fonte tamanho powershell cmd bash",
+                "terminalSearchTerms",
             ),
             (
                 SettingsPage::Notifications,
                 LucideIcon::Bell,
-                "avisos mcp conclusão falha delegação",
+                "notificationSearch",
             ),
             (
                 SettingsPage::Updates,
                 LucideIcon::RefreshCw,
-                "update versão verificar github release changelog",
+                "updateSearch",
             ),
             (
                 SettingsPage::Diagnostics,
                 LucideIcon::Activity,
-                "logs versão mcp servidor ferramentas delegação",
+                "diagnosticSearch",
             ),
         ],
     ),
 ];
 
+fn matches_settings_search(
+    language: Language,
+    page: SettingsPage,
+    keywords_key: &str,
+    provider_names: &str,
+    query: &str,
+) -> bool {
+    let title = translate(language, page.title(), None);
+    let keywords = translate(language, keywords_key, None);
+    let haystack = fold(&format!("{title} {keywords} {provider_names}"));
+    query.split_whitespace().all(|word| haystack.contains(word))
+}
+
 fn fold(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .map(|ch| match ch {
-            'á' | 'à' | 'ã' | 'â' => 'a',
-            'é' | 'ê' => 'e',
-            'í' => 'i',
-            'ó' | 'õ' | 'ô' => 'o',
-            'ú' => 'u',
-            'ç' => 'c',
-            _ => ch,
-        })
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+    text.nfd()
+        .filter(|character| !is_combining_mark(*character))
+        .flat_map(char::to_lowercase)
         .collect()
 }
 
@@ -159,6 +167,77 @@ type TerminalFontOptions = SearchableVec<TerminalFontOption>;
 pub(crate) type TerminalFontPicker = SelectState<TerminalFontOptions>;
 
 impl Workspace {
+    pub(crate) fn update_input_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let language = Language::resolve(self.layout.language);
+        gpui_kit::component::set_locale(language.code());
+        for (input, placeholder) in [
+            (&self.account_name, translate(language, "accountName", None)),
+            (&self.local_profile_name, translate(language, "profileName", None)),
+            (&self.local_profile_email, translate(language, "profileEmail", None)),
+            (&self.rename_account_name, translate(language, "accountName", None)),
+            (&self.git_commit_message, translate(language, "gitCommitMessage", None)),
+            (&self.clone_inputs[0], translate(language, "repositoryUrl", None)),
+            (&self.clone_inputs[1], translate(language, "folderName", None)),
+            (&self.project_preferences_inputs[0], translate(language, "projectName", None)),
+            (&self.project_preferences_inputs[1], "HEAD".to_owned()),
+            (&self.project_preferences_inputs[2], translate(language, "angelosFolder", None)),
+            (&self.project_preferences_inputs[3], translate(language, "noPrefix", None)),
+            (&self.default_inputs[0], "HEAD".to_owned()),
+            (&self.default_inputs[1], translate(language, "angelosFolder", None)),
+            (&self.default_inputs[2], translate(language, "noPrefix", None)),
+            (&self.worktree_branch, translate(language, "newBranch", None)),
+            (&self.worktree_name, translate(language, "optionalWorkspaceName", None)),
+            (&self.worktree_base, translate(language, "baseBranchOrCommit", None)),
+            (&self.search, translate(language, "searchAgents", None)),
+            (&self.history_search, translate(language, "searchConversationOrProfile", None)),
+            (&self.settings_search, translate(language, "searchSettings", None)),
+            (&self.terminal_find, translate(language, "searchTerminal", None)),
+            (&self.snippet_name, translate(language, "snippetName", None)),
+        ] {
+            input.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
+        self.snippet_text.update(cx, |input, cx| {
+            input.set_placeholder(translate(language, "commandOrPrompt", None), window, cx);
+        });
+    }
+
+    pub(crate) fn language_menu(&self, button: Button, cx: &Context<Self>) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
+        let label = self.layout.language.map_or_else(
+            || translate(language, "systemDefault", None),
+            |language| translate(language, "languageName", None),
+        );
+        button
+            .accessibility_label(crate::i18n::message!(
+                language, "languageSelection", selection = label.as_str()
+            ))
+            .tooltip(translate(language, "language", None))
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, {
+                let owner = cx.weak_entity();
+                let selected = self.layout.language;
+                move |menu, _, _| {
+                    std::iter::once(None).chain(Language::ALL.map(Some)).fold(menu, |menu, choice| {
+                        let label = choice.map_or_else(
+                            || translate(language, "systemDefault", None),
+                            |language| translate(language, "languageName", None),
+                        );
+                        let owner = owner.clone();
+                        menu.item(PopupMenuItem::element({
+                            let label = label.clone();
+                            move |_, _| language_option(choice, label.clone())
+                        }).accessibility_label(label).checked(choice == selected)
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.layout.language = choice;
+                                    this.update_input_placeholders(window, cx);
+                                    this.apply_terminal_preferences(cx);
+                                });
+                            }))
+                    })
+                }
+            })
+    }
+
     pub(crate) fn prepare_terminal_font_picker(
         &mut self,
         window: &mut Window,
@@ -208,6 +287,7 @@ impl Workspace {
         self.terminal_font_picker = Some(picker);
     }
     pub(crate) fn settings_view(&self, page: SettingsPage, cx: &Context<Self>) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         let query = fold(self.settings_search.read(cx).value().trim());
         let provider_names = crate::provider::registry()
             .adapters()
@@ -225,12 +305,11 @@ impl Workspace {
                         } else {
                             ""
                         };
-                        let haystack = fold(&format!("{} {keywords} {names}", item.title()));
-                        query.split_whitespace().all(|word| haystack.contains(word))
+                        matches_settings_search(language, *item, keywords, names, &query)
                     })
                     .map(|(item, icon, _)| {
                         let item = *item;
-                        navigation_button(item.title(), *icon, item.title())
+                        navigation_button(item.title(), *icon, translate(language, item.title(), None))
                             .selected(item == page)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if item == SettingsPage::History {
@@ -260,7 +339,7 @@ impl Workspace {
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_xs()
                                 .text_color(rgb(MUTED))
-                                .child(*heading),
+                                .child(translate(language, heading, None)),
                         )
                         .children(rows)
                 })
@@ -286,10 +365,10 @@ impl Workspace {
                     .border_r_1()
                     .border_color(rgb(BORDER))
                     .child(
-                        navigation_button("settings-back", LucideIcon::ArrowLeft, "Voltar ao app")
+                        navigation_button("settings-back", LucideIcon::ArrowLeft, translate(language, "backToApp", None))
                             .on_click(cx.listener(|this, _, window, cx| this.settings(window, cx))),
                     )
-                    .child(Input::new(&self.settings_search))
+                    .child(Input::new(&self.settings_search).aria_label(crate::i18n::message!(language, "searchSettings")))
                     .child(
                         div()
                             .id("settings-nav")
@@ -302,7 +381,7 @@ impl Workspace {
                                         .px_2()
                                         .text_sm()
                                         .text_color(rgb(MUTED))
-                                        .child("Nenhum resultado"),
+                                        .child(translate(language, "noSettingsResults", None)),
                                 )
                             })
                             .children(groups),
@@ -327,13 +406,13 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(MUTED))
-                                    .child(format!("Configurações  /  {}", page.title())),
+                                    .child(format!("{}  /  {}", translate(language, "settings", None), translate(language, page.title(), None))),
                             )
                             .child(
                                 crate::ui::icon_control(
                                     "settings-close",
                                     LucideIcon::X,
-                                    "Fechar configurações",
+                                    crate::i18n::message!(language, "closeSettings"),
                                 )
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.settings(window, cx)),
@@ -358,7 +437,7 @@ impl Workspace {
                                     .children(self.error.iter().map(|error| {
                                         div()
                                             .text_color(rgb(crate::theme::ERROR))
-                                            .child(error.clone())
+                                            .child(error.localized(language))
                                     }))
                                     .child(self.settings_content(page, cx)),
                             ),
@@ -367,6 +446,7 @@ impl Workspace {
     }
 
     fn history_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         let query = fold(self.history_search.read(cx).value().trim());
         let mut matches = 0;
         let rows = self
@@ -389,7 +469,7 @@ impl Workspace {
                             return None;
                         }
                         matches += entries.len();
-                        section("Perfil")
+                        section(crate::i18n::message!(language, "profile"))
                             .child(div().text_sm().child(account.name.clone()))
                             .children(entries.into_iter().map(|entry| {
                                 let id = id.clone();
@@ -411,12 +491,12 @@ impl Workspace {
                     Err(error) => div()
                         .text_sm()
                         .text_color(rgb(crate::theme::ERROR))
-                        .child(format!("{} · {error}", account.name))
+                        .child(format!("{} · {}", account.name, error.localized(language)))
                         .into_any_element(),
                 })
             })
             .collect::<Vec<_>>();
-        section("Histórico local")
+        section(crate::i18n::message!(language, "localHistory"))
             .child(
                 div()
                     .flex()
@@ -426,11 +506,11 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.history_search)),
+                            .child(Input::new(&self.history_search).aria_label(crate::i18n::message!(language, "searchConversationOrProfile"))),
                     )
                     .child(
                         crate::ui::action_button("history-reload")
-                            .label("Atualizar")
+                            .label(crate::i18n::message!(language, "refresh"))
                             .ghost()
                             .small()
                             .on_click(
@@ -439,14 +519,14 @@ impl Workspace {
                     ),
             )
             .when(self.history_loading, |body| {
-                body.child(div().text_sm().child("Lendo conversas…"))
+                body.child(div().text_sm().child(crate::i18n::message!(language, "readingConversations")))
             })
             .when(!self.history_loading && matches == 0, |body| {
                 body.child(
                     div()
                         .text_sm()
                         .text_color(rgb(MUTED))
-                        .child("Nenhuma conversa encontrada."),
+                        .child(crate::i18n::message!(language, "noConversations")),
                 )
             })
             .children(rows)
@@ -457,6 +537,12 @@ impl Workspace {
         selected_id: Option<uuid::Uuid>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
+        let worktree_folder = self.layout.project_defaults.worktree_root.as_deref()
+            .and_then(|path| path.to_str()).map(str::to_owned)
+            .unwrap_or_else(|| crate::i18n::message!(language, "angelosFolder"));
+        let branch_prefix = self.layout.project_defaults.branch_prefix.clone()
+            .unwrap_or_else(|| crate::i18n::message!(language, "noPrefix"));
         div()
             .children(
                 self.projects
@@ -470,40 +556,40 @@ impl Workspace {
                                     div().flex().flex_col().gap_1()
                                         .children(
                                             [
-                                                ("Nome", String::new()),
-                                                ("Referência base", format!("Padrão · {}", self.layout.project_defaults.base.as_deref().unwrap_or("HEAD"))),
-                                                ("Pasta de worktrees", format!("Padrão · {}", self.layout.project_defaults.worktree_root.as_deref().and_then(|path| path.to_str()).unwrap_or("Pasta do Angelos"))),
-                                                ("Prefixo de branch", format!("Padrão · {}", self.layout.project_defaults.branch_prefix.as_deref().unwrap_or("Sem prefixo"))),
+                                                (crate::i18n::message!(language, "projectName"), String::new()),
+                                                (crate::i18n::message!(language, "baseRef"), crate::i18n::message!(language, "defaultValue", value = self.layout.project_defaults.base.as_deref().unwrap_or("HEAD"))),
+                                                (crate::i18n::message!(language, "worktreeFolder"), crate::i18n::message!(language, "defaultValue", value = worktree_folder.as_str())),
+                                                (crate::i18n::message!(language, "branchPrefix"), crate::i18n::message!(language, "defaultValue", value = branch_prefix.as_str())),
                                             ]
                                             .into_iter()
                                             .zip(self.project_preferences_inputs.iter())
                                             .map(
                                                 |((label, help), input)| {
-                                                    setting_row(label, help).child(
-                                                        div().w(crate::theme::ui_rem(240.)).child(Input::new(input)),
+                                                    setting_row(label.clone(), help).child(
+                                                        div().w(crate::theme::ui_rem(240.)).child(Input::new(input).aria_label(label)),
                                                     )
                                                 },
                                             ),
                                         )
-                                    .child(div().px_3().text_xs().text_color(rgb(MUTED)).child("Limpe um campo opcional para usar o padrão do aplicativo."))
+                                    .child(div().px_3().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "optionalProjectFields")))
                                     .child(self.project_agent_setting(cx))
-                                    .child(setting_row("Revisar workspaces a cada hora", "Só sugere candidatos. O arquivamento exige confirmação.")
+                                    .child(setting_row(crate::i18n::message!(language, "scanWorkspaces"), crate::i18n::message!(language, "scanWorkspacesHelp"))
                                         .child(div().flex().gap_1().children([
-                                            (None, if self.layout.scan_workspaces { "Herdar (sim)" } else { "Herdar (não)" }),
-                                            (Some(true), "Sim"), (Some(false), "Não")
-                                        ].into_iter().map(|(value, label)| {
-                                            choice(label, self.project_scan == value).label(label)
+                                            (None, if self.layout.scan_workspaces { crate::i18n::message!(language, "inheritYes") } else { crate::i18n::message!(language, "inheritNo") }),
+                                            (Some(true), crate::i18n::message!(language, "yes")), (Some(false), crate::i18n::message!(language, "no"))
+                                        ].into_iter().enumerate().map(|(index, (value, label))| {
+                                            crate::ui::action_button(("project-scan", index)).small().ghost().selected(self.project_scan == value).label(label)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.project_scan = value;
                                                     cx.notify();
                                                 }))
                                         }))))
-                                    .child(setting_row("Worktrees externos", "Os importados ficam visíveis.")
+                                    .child(setting_row(crate::i18n::message!(language, "externalWorktrees"), crate::i18n::message!(language, "externalWorktreesHelp"))
                                         .child(div().flex().gap_1().children([
-                                            (None, if self.layout.project_defaults.hide_external.unwrap_or(false) { "Herdar (ocultos)" } else { "Herdar (visíveis)" }),
-                                            (Some(true), "Ocultos"), (Some(false), "Visíveis")
-                                        ].into_iter().map(|(value, label)| {
-                                            choice(label, self.hide_external_worktrees == value).label(label)
+                                            (None, if self.layout.project_defaults.hide_external.unwrap_or(false) { crate::i18n::message!(language, "inheritHidden") } else { crate::i18n::message!(language, "inheritVisible") }),
+                                            (Some(true), crate::i18n::message!(language, "hidden")), (Some(false), crate::i18n::message!(language, "visible"))
+                                        ].into_iter().enumerate().map(|(index, (value, label))| {
+                                            crate::ui::action_button(("project-hide-external", index)).small().ghost().selected(self.hide_external_worktrees == value).label(label)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.hide_external_worktrees = value;
                                                     cx.notify();
@@ -511,7 +597,7 @@ impl Workspace {
                                         }))))
                                     .child(
                                         crate::ui::action_button("save-project-preferences")
-                                                .label("Salvar preferências")
+                                                .label(crate::i18n::message!(language, "savePreferences"))
                                                 .disabled(self.saving_project)
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.save_project_preferences(window, cx)
@@ -525,12 +611,12 @@ impl Workspace {
                                 .child(div().children(self.archive_confirmation.as_ref()
                                     .filter(|(id, _)| *id == project_id)
                                     .map(|(_, preview)| {
-                                        div().p_2().child(format!("Arquivar {} e preservar a branch e o histórico?", preview.path.display()))
+                                        div().p_2().child(crate::i18n::message!(language, "confirmArchivePath", path = preview.path.to_string_lossy().into_owned()))
                                             .child(crate::ui::action_button("confirm-archive")
-                                                .label("Confirmar arquivamento")
+                                                .label(crate::i18n::message!(language, "confirmArchive"))
                                                 .disabled(self.archive_busy)
                                                 .on_click(cx.listener(move |this, _, window, cx| this.apply_archive(archive.clone(), None, window, cx))))
-                                            .child(crate::ui::action_button("cancel-archive").label("Cancelar").disabled(self.archive_busy)
+                                            .child(crate::ui::action_button("cancel-archive").label(crate::i18n::message!(language, "cancel")).disabled(self.archive_busy)
                                                 .on_click(cx.listener(|this, _, _, cx| { this.archive_confirmation = None; cx.notify(); })))
                                     }))
                                     .children(self.archived_checkouts.iter().filter(|_| self.show_archived).map(|record| {
@@ -542,25 +628,25 @@ impl Workspace {
                                         let preview = record.clone();
                                         let missing = record.phase == crate::projects::CheckoutPhase::Ready;
                                         let description = if missing {
-                                            let tip = record.head.as_deref().and_then(|head| head.get(..8)).unwrap_or("branch indisponível");
-                                            format!("Pasta ausente · {branch} · {tip} · {}. Apenas arquivos commitados podem ser recuperados.", record.path.display())
+                                            let tip = record.head.as_deref().and_then(|head| head.get(..8)).map(str::to_owned).unwrap_or_else(|| crate::i18n::message!(language, "branchUnavailable"));
+                                            crate::i18n::message!(language, "missingWorkspaceInfo", branch = branch, commit = tip, path = record.path.to_string_lossy().into_owned())
                                         } else if confirming {
                                             let base = project.preferences.base.as_deref().or(self.layout.project_defaults.base.as_deref()).unwrap_or("HEAD");
-                                            format!("Remover {branch}, mesclada em {base}? O commit e a conversa serão preservados.")
+                                            crate::i18n::message!(language, "confirmMergedBranchRemoval", branch = branch, base = base)
                                         } else {
                                             branch.to_owned()
                                         };
                                         setting_row(record.name.as_deref().unwrap_or(branch).to_owned(), description)
                                             .when(!missing, |row| row.child(crate::ui::action_button(SharedString::from(format!("remove-branch-{id}")))
-                                                .label(if confirming { "Confirmar exclusão" } else { "Excluir branch mesclada…" })
+                                                .label(if confirming { crate::i18n::message!(language, "confirmDeletion") } else { crate::i18n::message!(language, "deleteMergedBranch") })
                                                 .small().disabled(self.archive_busy)
                                                 .on_click(cx.listener(move |this, _, window, cx| this.remove_archived_branch(removal.clone(), id, window, cx)))))
                                             .child(crate::ui::action_button(SharedString::from(format!("restore-{id}")))
-                                                .label(if missing { "Recriar pasta" } else { "Restaurar" }).disabled(self.archive_busy || record.head.is_none())
+                                                .label(if missing { crate::i18n::message!(language, "recreateFolder") } else { crate::i18n::message!(language, "restoreWorkspace") }).disabled(self.archive_busy || record.head.is_none())
                                                 .on_click(cx.listener(move |this, _, window, cx| this.apply_archive(project.clone(), Some(preview.clone()), window, cx))))
                                     }))
                                     .when(self.show_archived && self.archived_checkouts.is_empty(), |panel| {
-                                        panel.child(div().text_sm().text_color(rgb(MUTED)).child("Nenhum workspace arquivado ou ausente."))
+                                        panel.child(div().text_sm().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "noArchivedWorkspaces")))
                                     }))
 
                             })
@@ -573,6 +659,7 @@ impl Workspace {
         project: &crate::projects::Project,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         use crate::projects::ArchiveStatus;
         let project_id = project.id;
         let review = project.clone();
@@ -595,23 +682,23 @@ impl Workspace {
                                 .p(spacing::PANEL_INSET)
                                 .text_sm()
                                 .text_color(rgb(MUTED))
-                                .child("As branches e o histórico das conversas são preservados."),
+                                .child(crate::i18n::message!(language, "archivePreservation")),
                         )
                         .when(self.archive_busy, |panel| {
-                            panel.child(div().p(spacing::PANEL_INSET).child("Aguarde…"))
+                            panel.child(div().p(spacing::PANEL_INSET).child(crate::i18n::message!(language, "pleaseWait")))
                         })
                         .children(rows.iter().map(|row| {
                             let status = match &row.status {
-                                ArchiveStatus::Ready(_) => "Pronto para arquivar",
-                                ArchiveStatus::Blocked(reason) => reason,
-                                ArchiveStatus::Archived => "Arquivado",
+                                ArchiveStatus::Ready(_) => crate::i18n::message!(language, "readyToArchive"),
+                                ArchiveStatus::Blocked(reason) => reason.localized(language),
+                                ArchiveStatus::Archived => crate::i18n::message!(language, "archived"),
                             };
                             setting_row(row.title.clone(), row.path.display().to_string()).child(
                                 div()
                                     .text_xs()
                                     .max_w(crate::theme::ui_rem(200.))
                                     .text_color(rgb(MUTED))
-                                    .child(status.to_owned()),
+                                    .child(status),
                             )
                         }))
                         .child(
@@ -621,7 +708,7 @@ impl Workspace {
                                 .gap_2()
                                 .child(
                                     crate::ui::action_button("rescan-archive-batch")
-                                        .label("Revisar novamente")
+                                        .label(crate::i18n::message!(language, "reviewAgain"))
                                         .small()
                                         .disabled(self.archive_busy)
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -630,7 +717,7 @@ impl Workspace {
                                 )
                                 .child(
                                     crate::ui::action_button("confirm-archive-batch")
-                                        .label(format!("Arquivar {eligible}"))
+                                        .label(crate::i18n::message!(language, "archiveSelection", count = eligible as f64))
                                         .small()
                                         .disabled(self.archive_busy || eligible == 0)
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -643,15 +730,16 @@ impl Workspace {
     }
 
     fn project_agent_setting(&self, cx: &Context<Self>) -> Div {
+        let language = Language::resolve(self.layout.language);
         let target = cx.weak_entity();
         let label = match self.project_agent.as_ref() {
             Some(id) => self
                 .agent(id)
                 .map(|agent| agent.name.clone())
-                .unwrap_or_else(|| "Conta indisponível".to_owned()),
-            None => "Sem agente padrão".to_owned(),
+                .unwrap_or_else(|| crate::i18n::message!(language, "accountUnavailable")),
+            None => crate::i18n::message!(language, "noDefaultAgent"),
         };
-        let options = std::iter::once((None, "Sem agente padrão".to_owned()))
+        let options = std::iter::once((None, crate::i18n::message!(language, "noDefaultAgent")))
             .chain(
                 self.accounts
                     .iter()
@@ -659,8 +747,8 @@ impl Workspace {
             )
             .collect::<Vec<_>>();
         setting_row(
-            "Agente padrão",
-            "Atalho no cartão do workspace. Mantém a conversa desta conta.",
+            crate::i18n::message!(language, "defaultAgent"),
+            crate::i18n::message!(language, "defaultAgentHelp"),
         )
         .child(
             crate::ui::action_button("project-default-agent")
@@ -682,15 +770,16 @@ impl Workspace {
     }
 
     fn terminal_snippets(&self, cx: &Context<Self>) -> Div {
-        section("Comandos e prompts rápidos")
+        let language = Language::resolve(self.layout.language);
+        section(crate::i18n::message!(language, "terminalSnippets"))
             .child(
                 div()
                     .text_xs()
                     .text_color(rgb(MUTED))
-                    .child("Insira um texto salvo pelo menu do terminal. Revise antes de enviar."),
+                    .child(crate::i18n::message!(language, "terminalSnippetsHelp")),
             )
-            .child(Input::new(&self.snippet_name))
-            .child(Textarea::new(&self.snippet_text))
+            .child(Input::new(&self.snippet_name).aria_label(crate::i18n::message!(language, "snippetName")))
+            .child(Textarea::new(&self.snippet_text).aria_label(translate(language, "commandOrPrompt", None)))
             .child(
                 div()
                     .flex()
@@ -700,9 +789,9 @@ impl Workspace {
                         row.child(
                             crate::ui::action_button("snippet-scope")
                                 .label(if self.snippet_project_only {
-                                    "Este projeto"
+                                    crate::i18n::message!(language, "thisProject")
                                 } else {
-                                    "Global"
+                                    crate::i18n::message!(language, "globalScope")
                                 })
                                 .small()
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -713,7 +802,7 @@ impl Workspace {
                     })
                     .child(
                         crate::ui::action_button("save-terminal-snippet")
-                            .label("Adicionar")
+                            .label(crate::i18n::message!(language, "add"))
                             .small()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let label = this.snippet_name.read(cx).value().trim().to_owned();
@@ -742,13 +831,13 @@ impl Workspace {
             .children(self.layout.terminal_snippets.iter().map(|item| {
                 let id = item.id;
                 let scope = item.project.map_or_else(
-                    || "Global".to_owned(),
+                    || crate::i18n::message!(language, "globalScope"),
                     |project| {
                         self.projects
                             .iter()
                             .find(|item| item.id == project)
                             .map_or_else(
-                                || "Projeto indisponível".to_owned(),
+                                || crate::i18n::message!(language, "projectUnavailable"),
                                 |item| item.name.clone(),
                             )
                     },
@@ -758,7 +847,7 @@ impl Workspace {
                         ElementId::from("remove-snippet"),
                         SharedString::from(id.to_string()),
                     ))
-                    .label("Remover")
+                    .label(crate::i18n::message!(language, "remove"))
                     .small()
                     .ghost()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -770,6 +859,7 @@ impl Workspace {
     }
 
     fn open_in_settings(&self, cx: &Context<Self>) -> Div {
+        let language = Language::resolve(self.layout.language);
         let owner = cx.weak_entity();
         let installed = self.layout.open_in_apps.clone();
         let presets = [
@@ -784,7 +874,7 @@ impl Workspace {
             ),
             ("Zed", "zed"),
         ];
-        section("Abrir com").mt_4().child(
+        section(crate::i18n::message!(language, "openIn")).mt_4().child(
             div()
                 .rounded_lg()
                 .border_1()
@@ -802,15 +892,15 @@ impl Workspace {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child("Aplicativos"))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(crate::i18n::message!(language, "apps")))
                                 .child(div().text_xs().text_color(rgb(MUTED)).child(
-                                    "Escolha os aplicativos disponíveis no menu de cada workspace.",
+                                    crate::i18n::message!(language, "openInHelp"),
                                 )),
                         )
                         .child(
                             crate::ui::action_button("add-editor-app")
                                 .small()
-                                .label("Adicionar app")
+                                .label(crate::i18n::message!(language, "addApp"))
                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                                     let menu =
                                         presets.into_iter().fold(menu, |menu, (name, command)| {
@@ -834,7 +924,7 @@ impl Workspace {
                                         });
                                     let owner = owner.clone();
                                     menu.item(
-                                        PopupMenuItem::new("Aplicativo personalizado…").on_click(
+                                        PopupMenuItem::new(crate::i18n::message!(language, "customApp")).on_click(
                                             move |_, window, cx| {
                                                 let _ = owner.update(cx, |this, cx| {
                                                     this.pick_editor_app(window, cx)
@@ -856,7 +946,7 @@ impl Workspace {
                                 crate::ui::action_button(("remove-editor-app", index))
                                     .small()
                                     .ghost()
-                                    .label("Remover")
+                                    .label(crate::i18n::message!(language, "remove"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.layout
                                             .open_in_apps
@@ -889,15 +979,28 @@ impl Workspace {
     }
 
     fn pick_editor_app(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let language = Language::resolve(self.layout.language);
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Selecionar executável do aplicativo".into()),
+            prompt: Some(crate::i18n::message!(language, "chooseAppExecutable").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picker.await else {
-                return;
+            let paths = match picker.await {
+                Ok(Ok(Some(paths))) => paths,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.error = Some(UiError::with_arg(
+                            "editorPickerFailed",
+                            "detail",
+                            error.to_string(),
+                        ));
+                        cx.notify();
+                    });
+                    return;
+                }
             };
             let Some(command) = paths.into_iter().next() else {
                 return;
@@ -907,12 +1010,17 @@ impl Workspace {
                 .unwrap_or(command.as_os_str())
                 .to_string_lossy()
                 .into_owned();
-            let _ = this.update_in(cx, |this, _, cx| this.add_editor_app(name, command, cx));
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.error = None;
+                this.add_editor_app(name, command, cx);
+                cx.notify();
+            });
         })
         .detach();
     }
 
     pub(crate) fn git_panel_content(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         div().children(self.git_preview.as_ref().map(|(_, _, path, result)| {
             div()
                 .p(spacing::PANEL_INSET)
@@ -924,9 +1032,9 @@ impl Workspace {
                         .child(path.display().to_string()),
                 )
                 .child(match result {
-                    None => div().child("Consultando o checkout…"),
-                    Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.clone())
-                        .child(crate::ui::action_button("retry-git").label("Atualizar").small()
+                    None => div().child(crate::i18n::message!(language, "loadingCheckout")),
+                    Some(Err(error)) => div().text_color(rgb(ERROR)).child(error.localized(language))
+                        .child(crate::ui::action_button("retry-git").label(crate::i18n::message!(language, "refresh")).small()
                             .on_click(cx.listener(|this, _, window, cx| this.reload_git_preview(window, cx)))),
                     Some(Ok(changes)) => div()
                         .child(
@@ -937,9 +1045,9 @@ impl Workspace {
                                 .flex_wrap()
                                 .text_sm()
                                 .child(if changes.branch.detached {
-                                    format!("HEAD destacado · {}", changes.branch.name)
+                                    crate::i18n::message!(language, "detachedHead", branch = changes.branch.name.as_str())
                                 } else if changes.branch.unborn {
-                                    format!("{} · sem commits", changes.branch.name)
+                                    crate::i18n::message!(language, "unbornBranch", branch = changes.branch.name.as_str())
                                 } else {
                                     changes.branch.name.clone()
                                 })
@@ -949,11 +1057,11 @@ impl Workspace {
                                 .children(changes.branch.divergence.map(|(ahead, behind)| {
                                     div()
                                         .text_color(rgb(MUTED))
-                                        .child(format!("↑ {ahead}  ↓ {behind}"))
+                                        .child(crate::i18n::message!(language, "gitDivergence", ahead = ahead, behind = behind))
                                 }))
                                 .child(
                                     crate::ui::action_button("refresh-worktree")
-                                        .label("Atualizar")
+                                        .label(crate::i18n::message!(language, "refresh"))
                                         .small()
                                         .disabled(self.git_mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -962,14 +1070,17 @@ impl Workspace {
                                 ),
                         )
                         .children(changes.operation.map(|operation| {
-                            div().pt_2().text_sm().child(format!(
-                                "{operation} em andamento. Consulte git status no terminal para concluir ou cancelar."
-                            ))
+                            let operation = match operation {
+                                "rebase-apply" => crate::i18n::message!(language, "gitRebaseApply"),
+                                "sequencer" => crate::i18n::message!(language, "gitSequencer"),
+                                name => name.to_owned(),
+                            };
+                            div().pt_2().text_sm().child(crate::i18n::message!(language, "gitOperationInProgress", operation = operation.as_str()))
                         }))
                         .when(changes.branch.divergence.is_some_and(|(ahead, behind)| ahead > 0 && behind > 0), |row| {
-                            row.child(div().pt_2().text_sm().child("Históricos divergentes. Integre os commits remotos antes do push."))
+                            row.child(div().pt_2().text_sm().child(crate::i18n::message!(language, "divergedHistory")))
                         })
-                        .child(div().pt_2().child(Input::new(&self.git_commit_message)))
+                        .child(div().pt_2().child(Input::new(&self.git_commit_message).aria_label(crate::i18n::message!(language, "gitCommitMessage"))))
                         .child(
                             div()
                                 .flex()
@@ -979,7 +1090,7 @@ impl Workspace {
                                 .flex_wrap()
                                 .child(
                                     crate::ui::action_button("stage-all")
-                                        .label("Stage all")
+                                        .label(crate::i18n::message!(language, "stageAll"))
                                         .small()
                                         .disabled(
                                             self.git_mutating
@@ -995,7 +1106,7 @@ impl Workspace {
                                 )
                                 .child(
                                     crate::ui::action_button("commit-index")
-                                        .label("Commit")
+                                        .label(crate::i18n::message!(language, "commitChanges"))
                                         .small()
                                         .disabled(
                                             self.git_mutating
@@ -1017,7 +1128,7 @@ impl Workspace {
                                 )
                                 .child(
                                     crate::ui::action_button("fetch-worktree")
-                                        .label("Fetch")
+                                        .label(crate::i18n::message!(language, "gitFetch"))
                                         .small()
                                         .disabled(self.git_mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1030,7 +1141,7 @@ impl Workspace {
                                 )
                                 .child(
                                     crate::ui::action_button("push-worktree")
-                                        .label("Push")
+                                        .label(crate::i18n::message!(language, "gitPush"))
                                         .small()
                                         .disabled(
                                             self.git_mutating || changes.branch.upstream.is_none(),
@@ -1051,7 +1162,7 @@ impl Workspace {
                                 .border_color(rgb(BORDER))
                                 .text_xs()
                                 .text_color(rgb(MUTED))
-                                .child(format!("Arquivos alterados · {}", changes.files.len())),
+                                .child(crate::i18n::message!(language, "changedFiles", count = changes.files.len() as f64)),
                         )
                         .children(changes.files.iter().enumerate().map(|(index, file)| {
                             let stage = file.path.clone();
@@ -1075,22 +1186,22 @@ impl Workspace {
                                         this.filter_git_diff(Some(diff.clone()), window, cx);
                                     })))
                                 .when_some(file.stats, |row, stats| match stats {
-                                    crate::git::LineStats::Binary => row.child(div().text_xs().text_color(rgb(MUTED)).child("Binário")),
+                                    crate::git::LineStats::Binary => row.child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "binaryFile"))),
                                     crate::git::LineStats::Text(added, removed) => row
-                                        .when(added > 0, |row| row.child(div().text_xs().text_color(rgb(crate::theme::SUCCESS)).child(format!("+{added}"))))
-                                        .when(removed > 0, |row| row.child(div().text_xs().text_color(rgb(ERROR)).child(format!("-{removed}")))),
+                                        .when(added > 0, |row| row.child(div().text_xs().text_color(rgb(crate::theme::SUCCESS)).child(crate::i18n::message!(language, "gitLinesAdded", count = added))))
+                                        .when(removed > 0, |row| row.child(div().text_xs().text_color(rgb(ERROR)).child(crate::i18n::message!(language, "gitLinesRemoved", count = removed)))),
                                 })
                                 .when(file.untracked, |row| {
-                                    row.child(div().text_xs().text_color(rgb(MUTED)).child("Novo"))
+                                    row.child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "newFile")))
                                 })
                                 .when(file.conflicted, |row| {
                                     row.child(
-                                        div().text_xs().text_color(rgb(ERROR)).child("Conflito"),
+                                        div().text_xs().text_color(rgb(ERROR)).child(crate::i18n::message!(language, "gitConflict")),
                                     )
                                 })
                                 .when(file.unstaged, |row| {
                                     row.child(
-                                        crate::ui::icon_control(("stage-file", index), LucideIcon::Plus, "Stage").tooltip("Stage")
+                                        crate::ui::icon_control(("stage-file", index), LucideIcon::Plus, crate::i18n::message!(language, "stageFile")).tooltip(crate::i18n::message!(language, "stageFile"))
                                             .small()
                                             .disabled(self.git_mutating)
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1104,7 +1215,7 @@ impl Workspace {
                                 })
                                 .when(file.staged, |row| {
                                     row.child(
-                                        crate::ui::icon_control(("unstage-file", index), LucideIcon::Minus, "Unstage").tooltip("Unstage")
+                                        crate::ui::icon_control(("unstage-file", index), LucideIcon::Minus, crate::i18n::message!(language, "unstageFile")).tooltip(crate::i18n::message!(language, "unstageFile"))
                                             .small()
                                             .disabled(self.git_mutating)
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1130,11 +1241,11 @@ impl Workspace {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .child(format!("Diff · {}", path.display())),
+                                        .child(crate::i18n::message!(language, "fileDiff", path = path.to_string_lossy().into_owned())),
                                 )
                                 .child(
                                     crate::ui::action_button("show-all-git-diffs")
-                                        .label("Todos os arquivos")
+                                        .label(crate::i18n::message!(language, "allFiles"))
                                         .small()
                                         .disabled(self.git_mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1144,20 +1255,25 @@ impl Workspace {
                         }))
                         .children(
                             [
-                                ("Staged", changes.staged.as_str()),
-                                ("Unstaged", changes.unstaged.as_str()),
+                                (crate::i18n::message!(language, "stagedFiles"), changes.staged.as_str(), changes.staged_truncated),
+                                (crate::i18n::message!(language, "unstagedFiles"), changes.unstaged.as_str(), changes.unstaged_truncated),
                             ]
                             .into_iter()
-                            .map(|(label, text)| {
+                            .map(|(label, text, truncated)| {
                                 div().py_2().child(div().child(label)).child(
                                     div().text_sm().font_family("monospace").child(
                                         if text.is_empty() {
-                                            "Sem alterações".into()
+                                            crate::i18n::message!(language, "noChanges")
                                         } else {
                                             text.to_owned()
                                         },
                                     ),
-                                )
+                                ).when(truncated, |preview| {
+                                    preview.child(
+                                        div().text_xs().text_color(rgb(MUTED))
+                                            .child(crate::i18n::message!(language, "gitPreviewTruncated")),
+                                    )
+                                })
                             }),
                         ),
                 })
@@ -1165,27 +1281,28 @@ impl Workspace {
     }
 
     fn local_profile_settings(&self, cx: &Context<Self>) -> Div {
-        section("Perfil")
+        let language = Language::resolve(self.layout.language);
+        section(crate::i18n::message!(language, "profile"))
             .child(
-                setting_row("Nome", "Aparece no menu de perfil do Angelos.").child(
-                    div().w(rems(12.)).child(Input::new(&self.local_profile_name)),
+                setting_row(crate::i18n::message!(language, "profileName"), crate::i18n::message!(language, "profileNameHelp")).child(
+                    div().w(rems(12.)).child(Input::new(&self.local_profile_name).aria_label(crate::i18n::message!(language, "profileName"))),
                 ),
             )
             .child(
-                setting_row("E-mail", "Opcional. Aparece abaixo do seu nome.").child(
-                    div().w(rems(12.)).child(Input::new(&self.local_profile_email)),
+                setting_row(crate::i18n::message!(language, "profileEmail"), crate::i18n::message!(language, "profileEmailHelp")).child(
+                    div().w(rems(12.)).child(Input::new(&self.local_profile_email).aria_label(crate::i18n::message!(language, "profileEmail"))),
                 ),
             )
             .child(
                 div().flex().justify_end().child(
                     crate::ui::action_button("save-local-profile")
                         .small()
-                        .label("Salvar")
+                        .label(crate::i18n::message!(language, "save"))
                         .on_click(cx.listener(|this, _, _, cx| this.save_local_profile(cx))),
                 ),
             )
             .child(
-                setting_row("Foto", "Escolha uma imagem PNG ou JPEG de até 10 MB.").child(
+                setting_row(crate::i18n::message!(language, "profilePhoto"), crate::i18n::message!(language, "profilePhotoHelp")).child(
                     div()
                         .flex()
                         .items_center()
@@ -1194,7 +1311,7 @@ impl Workspace {
                         .child(
                             crate::ui::action_button("choose-local-profile-photo")
                                 .small()
-                                .label("Escolher foto")
+                                .label(crate::i18n::message!(language, "choosePhoto"))
                                 .disabled(self.local_profile_photo_pending)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.choose_local_profile_photo(window, cx)
@@ -1205,7 +1322,7 @@ impl Workspace {
                                 crate::ui::action_button("remove-local-profile-photo")
                                     .small()
                                     .ghost()
-                                    .label("Remover")
+                                    .label(crate::i18n::message!(language, "remove"))
                                     .disabled(self.local_profile_photo_pending)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         match crate::local_profile::remove_photo() {
@@ -1214,7 +1331,7 @@ impl Workspace {
                                                 this.local_profile_error = None;
                                             }
                                             Err(error) => {
-                                                this.local_profile_error = Some(error.to_string())
+                                                this.local_profile_error = Some(crate::local_profile::ProfileError::Photo(error.into()))
                                             }
                                         }
                                         cx.notify();
@@ -1223,8 +1340,8 @@ impl Workspace {
                         }),
                 ),
             )
-            .when_some(self.local_profile_error.clone(), |section, error| {
-                section.child(div().text_sm().text_color(rgb(ERROR)).child(error))
+            .when_some(self.local_profile_error.as_ref(), |section, error| {
+                section.child(div().text_sm().text_color(rgb(ERROR)).child(error.localized(language)))
             })
     }
 
@@ -1237,7 +1354,7 @@ impl Workspace {
                     && !email.chars().any(char::is_whitespace)
             })
         {
-            self.local_profile_error = Some("Digite um e-mail válido.".into());
+            self.local_profile_error = Some(crate::local_profile::ProfileError::InvalidEmail);
             cx.notify();
             return;
         }
@@ -1248,13 +1365,14 @@ impl Workspace {
             Err(error) => {
                 self.layout.local_profile_name = previous_name;
                 self.layout.local_profile_email = previous_email;
-                Some(error.to_string())
+                Some(crate::local_profile::ProfileError::Save(error))
             }
         };
         cx.notify();
     }
 
     fn choose_local_profile_photo(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let language = Language::resolve(self.layout.language);
         if self.local_profile_photo_pending {
             return;
         }
@@ -1265,7 +1383,7 @@ impl Workspace {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Selecionar foto do perfil".into()),
+            prompt: Some(crate::i18n::message!(language, "chooseProfilePhoto").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
@@ -1274,22 +1392,21 @@ impl Workspace {
                         cx.background_spawn(async move {
                             crate::local_profile::import_photo(&path)
                                 .map(Some)
-                                .map_err(|error| error.to_string())
                         })
                         .await
                     }
                     None => Ok(None),
                 },
                 Ok(Ok(None)) => Ok(None),
-                Ok(Err(error)) => Err(error.to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(Err(error)) => Err(crate::local_profile::PhotoError::Other(error.to_string())),
+                Err(error) => Err(crate::local_profile::PhotoError::Other(error.to_string())),
             };
             let _ = this.update_in(cx, |this, _, cx| {
                 this.local_profile_photo_pending = false;
                 match result {
                     Ok(Some(photo)) => this.local_profile_photo = Some(photo),
                     Ok(None) => {}
-                    Err(error) => this.local_profile_error = Some(error),
+                    Err(error) => this.local_profile_error = Some(crate::local_profile::ProfileError::Photo(error)),
                 }
                 cx.notify();
             });
@@ -1298,21 +1415,23 @@ impl Workspace {
     }
 
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
+        let language = Language::resolve(self.layout.language);
         match page {
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
             SettingsPage::History => self.history_view(cx).into_any_element(),
-            SettingsPage::Notifications => section("Delegações")
+            SettingsPage::Notifications => section(crate::i18n::message!(language, "delegations"))
                 .child(
                     setting_row(
-                        "Delegação concluída",
-                        "Exibir um aviso no Angelos quando o MCP receber a resposta.",
+                        crate::i18n::message!(language, "notifyDelegationDone"),
+                        crate::i18n::message!(language, "notifyDelegationDoneHelp"),
                     )
                     .child(
                         choice(
+                            language,
                             "notify-delegation-success",
                             self.layout.notify_delegation_success,
                         )
-                        .accessibility_label("Avisar delegação concluída")
+                        .accessibility_label(crate::i18n::message!(language, "notifyDelegationDone"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.notify_delegation_success =
                                 !this.layout.notify_delegation_success;
@@ -1322,15 +1441,16 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
-                        "Falha de delegação",
-                        "Exibir um aviso no Angelos quando a chamada falhar.",
+                        crate::i18n::message!(language, "notifyDelegationFailed"),
+                        crate::i18n::message!(language, "notifyDelegationFailedHelp"),
                     )
                     .child(
                         choice(
+                            language,
                             "notify-delegation-failure",
                             self.layout.notify_delegation_failure,
                         )
-                        .accessibility_label("Avisar falha de delegação")
+                        .accessibility_label(crate::i18n::message!(language, "notifyDelegationFailed"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.notify_delegation_failure =
                                 !this.layout.notify_delegation_failure;
@@ -1340,12 +1460,12 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
-                        "Aprovação pendente",
-                        "Exibir um aviso quando um agente pedir uma decisão no terminal.",
+                        crate::i18n::message!(language, "notifyApprovalPending"),
+                        crate::i18n::message!(language, "notifyApprovalHelp"),
                     )
                     .child(
-                        choice("notify-approval", self.layout.notify_approval_pending)
-                            .accessibility_label("Avisar aprovação pendente")
+                        choice(language, "notify-approval", self.layout.notify_approval_pending)
+                            .accessibility_label(crate::i18n::message!(language, "notifyApprovalPending"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.layout.notify_approval_pending =
                                     !this.layout.notify_approval_pending;
@@ -1355,14 +1475,14 @@ impl Workspace {
                 )
                 .into_any_element(),
             SettingsPage::LocalProfile => self.local_profile_settings(cx).into_any_element(),
-            SettingsPage::General => section("Inicialização e projetos")
+            SettingsPage::General => section(crate::i18n::message!(language, "startupAndProjects"))
                 .child(
                     setting_row(
-                        "Restaurar abas abertas",
-                        "As abas fixadas voltam ao iniciar.",
+                        crate::i18n::message!(language, "restoreTabs"),
+                        crate::i18n::message!(language, "restoreTabsHelp"),
                     )
                     .child(
-                        choice("resume-tabs", !self.layout.start_without_unpinned_tabs).on_click(
+                        choice(language, "resume-tabs", !self.layout.start_without_unpinned_tabs).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.layout.start_without_unpinned_tabs =
                                     !this.layout.start_without_unpinned_tabs;
@@ -1371,17 +1491,17 @@ impl Workspace {
                         ),
                     ),
                 )
-                .children(["Referência base", "Pasta de worktrees", "Prefixo de branch"]
+                .children([crate::i18n::message!(language, "baseRef"), crate::i18n::message!(language, "worktreeFolder"), crate::i18n::message!(language, "branchPrefix")]
                     .into_iter().zip(&self.default_inputs).map(|(label, input)| {
-                        setting_row(label, "Padrão para novos workspaces.")
-                            .child(div().w(crate::theme::ui_rem(245.)).child(Input::new(input)))
+                        setting_row(label.clone(), crate::i18n::message!(language, "newWorkspaceDefault"))
+                            .child(div().w(crate::theme::ui_rem(245.)).child(Input::new(input).aria_label(label)))
                     }))
                 .child(div().flex().justify_end().child(crate::ui::action_button("save-project-defaults")
-                    .label("Salvar padrões").small().on_click(cx.listener(|this, _, window, cx| {
+                    .label(crate::i18n::message!(language, "saveDefaults")).small().on_click(cx.listener(|this, _, window, cx| {
                         this.save_project_defaults(window, cx);
                     }))))
-                .child(setting_row("Ocultar worktrees externos", "Projetos podem substituir este padrão.")
-                    .child(choice("global-hide-external", self.layout.project_defaults.hide_external.unwrap_or(false))
+                .child(setting_row(crate::i18n::message!(language, "hideExternalWorktrees"), crate::i18n::message!(language, "projectOverrideHelp"))
+                    .child(choice(language, "global-hide-external", self.layout.project_defaults.hide_external.unwrap_or(false))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.layout.project_defaults.hide_external = Some(!this.layout.project_defaults.hide_external.unwrap_or(false));
                             this.persist(cx);
@@ -1391,8 +1511,8 @@ impl Workspace {
                                 }
                             }
                         }))))
-                .child(setting_row("Revisar workspaces a cada hora", "Mostra sugestões de arquivamento na barra lateral. O projeto pode substituir este padrão.")
-                    .child(choice("scan-workspaces", self.layout.scan_workspaces)
+                .child(setting_row(crate::i18n::message!(language, "scanWorkspaces"), crate::i18n::message!(language, "scanWorkspacesDefaultHelp"))
+                    .child(choice(language, "scan-workspaces", self.layout.scan_workspaces)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.scan_workspaces = !this.layout.scan_workspaces;
                             this.schedule_workspace_scans(cx);
@@ -1400,13 +1520,15 @@ impl Workspace {
                         }))))
                 .child(self.open_in_settings(cx))
                 .into_any_element(),
-            SettingsPage::Appearance => section("Aparência")
-                .child(setting_row("Zoom da interface", "Ajusta o tamanho dos textos e controles do Angelos.")
-                    .child(zoom_number_input(&self.ui_zoom_input, "Zoom da interface")))
+            SettingsPage::Appearance => section(translate(
+                Language::resolve(self.layout.language), "appearance", None,
+            ))
+                .child(setting_row(crate::i18n::message!(language, "interfaceZoom"), crate::i18n::message!(language, "interfaceZoomHelp"))
+                    .child(zoom_number_input(&self.ui_zoom_input, language, "interfaceZoom")))
                 .child(
-                    setting_row("Indicador de uso", "Mostrar o uso dos agentes no rodapé.")
+                    setting_row(crate::i18n::message!(language, "usageIndicator"), crate::i18n::message!(language, "usageIndicatorHelp"))
                         .child(
-                            choice("toggle-status-usage", !self.layout.hide_usage_bar).on_click(
+                            choice(language, "toggle-status-usage", !self.layout.hide_usage_bar).on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.layout.hide_usage_bar = !this.layout.hide_usage_bar;
                                     this.persist(cx);
@@ -1416,18 +1538,18 @@ impl Workspace {
                 )
                 .child(
                     setting_row(
-                        "Percentual de uso",
-                        "Escolha como apresentar os limites informados pelos provedores.",
+                        crate::i18n::message!(language, "usagePercentage"),
+                        crate::i18n::message!(language, "usagePercentageHelp"),
                     )
                     .child(
                         div().flex().gap_1().children(
                             [
-                                ("Restante", UsageDisplay::Remaining),
-                                ("Usado", UsageDisplay::Used),
+                                (crate::i18n::message!(language, "remainingQuota"), UsageDisplay::Remaining),
+                                (crate::i18n::message!(language, "usedQuota"), UsageDisplay::Used),
                             ]
                             .into_iter()
                             .map(|(label, mode)| {
-                                crate::ui::action_button(label)
+                                crate::ui::action_button(("settings-usage-display", usize::from(mode == UsageDisplay::Used)))
                                     .label(label)
                                     .ghost()
                                     .small()
@@ -1441,10 +1563,10 @@ impl Workspace {
                     ),
                 )
                 .into_any_element(),
-            SettingsPage::Terminal => section("Terminal")
+            SettingsPage::Terminal => section(crate::i18n::message!(language, "terminal"))
                 .when(cfg!(windows), |section| {
                     section.child(
-                        setting_row("Shell padrão", "Usado ao abrir um terminal avulso.").child(
+                        setting_row(crate::i18n::message!(language, "defaultShell"), crate::i18n::message!(language, "defaultShellHelp")).child(
                             div().flex().gap_1().children(
                                 [("PowerShell", false), ("CMD", true)].into_iter().map(
                                     |(label, cmd)| {
@@ -1465,25 +1587,25 @@ impl Workspace {
                 })
                 .child(
                     setting_row(
-                        "Fonte do terminal",
-                        "Escolha uma fonte instalada no seu sistema.",
+                        crate::i18n::message!(language, "terminalFont"),
+                        crate::i18n::message!(language, "terminalFontHelp"),
                     )
                     .children(self.terminal_font_picker.iter().map(|picker| {
                         div().w(crate::theme::ui_rem(225.)).child(
                             Select::new(picker)
                                 .id("terminal-font-family")
-                                .accessibility_label("Fonte do terminal")
+                                .accessibility_label(crate::i18n::message!(language, "terminalFont"))
                                 .placeholder(self.terminal_view_style(cx).font_family)
-                                .search_placeholder("Buscar fontes instaladas"),
+                                .search_placeholder(crate::i18n::message!(language, "searchInstalledFonts")),
                         )
                     })),
                 )
                 .child(
                     setting_row(
-                        "Zoom do terminal",
-                        "Ajusta a escala dos terminais. Com um painel em foco, Ctrl +, Ctrl − e Ctrl 0 ajustam apenas aquele painel.",
+                        crate::i18n::message!(language, "terminalZoom"),
+                        crate::i18n::message!(language, "terminalZoomHelp"),
                     )
-                    .child(zoom_number_input(&self.terminal_zoom_input, "Zoom do terminal")),
+                    .child(zoom_number_input(&self.terminal_zoom_input, language, "terminalZoom")),
                 )
                 .child({
                     let style = self.terminal_view_style(cx);
@@ -1492,68 +1614,76 @@ impl Workspace {
                         .font_family(style.font_family).text_size(style.font_size)
                         .bg(rgb(palette.background)).text_color(rgb(palette.foreground))
                         .child(div().child("$ cargo test  |  0123456789"))
-                        .child(div().text_color(rgb(palette.ansi[2])).child("test result: ok"))
+                        .child(div().text_color(rgb(palette.ansi[2])).child(crate::i18n::message!(language, "terminalPreviewSuccess")))
                         .child(div().mt_2().flex().gap_1().children(palette.ansi.into_iter().map(|color| {
                             div().size(px(14.)).rounded_sm().bg(rgb(color))
                         })))
                 })
-                .child(setting_row("Ao clicar em um link", "Ctrl+clique abre direto no navegador.")
+                .child(setting_row(crate::i18n::message!(language, "terminalLinkClick"), crate::i18n::message!(language, "terminalLinkClickHelp"))
                     .child(div().flex().flex_wrap().gap_1().children([
-                        ("Mostrar opções", crate::accounts::TerminalLinkClick::Menu),
-                        ("Abrir direto", crate::accounts::TerminalLinkClick::Open),
-                        ("Exigir Ctrl", crate::accounts::TerminalLinkClick::Modifier),
+                        (crate::i18n::message!(language, "showLinkOptions"), crate::accounts::TerminalLinkClick::Menu),
+                        (crate::i18n::message!(language, "openLinkDirectly"), crate::accounts::TerminalLinkClick::Open),
+                        (crate::i18n::message!(language, "requireCtrl"), crate::accounts::TerminalLinkClick::Modifier),
                     ].into_iter().map(|(label, mode)| {
-                        crate::ui::action_button(label).small().ghost().label(label)
+                        crate::ui::action_button(("settings-terminal-link-click", mode as usize)).small().ghost().label(label)
                             .selected(self.layout.terminal_link_click == mode)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.layout.terminal_link_click = mode;
                                 this.apply_terminal_preferences(cx);
                             }))
                     }))))
-                .child(setting_row("Clipboard do terminal (OSC 52)", "Permite que programas no terminal copiem texto para o sistema.")
-                    .child(choice("terminal-osc52", self.layout.terminal_clipboard_writes)
+                .child(setting_row(crate::i18n::message!(language, "terminalClipboard"), crate::i18n::message!(language, "terminalClipboardHelp"))
+                    .child(choice(language, "terminal-osc52", self.layout.terminal_clipboard_writes)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.layout.terminal_clipboard_writes = !this.layout.terminal_clipboard_writes;
                             this.apply_terminal_preferences(cx);
                         }))))
                 .child(self.terminal_snippets(cx))
                 .into_any_element(),
-            SettingsPage::Shortcuts => section("Teclado")
+            SettingsPage::Shortcuts => section(translate(language, "keyboard", None))
                 .children(
                     [
-                        ("Abrir ou fechar configurações", "Ctrl + ,"),
-                        ("Buscar agentes", "Ctrl + K"),
-                        ("Alternar barra lateral", "Ctrl + B"),
-                        ("Fechar aba", "Ctrl + Shift + W"),
-                        ("Buscar no terminal", "Ctrl + F"),
-                        ("Dividir terminal à direita", "Ctrl + Shift + D"),
-                        ("Dividir terminal abaixo", "Alt + Shift + D"),
-                        ("Alternar foco dos terminais", "Ctrl + Shift + J"),
-                        ("Expandir ou restaurar terminal", "Ctrl + Shift + M"),
-                        ("Criar workspace", "Ctrl + N"),
-                        ("Workspace anterior", "Ctrl + Shift + ↑"),
-                        ("Próximo workspace", "Ctrl + Shift + ↓"),
+                        ("toggleSettings", "Ctrl + ,"),
+                        ("searchAgents", "Ctrl + K"),
+                        ("toggleSidebar", "Ctrl + B"),
+                        ("closeTab", "Ctrl + Shift + W"),
+                        ("searchTerminal", "Ctrl + F"),
+                        ("splitTerminalRight", "Ctrl + Shift + D"),
+                        ("splitTerminalBelow", "Alt + Shift + D"),
+                        ("switchTerminalFocus", "Ctrl + Shift + J"),
+                        ("toggleTerminalExpansion", "Ctrl + Shift + M"),
+                        ("createWorkspace", "Ctrl + N"),
+                        ("previousWorkspace", "Ctrl + Shift + ↑"),
+                        ("nextWorkspace", "Ctrl + Shift + ↓"),
                     ]
                     .into_iter()
                     .map(|(label, binding)| {
-                        setting_row(label, "")
+                        let binding = binding.split(" + ").map(|key| match key {
+                            "Shift" => translate(language, "keyboardShift", None),
+                            _ => key.to_owned(),
+                        }).collect::<Vec<_>>().join(" + ");
+                        setting_row(translate(language, label, None), "")
                             .child(div().text_sm().text_color(rgb(MUTED)).child(binding))
                     }),
                 )
                 .into_any_element(),
             SettingsPage::Updates => self.updates_view(cx).into_any_element(),
-            SettingsPage::Diagnostics => section("Ambiente")
-                .child(setting_row("Versão do Angelos", env!("CARGO_PKG_VERSION")))
+            SettingsPage::Diagnostics => section(crate::i18n::message!(language, "environment"))
+                .child(setting_row(crate::i18n::message!(language, "angelosVersion"), env!("CARGO_PKG_VERSION")))
                 .child(setting_row(
-                    "MCP do Angelos",
-                    "Descoberta de agentes, envio e fila de delegações nos provedores compatíveis.",
+                    crate::i18n::message!(language, "angelosMcp"),
+                    crate::i18n::message!(language, "angelosMcpHelp"),
                 ))
                 .child(setting_row(
-                    "Logs locais",
+                    crate::i18n::message!(language, "localLogs"),
                     if cfg!(windows) {
-                        "%LOCALAPPDATA% / Angelos / logs"
+                        "%LOCALAPPDATA% / Angelos / logs".to_owned()
                     } else {
-                        "$XDG_DATA_HOME/angelos/logs (padrão: ~/.local/share/angelos/logs)"
+                        crate::i18n::message!(
+                            language, "xdgLogLocation",
+                            path = "$XDG_DATA_HOME/angelos/logs",
+                            fallback = "~/.local/share/angelos/logs"
+                        )
                     },
                 ))
                 .into_any_element(),
@@ -1561,24 +1691,25 @@ impl Workspace {
     }
 
     fn updates_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let (message, color) = match &self.update_check {
             UpdateCheck::Ready => (
-                "Consulte a última versão estável publicada no GitHub.".into(),
+                crate::i18n::message!(language, "updatesHelp"),
                 MUTED,
             ),
-            UpdateCheck::Checking => ("Consultando o GitHub…".into(), MUTED),
-            UpdateCheck::Current => ("Você está na versão mais recente.".into(), MUTED),
+            UpdateCheck::Checking => (crate::i18n::message!(language, "checkingGitHub"), MUTED),
+            UpdateCheck::Current => (crate::i18n::message!(language, "upToDate"), MUTED),
             UpdateCheck::Available(release) => {
-                (format!("Versão {} disponível.", release.tag_name), TEXT)
+                (crate::i18n::message!(language, "versionAvailable", version = release.tag_name.as_str()), TEXT)
             }
-            UpdateCheck::Failed(error) => ((*error).into(), ERROR),
+            UpdateCheck::Failed(error) => (crate::i18n::translate(language, error, None), ERROR),
         };
         let checking = matches!(self.update_check, UpdateCheck::Checking);
-        section("Atualizações do Angelos")
+        section(crate::i18n::message!(language, "angelosUpdates"))
             .child(
-                setting_row("Versão instalada", updates::INSTALLED).child(
+                setting_row(crate::i18n::message!(language, "installedVersion"), updates::INSTALLED).child(
                     crate::ui::action_button("check-for-updates")
-                        .label("Verificar atualizações")
+                        .label(crate::i18n::message!(language, "checkForUpdates"))
                         .small()
                         .disabled(checking)
                         .on_click(
@@ -1604,7 +1735,7 @@ impl Workspace {
                     section.child(
                         div().p(spacing::PANEL_INSET).child(
                             crate::ui::action_button("open-update-release")
-                                .label("Ver release")
+                                .label(crate::i18n::message!(language, "viewRelease"))
                                 .small()
                                 .on_click(move |_, _, cx| cx.open_url(&url)),
                         ),
@@ -1614,25 +1745,65 @@ impl Workspace {
     }
 }
 
-fn section(title: &'static str) -> Div {
+fn language_option(language: Option<Language>, label: String) -> Div {
+    div()
+        .w_full()
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap_2()
+        .when_some(language, |row, language| {
+            row.child(crate::assets::language_flag(language))
+        })
+        .when(language.is_none(), |row| {
+            row.child(div().flex().items_center().justify_center().size(rems(1.)).child(
+                Icon::default().path(LucideIcon::Globe.asset_path()).size(px(14.)).text_color(rgb(MUTED)),
+            ))
+        })
+        .child(label)
+}
+
+fn section(title: impl Into<SharedString>) -> Div {
     div().flex().flex_col().gap_1().child(
         div()
             .mb_2()
             .text_sm()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(title),
+            .child(title.into()),
     )
 }
 
-fn zoom_number_input(input: &Entity<InputState>, label: &'static str) -> Div {
+fn zoom_number_input(input: &Entity<InputState>, language: Language, label: &str) -> Div {
+    let step_down = crate::i18n::message!(language, "zoomDecrease");
+    let step_up = crate::i18n::message!(language, "zoomIncrease");
     div()
         .w(crate::theme::ui_rem(112.))
+        .h(crate::theme::ui_rem(28.))
         .flex_shrink_0()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(BORDER))
         .child(
-            NumberInput::new(input)
-                .small()
-                .accessibility_label(label)
-                .suffix(div().text_xs().text_color(rgb(MUTED)).child("%")),
+            gpui_kit::base::NumberInput::new(input)
+                .size_full()
+                .accessibility_label(translate(language, label, None))
+                .decrement_button(move |button| {
+                    button.accessibility_label(step_down)
+                        .flex().items_center().justify_center().min_w_6().h_full()
+                        .cursor_pointer()
+                        .hover(|button| button.bg(rgb(BORDER)))
+                        .child(gpui_icons::lucide(LucideIcon::Minus).size(px(12.)).text_color(rgb(TEXT)))
+                })
+                .input(Input::new(input).small().appearance(false).h_full()
+                    .text_align(TextAlign::Center)
+                    .suffix(div().text_xs().text_color(rgb(MUTED)).child("%")))
+                .increment_button(move |button| {
+                    button.accessibility_label(step_up)
+                        .flex().items_center().justify_center().min_w_6().h_full()
+                        .cursor_pointer()
+                        .hover(|button| button.bg(rgb(BORDER)))
+                        .child(gpui_icons::lucide(LucideIcon::Plus).size(px(12.)).text_color(rgb(TEXT)))
+                }),
         )
 }
 
@@ -1663,9 +1834,9 @@ fn setting_row(title: impl Into<SharedString>, help: impl Into<SharedString>) ->
         )
 }
 
-fn choice(id: &'static str, enabled: bool) -> Button {
+fn choice(language: Language, id: &'static str, enabled: bool) -> Button {
     crate::ui::action_button(id)
-        .label(if enabled { "Ativado" } else { "Desativado" })
+        .label(translate(language, if enabled { "enabled" } else { "disabled" }, None))
         .small()
         .ghost()
         .selected(enabled)
@@ -1673,21 +1844,53 @@ fn choice(id: &'static str, enabled: bool) -> Button {
 
 #[cfg(test)]
 mod tests {
+    use super::{GROUPS, SettingsPage, fold, matches_settings_search};
+    use crate::i18n::{Language, translate};
+
     #[test]
-    fn accent_free_search_matches_portuguese_settings() {
-        assert_eq!(
-            super::fold("Configurações e Aparência"),
-            "configuracoes e aparencia"
-        );
+    fn settings_navigation_and_search_resolve_in_each_locale() {
+        for language in Language::ALL {
+            for (heading, entries) in GROUPS {
+                assert_ne!(translate(language, heading, None), *heading);
+                for (page, _, keywords) in *entries {
+                    let title = translate(language, page.title(), None);
+                    let terms = translate(language, keywords, None);
+                    assert_ne!(title, page.title());
+                    assert_ne!(terms, *keywords);
+                    assert!(matches_settings_search(language, *page, keywords, "", &fold(&title)));
+                    assert!(matches_settings_search(language, *page, keywords, "", &fold(&terms)));
+                }
+            }
+        }
+        assert!(matches_settings_search(
+            Language::French, SettingsPage::Diagnostics, "diagnosticSearch", "", "journaux",
+        ));
+        assert!(matches_settings_search(
+            Language::Spanish, SettingsPage::Appearance, "appearanceSearch", "", "idioma",
+        ));
+    }
+
+    #[test]
+    fn accent_free_search_matches_supported_languages() {
+        for (original, expected) in [
+            ("Configurações e Aparência", "configuracoes e aparencia"),
+            ("Fenêtre et accès", "fenetre et acces"),
+            ("Priorità e più", "priorita e piu"),
+            ("Configuración en español", "configuracion en espanol"),
+            ("Re\u{301}glages", "reglages"),
+        ] {
+            assert_eq!(super::fold(original), expected);
+        }
     }
 }
 
-fn navigation_button(id: &'static str, icon: LucideIcon, label: &'static str) -> Button {
+fn navigation_button(id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
     crate::ui::action_button(id)
         .ghost()
         .small()
         .w_full()
-        .accessibility_label(label)
+        .accessibility_label(label.clone())
         .child(
             div()
                 .w_full()

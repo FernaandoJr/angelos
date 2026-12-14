@@ -47,7 +47,7 @@ mod view;
 pub use consts::DEFAULT_GRID_SIZE;
 pub use error::{Error, Result};
 pub use event::TerminalEvent;
-pub use grid::{Grid, GridSize};
+pub use grid::{FindError, Grid, GridSize};
 pub use keys::{KeyInput, key_to_bytes};
 pub use mouse::{MouseButton, MouseInput, mouse_to_bytes};
 pub use paste::paste_payload;

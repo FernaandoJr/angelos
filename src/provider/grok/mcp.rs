@@ -30,7 +30,7 @@ pub(super) fn configure(
 ) -> io::Result<()> {
     let data_root = data
         .parent()
-        .ok_or_else(|| io::Error::other("Raiz de dados do Angelos inválida."))?;
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidAngelosDataRoot"))?;
     let desired = Registration {
         executable: executable.to_owned(),
         data_root: data_root.to_owned(),
@@ -56,10 +56,7 @@ pub(super) fn configure(
         // Recover by recognizing the current executable and exact arguments.
         let owned = matches(&desired) || previous.as_ref().is_some_and(matches);
         if !owned {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "O perfil já tem uma configuração MCP chamada angelos. Renomeie-a para conectar o MCP do aplicativo.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "renameConflictingMcpConfiguration"));
         }
         if previous.as_ref() == Some(&desired) && matches(&desired) {
             return Ok(());

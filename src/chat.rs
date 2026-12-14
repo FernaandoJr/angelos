@@ -1,3 +1,4 @@
+use crate::i18n::{Language, message};
 use gpui_kit::{prelude::FluentBuilder, *};
 use serde::Deserialize;
 
@@ -112,7 +113,7 @@ impl Timeline {
     }
 }
 
-fn message(label: &'static str, text: String, from_user: bool) -> Div {
+fn message(label: impl Into<SharedString>, text: String, from_user: bool) -> Div {
     let copy = text.clone();
     div()
         .flex()
@@ -130,7 +131,7 @@ fn message(label: &'static str, text: String, from_user: bool) -> Div {
                     div()
                         .text_size(crate::theme::ui_rem(12.))
                         .text_color(rgb(MUTED))
-                        .child(label),
+                        .child(label.into()),
                 )
                 .child(
                     crate::ui::icon_control(
@@ -160,29 +161,29 @@ fn activity(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn render_item(item: &Item, agent_label: &'static str) -> Option<Div> {
+fn render_item(language: Language, item: &Item, agent_label: &SharedString) -> Option<Div> {
     match item {
         Item::UserMessage { content } => {
             let text = content
                 .iter()
                 .map(|input| match input {
-                    Input::Text { text } => text.as_str(),
-                    Input::Image | Input::LocalImage => "[Imagem]",
-                    Input::Other => "[Anexo]",
+                    Input::Text { text } => text.clone(),
+                    Input::Image | Input::LocalImage => format!("[{}]", message!(language, "chatImage")),
+                    Input::Other => format!("[{}]", message!(language, "chatAttachment")),
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            Some(message("Pedido", text, true))
+            Some(message(message!(language, "chatRequest"), text, true))
         }
-        Item::AgentMessage { text } => Some(message(agent_label, text.clone(), false)),
-        Item::CommandExecution { command } => Some(activity(format!("Terminal · {command}"))),
-        Item::FileChange => Some(activity("Arquivos alterados")),
+        Item::AgentMessage { text } => Some(message(agent_label.clone(), text.clone(), false)),
+        Item::CommandExecution { command } => Some(activity(message!(language, "chatTerminalCommand", command = command.as_str()))),
+        Item::FileChange => Some(activity(message!(language, "chatFilesChanged"))),
         Item::McpToolCall { server, tool } => Some(activity(format!("{server} · {tool}"))),
         Item::Other => None,
     }
 }
 
-pub fn render(timeline: &Timeline, agent_label: &'static str) -> impl IntoElement {
+pub fn render(language: Language, timeline: &Timeline, agent_label: SharedString) -> impl IntoElement {
     div()
         .w_full()
         .max_w(crate::theme::ui_rem(820.))
@@ -192,13 +193,13 @@ pub fn render(timeline: &Timeline, agent_label: &'static str) -> impl IntoElemen
         .flex_col()
         .gap_4()
         .when(timeline.turns.is_empty(), |body| {
-            body.child(activity("Esta conversa ainda não tem mensagens."))
+            body.child(activity(message!(language, "chatEmpty")))
         })
         .children(timeline.turns.iter().map(|turn| {
             let status = match turn.status {
-                TurnStatus::InProgress => Some("Em andamento"),
-                TurnStatus::Interrupted => Some("Turno interrompido"),
-                TurnStatus::Failed => Some("Falha no turno"),
+                TurnStatus::InProgress => Some(message!(language, "chatInProgress")),
+                TurnStatus::Interrupted => Some(message!(language, "chatTurnInterrupted")),
+                TurnStatus::Failed => Some(message!(language, "chatTurnFailed")),
                 TurnStatus::Completed | TurnStatus::Unknown => None,
             };
             div()
@@ -207,7 +208,7 @@ pub fn render(timeline: &Timeline, agent_label: &'static str) -> impl IntoElemen
                 .flex_col()
                 .gap_2()
                 .children(turn.items.iter().enumerate().filter_map(|(index, item)| {
-                    render_item(item, agent_label).map(|item| item.id(("chat-item", index)))
+                    render_item(language, item, &agent_label).map(|item| item.id(("chat-item", index)))
                 }))
                 .children(status.map(activity))
                 .children(
@@ -233,7 +234,7 @@ fn delegation(turn: &Turn) -> Option<(&str, &str)> {
     (!sender.is_empty() && !sender.contains('\n')).then_some((sender, body))
 }
 
-pub fn render_activity(timeline: &Timeline, destination: &str) -> impl IntoElement {
+pub fn render_activity(language: Language, timeline: &Timeline, destination: &str) -> impl IntoElement {
     let mut calls = timeline
         .turns
         .iter()
@@ -246,15 +247,15 @@ pub fn render_activity(timeline: &Timeline, destination: &str) -> impl IntoEleme
         .flex_col()
         .gap_2()
         .when(calls.peek().is_none(), |panel| {
-            panel.child(activity("Nenhuma delegação no histórico carregado."))
+            panel.child(activity(message!(language, "chatNoDelegations")))
         })
         .children(calls.map(|(turn, sender, body)| {
             let status = match turn.status {
-                TurnStatus::Completed => "Concluído",
-                TurnStatus::InProgress => "Em andamento",
-                TurnStatus::Failed => "Falhou",
-                TurnStatus::Interrupted => "Interrompido",
-                TurnStatus::Unknown => "Estado indisponível",
+                TurnStatus::Completed => message!(language, "chatCompleted"),
+                TurnStatus::InProgress => message!(language, "chatInProgress"),
+                TurnStatus::Failed => message!(language, "chatFailed"),
+                TurnStatus::Interrupted => message!(language, "chatInterrupted"),
+                TurnStatus::Unknown => message!(language, "chatStatusUnknown"),
             };
             let result = match turn.status {
                 TurnStatus::Completed => turn.items.iter().rev().find_map(|item| match item {

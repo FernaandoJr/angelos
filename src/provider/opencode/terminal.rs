@@ -42,7 +42,7 @@ impl Terminal {
         let plugin = runtime.path().join("terminal.mjs");
         fs::write(&plugin, include_bytes!("terminal.mjs"))?;
         let plugin = Url::from_file_path(plugin)
-            .map_err(|_| io::Error::other("Caminho do plugin OpenCode inválido."))?;
+            .map_err(|_| crate::i18n::io_message(io::ErrorKind::Other, "opencodeInvalidPluginPath"))?;
         let config = runtime.path().join("tui.json");
         fs::write(
             &config,
@@ -107,7 +107,7 @@ impl Target {
             .parse::<u16>()
             .ok()
             .filter(|&port| port != 0)
-            .ok_or_else(|| io::Error::other("Porta do terminal OpenCode inválida."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "opencodeInvalidPort"))?;
         Ok(Self {
             active,
             address,
@@ -128,7 +128,7 @@ impl Target {
         body: Option<Value>,
     ) -> io::Result<gpui_pre_reqwest::blocking::Response> {
         if read_address(&self.active)? != self.address {
-            return Err(io::Error::other("O terminal OpenCode foi reaberto."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeTerminalReopened"));
         }
         let url = format!("http://127.0.0.1:{}{path}", self.port);
         let request = match body {
@@ -168,9 +168,7 @@ impl Target {
             .filter(|id| server::valid_session(id))
             .map(str::to_owned)
             .ok_or_else(|| {
-                io::Error::other(
-                    "O terminal OpenCode não tem uma conversa selecionada neste workspace.",
-                )
+                crate::i18n::io_message(io::ErrorKind::Other, "opencodeNoSelectedConversation")
             })
     }
 }
@@ -216,14 +214,10 @@ impl DelegationTarget for Target {
             })),
         )?;
         if response.status() == StatusCode::CONFLICT {
-            return Err(io::Error::other(
-                "A conversa do OpenCode mudou ou está ocupada.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeConversationBusy"));
         }
         if response.status() != StatusCode::ACCEPTED {
-            return Err(io::Error::other(
-                "O OpenCode não confirmou o envio da delegação.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeDelegationNotAccepted"));
         }
         if let Some(control) = control {
             control.mark_running(&message);
@@ -237,10 +231,7 @@ impl DelegationTarget for Target {
             }
             thread::sleep(Duration::from_millis(350));
         }
-        Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "O OpenCode não concluiu a delegação no prazo.",
-        ))
+        Err(crate::i18n::io_message(io::ErrorKind::TimedOut, "opencodeDelegationTimeout"))
     }
 }
 
@@ -249,10 +240,7 @@ impl UsageSource for super::OpenCode {
         let target = Target::connect(home)?;
         let observation = target.read_usage()?;
         if !server::valid_session(&observation.conversation) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Conversa OpenCode inválida.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "opencodeInvalidConversationData"));
         }
         if let Some(total) = observation.total {
             let tokens = TokenUsage {
@@ -337,7 +325,7 @@ fn check_open(home: &Path) -> io::Result<()> {
     match lock.try_lock() {
         Err(fs::TryLockError::WouldBlock) => Ok(()),
         Err(error) => Err(error.into()),
-        Ok(()) => Err(io::Error::other("O terminal OpenCode está fechado.")),
+        Ok(()) => Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeTerminalClosed")),
     }
 }
 

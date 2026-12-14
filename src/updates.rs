@@ -46,29 +46,29 @@ pub(crate) fn check() -> Result<Option<Release>, &'static str> {
         .timeout(Duration::from_secs(12))
         .user_agent(concat!("Angelos/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|_| "Não foi possível iniciar a consulta de atualizações.")?;
+        .map_err(|_| "updateClientFailed")?;
     let response = client
         .get(LATEST)
         .header("Accept", "application/vnd.github+json")
         .send()
-        .map_err(|_| "Não foi possível conectar ao GitHub. Tente novamente.")?;
+        .map_err(|_| "updateConnectionFailed")?;
     match response.status() {
         StatusCode::OK => {}
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => {
-            return Err("O GitHub limitou ou bloqueou a consulta. Tente novamente mais tarde.");
+            return Err("updateRequestLimited");
         }
-        _ => return Err("O GitHub não retornou uma release publicada."),
+        _ => return Err("updateReleaseMissing"),
     }
     let mut bytes = Vec::new();
     response
         .take(MAX_RESPONSE + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| "A leitura da resposta do GitHub foi interrompida.")?;
+        .map_err(|_| "updateConnectionFailed")?;
     if bytes.len() as u64 > MAX_RESPONSE {
-        return Err("A resposta do GitHub excedeu o tamanho esperado.");
+        return Err("updateResponseTooLarge");
     }
-    let installed = Version::parse(INSTALLED).map_err(|_| "Versão local inválida.")?;
-    let release = serde_json::from_slice(&bytes).map_err(|_| "Resposta inválida do GitHub.")?;
+    let installed = Version::parse(INSTALLED).map_err(|_| "invalidInstalledVersion")?;
+    let release = serde_json::from_slice(&bytes).map_err(|_| "invalidUpdateResponse")?;
     newer_stable_release(release, &installed)
 }
 
@@ -80,7 +80,7 @@ fn newer_stable_release(
         return Ok(None);
     }
     let tag = release.tag_name.strip_prefix('v').unwrap_or(&release.tag_name);
-    let version = Version::parse(tag).map_err(|_| "A release do GitHub tem uma versão inválida.")?;
+    let version = Version::parse(tag).map_err(|_| "invalidReleaseVersion")?;
     Ok((version.pre.is_empty() && version.cmp_precedence(installed).is_gt()).then_some(release))
 }
 

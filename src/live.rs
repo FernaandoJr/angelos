@@ -182,18 +182,14 @@ impl LiveSession {
             .truncate(false)
             .open(home.join("angelos-session.lock"))?;
         profile_lock.try_lock().map_err(|error| {
-            io::Error::other(format!(
-                "Este perfil já tem uma sessão Angelos aberta: {error}"
-            ))
+            io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
         })?;
         let registration = home.join("angelos-live.json");
         if let Ok(previous) = read_endpoint(home)
             && !previous.tracked
             && Rpc::connect(&previous).is_ok()
         {
-            return Err(io::Error::other(
-                "Este perfil já tem uma sessão Angelos aberta.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "profileSessionAlreadyOpen"));
         }
         let directory = tempfile::Builder::new()
             .prefix("angelos-")
@@ -297,8 +293,10 @@ impl LiveSession {
                             "error_kind": format!("{:?}", error.kind()),
                         }),
                     );
-                    return Err(io::Error::other(format!(
-                        "Falha ao iniciar Codex: {error}. {log}"
+                    return Err(io::Error::other(crate::i18n::UiError::context_with_args(
+                        "codexServerStartFailed",
+                        error,
+                        [("log", log)],
                     )));
                 }
                 Err(_) => std::thread::sleep(Duration::from_millis(60)),
@@ -315,8 +313,10 @@ impl LiveSession {
             Some(id) => {
                 let response = rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
                     .map_err(|error| {
-                        io::Error::other(format!(
-                            "A conversa {id} está indisponível. Tente novamente ou escolha uma conversa existente. {error}"
+                        io::Error::other(crate::i18n::UiError::context_with_args(
+                            "codexConversationUnavailable",
+                            error,
+                            [("conversation", id.clone())],
                         ))
                     })?;
                 if let Some((cwd, _, previous_paths)) = checkout {
@@ -329,9 +329,7 @@ impl LiveSession {
                         {
                             relocate_thread = Some(id.clone());
                         } else {
-                            return Err(io::Error::other(
-                                "A conversa pertence a outro checkout ou seu diretório está indisponível.",
-                            ));
+                            return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexConversationCheckoutUnavailable"));
                         }
                     }
                 }
@@ -356,9 +354,7 @@ impl LiveSession {
                     (Some(id), None) if latest["nextCursor"].is_null() => Some(id.to_owned()),
                     (None, None) if latest["nextCursor"].is_null() => None,
                     _ => {
-                        return Err(io::Error::other(
-                            "Há mais de uma conversa no histórico. Escolha a conversa existente que deseja retomar.",
-                        ));
+                        return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexChooseConversation"));
                     }
                 }
             }
@@ -530,12 +526,13 @@ pub(crate) fn prepare_history_switch(
             json!({"threadId":target,"includeTurns":false}),
         )?;
         if !thread_in_checkout(&response["thread"], &checkout) {
-            return Err(io::Error::other("A conversa pertence a outro checkout."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationOutsideProfile"));
         }
     }
     if thread_is_active(&mut rpc, &current)? {
-        return Err(io::Error::other(
-            "Aguarde o turno terminar antes de trocar de conversa.",
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::Other,
+            "conversationSwitchTurnActive",
         ));
     }
     // Stop accepting new delegations before handing the profile to a new session.
@@ -635,9 +632,9 @@ pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Ve
 fn read_thread_id(path: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(path) {
         Ok(id) if !id.trim().is_empty() => Ok(Some(id.trim().to_owned())),
-        Ok(_) => Err(io::Error::new(
+        Ok(_) => Err(crate::i18n::io_message(
             io::ErrorKind::InvalidData,
-            "ID de conversa vazio.",
+            "emptyConversationId",
         )),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
@@ -665,7 +662,7 @@ impl Endpoint {
 
     fn active_thread(&self) -> io::Result<String> {
         read_thread_id(&self.active_thread_path())?.ok_or_else(|| {
-            io::Error::other("O Codex ainda não confirmou a conversa aberta nesta aba.")
+            crate::i18n::io_message(io::ErrorKind::Other, "codexConversationNotConfirmed")
         })
     }
 
@@ -1013,9 +1010,9 @@ impl TrackedThread {
 
 fn observe_approval(pending: &Approvals, packet: &Value) {
     let kind = match packet["method"].as_str() {
-        Some("item/commandExecution/requestApproval") => "comando",
-        Some("item/fileChange/requestApproval") => "alteração de arquivos",
-        Some("item/permissions/requestApproval") => "permissão",
+        Some("item/commandExecution/requestApproval") => "approvalCommand",
+        Some("item/fileChange/requestApproval") => "approvalFileChange",
+        Some("item/permissions/requestApproval") => "approvalPermission",
         Some("serverRequest/resolved") => {
             let id = &packet["params"]["requestId"];
             if !id.is_null() {
@@ -1384,9 +1381,7 @@ pub fn chat_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<(Strin
     });
     if let Some((expected_thread, cursor)) = cursor {
         if expected_thread != thread {
-            return Err(io::Error::other(
-                "A conversa aberta mudou. Recarregue o histórico.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationChangedReloadHistory"));
         }
         params["cursor"] = json!(cursor);
     }
@@ -1400,9 +1395,7 @@ pub fn chat_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<(Strin
         Err(error) => return Err(error),
     };
     if endpoint.active_thread()? != thread {
-        return Err(io::Error::other(
-            "A conversa aberta mudou. Recarregue o histórico.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationChangedReloadHistory"));
     }
     Ok((thread, page))
 }
@@ -1823,9 +1816,9 @@ impl<'a> Rpc<'a> {
     fn read(&mut self) -> io::Result<Value> {
         loop {
             if Instant::now() >= self.deadline {
-                return Err(io::Error::new(
+                return Err(crate::i18n::io_message(
                     io::ErrorKind::TimedOut,
-                    "O Codex não retornou a tempo. Verifique a aba do agente.",
+                    "codexResponseTimedOut",
                 ));
             }
             let socket = match &mut self.transport {
@@ -1833,9 +1826,9 @@ impl<'a> Rpc<'a> {
                 RpcTransport::Stdio { output, .. } => {
                     let mut line = String::new();
                     if output.read_line(&mut line)? == 0 {
-                        return Err(io::Error::new(
+                        return Err(crate::i18n::io_message(
                             io::ErrorKind::UnexpectedEof,
-                            "O Codex fechou o processo em segundo plano.",
+                            "codexBackgroundProcessEnded",
                         ));
                     }
                     if let Ok(packet) = serde_json::from_str(&line) {
@@ -1847,7 +1840,7 @@ impl<'a> Rpc<'a> {
             match socket.read() {
                 Ok(Message::Text(text)) => return Ok(serde_json::from_str(&text)?),
                 Ok(Message::Close(_)) => {
-                    return Err(io::Error::other("A sessão Codex foi fechada."));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexSessionClosed"));
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))
@@ -1975,7 +1968,7 @@ mod tests {
         observe_approval(&pending, &packet);
         assert_eq!(
             pending.lock().unwrap().get_mut("4").and_then(Option::take),
-            Some("comando")
+            Some("approvalCommand")
         );
         observe_approval(&pending, &packet);
         assert_eq!(pending.lock().unwrap().get("4"), Some(&None));

@@ -369,10 +369,7 @@ fn active_dir(home: &Path) -> io::Result<PathBuf> {
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("angelos-claude-"))
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Diretório de atividade do Claude inválido.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeActivityFolderInvalid"));
     }
     Ok(dir)
 }
@@ -399,10 +396,7 @@ impl ActivityFeed for ClaudeActivity {
     }
 
     fn load_older(&self, _home: &Path, _conversation: &str, _cursor: &str) -> io::Result<Timeline> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "A atividade do Claude Code não tem páginas anteriores.",
-        ))
+        Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "claudeNoOlderActivity"))
     }
 }
 

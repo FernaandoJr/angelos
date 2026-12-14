@@ -2,6 +2,7 @@ use gpui_icons::LucideIcon;
 use gpui_kit::{component::Icon, prelude::FluentBuilder, *};
 
 use crate::{diagnostics, workspace::Workspace};
+use crate::i18n::{Language, translate};
 
 use crate::theme::{BORDER, CANVAS, CHROME, HOVER, MUTED, SELECTED, SURFACE, TEXT};
 
@@ -33,7 +34,7 @@ pub(crate) fn workspace_shortcut(key: &Keystroke) -> bool {
             || (!m.control && m.alt && m.shift && key.key == "d"))
 }
 
-fn shortcut(label: &'static str, direction: Option<LucideIcon>) -> Div {
+fn shortcut(label: String, direction: Option<LucideIcon>) -> Div {
     let cap = || {
         div()
             .h(crate::theme::ui_rem(20.))
@@ -85,7 +86,7 @@ fn shortcut(label: &'static str, direction: Option<LucideIcon>) -> Div {
         )
 }
 
-fn welcome_button(id: &'static str, icon: LucideIcon, text: &'static str) -> Stateful<Div> {
+fn welcome_button(id: &'static str, icon: LucideIcon, text: String) -> Stateful<Div> {
     div()
         .id(id)
         .h(crate::theme::ui_rem(36.))
@@ -109,6 +110,7 @@ fn welcome_button(id: &'static str, icon: LucideIcon, text: &'static str) -> Sta
 
 impl Workspace {
     pub(crate) fn welcome(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         div()
             .id("welcome")
             .size_full()
@@ -159,7 +161,7 @@ impl Workspace {
                             .line_height(px(20.))
                             .text_color(rgb(MUTED))
                             .text_center()
-                            .child("Selecione um workspace na barra lateral para começar."),
+                            .child(translate(language, "selectWorkspaceToStart", None)),
                     )
                     .child(
                         div()
@@ -172,7 +174,7 @@ impl Workspace {
                                 welcome_button(
                                     "welcome-add",
                                     LucideIcon::FolderPlus,
-                                    "Adicionar projeto",
+                                    translate(language, "addProject", None),
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
@@ -188,7 +190,7 @@ impl Workspace {
                                 welcome_button(
                                     "welcome-create",
                                     LucideIcon::GitBranchPlus,
-                                    "Criar workspace",
+                                    translate(language, "createWorkspace", None),
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| this.create_from_selection(window, cx),
@@ -203,9 +205,9 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(crate::theme::ui_rem(8.))
-                            .child(shortcut("Criar workspace", None))
-                            .child(shortcut("Workspace anterior", Some(LucideIcon::ArrowUp)))
-                            .child(shortcut("Próximo workspace", Some(LucideIcon::ArrowDown))),
+                            .child(shortcut(translate(language, "createWorkspace", None), None))
+                            .child(shortcut(translate(language, "previousWorkspace", None), Some(LucideIcon::ArrowUp)))
+                            .child(shortcut(translate(language, "nextWorkspace", None), Some(LucideIcon::ArrowDown))),
                     ),
             )
     }

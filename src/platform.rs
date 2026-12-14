@@ -109,7 +109,7 @@ pub(crate) fn publish_directory(source: &Path, destination: &Path) -> io::Result
 pub(crate) fn data_dir() -> io::Result<PathBuf> {
     env::var_os("LOCALAPPDATA")
         .map(|path| PathBuf::from(path).join("Angelos"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA indisponível"))
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::NotFound, "localAppDataUnavailable"))
 }
 
 #[cfg(not(windows))]
@@ -119,7 +119,7 @@ pub(crate) fn data_dir() -> io::Result<PathBuf> {
         .filter(|path| path.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
         .map(|path| path.join("angelos"))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Diretório pessoal indisponível"))
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::NotFound, "homeDirectoryUnavailable"))
 }
 
 #[cfg(not(windows))]
@@ -169,7 +169,7 @@ fn desktop_mutex(name: &str) -> io::Result<Option<std::os::windows::io::OwnedHan
 #[cfg(not(windows))]
 pub(crate) fn acquire_window_lock() -> io::Result<Option<fs::File>> {
     let directory = env::home_dir()
-        .ok_or_else(|| io::Error::other("Diretório pessoal indisponível."))?
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "homeDirectoryUnavailable"))?
         .join(".local/state/angelos");
     create_data_dir(&directory)?;
     let lock = fs::OpenOptions::new()

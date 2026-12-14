@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use gpui_icons::LucideIcon;
-use gpui_kit::component::Theme;
+use gpui_kit::component::{Sizable, Theme, button::{Button, ButtonVariants}};
 use gpui_kit::*;
 
 actions!(terminal_links, [OpenLinkSettings]);
@@ -121,7 +121,6 @@ impl<T: Transport> TerminalView<T> {
         let theme = Theme::global(cx);
         let muted = theme.muted_foreground;
         let border = theme.border;
-        let hover = theme.accent;
         let open = url.clone();
         let copy = url.clone();
         Some(
@@ -165,22 +164,24 @@ impl<T: Transport> TerminalView<T> {
                                 .child(url.clone()),
                         )
                         .child(
-                            div()
-                                .id("copy-link")
-                                .p_1()
-                                .cursor_pointer()
-                                .hover(move |item| item.bg(hover))
+                            Button::new("copy-link")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .accessibility_label(self.style.link_copy_label.clone())
+                                .tooltip(self.style.link_copy_label.clone())
                                 .child(link_icon(LucideIcon::Copy, muted))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                                 }),
                         )
                         .child(
-                            div()
-                                .id("terminal-link-settings")
-                                .p_1()
-                                .cursor_pointer()
-                                .hover(move |item| item.bg(hover))
+                            Button::new("terminal-link-settings")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .accessibility_label(self.style.link_settings_label.clone())
+                                .tooltip(self.style.link_settings_label.clone())
                                 .child(link_icon(LucideIcon::Settings, muted))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.link_menu = None;
@@ -192,17 +193,17 @@ impl<T: Transport> TerminalView<T> {
                         ),
                 )
                 .child(
-                    div()
-                        .id("open-link")
-                        .flex()
+                    Button::new("open-link")
+                        .ghost()
+                        .small()
+                        .w_full()
                         .items_center()
                         .gap_2()
                         .p_1()
-                        .cursor_pointer()
-                        .hover(move |item| item.bg(hover))
+                        .accessibility_label(self.style.link_browser_label.clone())
                         .child(link_icon(LucideIcon::ExternalLink, muted))
-                        .child(div().flex_1().child("Navegador do sistema"))
-                        .child(div().text_xs().text_color(muted).child("Ctrl+clique"))
+                        .child(div().flex_1().child(self.style.link_browser_label.clone()))
+                        .child(div().text_xs().text_color(muted).child(self.style.link_modifier_hint.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.open_url(&open);
                             this.link_menu = None;

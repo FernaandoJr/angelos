@@ -43,6 +43,8 @@ pub(crate) enum TerminalLinkClick {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
+    #[serde(deserialize_with = "crate::i18n::deserialize_language_preference")]
+    pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) automatic_usage_windows: std::collections::HashMap<AccountId, u64>,
     pub(crate) usage_window_targets: std::collections::HashMap<AccountId, u16>,
     pub(crate) local_profile_name: String,
@@ -109,12 +111,20 @@ pub fn load_workspace(accounts: &[Account]) -> io::Result<WorkspaceState> {
     load_workspace_from(&root()?, accounts)
 }
 
+pub(crate) fn saved_language() -> Option<crate::i18n::Language> {
+    read_workspace_state(&root().ok()?).ok()?.language
+}
+
+fn read_workspace_state(root: &Path) -> io::Result<WorkspaceState> {
+    match fs::read(root.join("workspace.json")) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(WorkspaceState::default()),
+        Err(error) => Err(error),
+    }
+}
+
 fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<WorkspaceState> {
-    let mut state = match fs::read(root.join("workspace.json")) {
-        Ok(bytes) => serde_json::from_slice::<WorkspaceState>(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => WorkspaceState::default(),
-        Err(error) => return Err(error),
-    };
+    let mut state = read_workspace_state(root)?;
     let exists = |id: &AccountId| accounts.iter().any(|account| &account.id == id);
     let mut seen = std::collections::HashSet::new();
     state
@@ -135,8 +145,11 @@ fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<Workspac
 }
 
 pub fn save_workspace(state: &WorkspaceState) -> io::Result<()> {
-    let root = root()?;
-    crate::platform::create_data_dir(&root)?;
+    save_workspace_to(&root()?, state)
+}
+
+fn save_workspace_to(root: &Path, state: &WorkspaceState) -> io::Result<()> {
+    crate::platform::create_data_dir(root)?;
     write_atomic(&root.join("workspace.json"), &serde_json::to_vec(state)?)
 }
 
@@ -171,16 +184,13 @@ fn account_id(home: &Path) -> io::Result<AccountId> {
     home.file_name()
         .and_then(|name| name.to_str())
         .map(str::to_owned)
-        .ok_or_else(|| io::Error::other("Identificador de conta inválido."))
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidAccountId"))
 }
 
 fn valid_name(name: &str) -> io::Result<&str> {
     let name = name.trim();
     if name.is_empty() || name.contains('|') || name.to_lowercase().len() > 60 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Informe um nome de até 60 caracteres sem |",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "invalidAccountName"));
     }
     Ok(name)
 }
@@ -191,10 +201,7 @@ pub fn rename_account(account: &Account, name: &str) -> io::Result<Account> {
         .iter()
         .any(|other| other.home != account.home && other.name.to_lowercase() == name.to_lowercase())
     {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "Já existe um agente com esse nome.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "accountNameTaken"));
     }
     let updated = Account {
         name: name.to_owned(),
@@ -216,7 +223,7 @@ fn delete_account_in(root: &Path, account: &Account) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if home.parent() != Some(root.as_path()) || account_id(&home)? != account.id {
-        return Err(io::Error::other("A pasta do perfil está fora do diretório de contas."));
+        return Err(crate::i18n::io_message(io::ErrorKind::Other, "accountFolderOutsideRoot"));
     }
     fs::remove_dir_all(home)
 }
@@ -256,7 +263,7 @@ fn save_account(account: &Account) -> io::Result<()> {
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let directory = path
         .parent()
-        .ok_or_else(|| io::Error::other("Diretório de gravação indisponível."))?;
+        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "writeDirectoryUnavailable"))?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
@@ -288,10 +295,7 @@ pub(crate) fn create_account(
         .iter()
         .any(|account| account.name.to_lowercase() == name.to_lowercase())
     {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "Já existe um agente com esse nome.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "accountNameTaken"));
     }
     let home = root.join(
         name.to_lowercase()
@@ -411,6 +415,48 @@ mod tests {
     }
 
     #[test]
+    fn language_preferences_survive_reloading_the_workspace() -> io::Result<()> {
+        use crate::i18n::Language;
+
+        let root = tempfile::tempdir()?;
+        legacy_account(root.path(), "first", "First", false)?;
+        let accounts = read_accounts(root.path())?;
+        let mut state = WorkspaceState {
+            tabs: vec!["first".into()],
+            active: Some("first".into()),
+            ..WorkspaceState::default()
+        };
+
+        for choice in Language::ALL.map(Some).into_iter().chain([None]) {
+            state.language = choice;
+            save_workspace_to(root.path(), &state)?;
+            let restored = load_workspace_from(root.path(), &accounts)?;
+            assert_eq!(restored.language, choice);
+            assert_eq!(restored.tabs, state.tabs);
+            assert_eq!(restored.active, state.active);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_language_preserves_workspace_preferences_and_tabs() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        legacy_account(root.path(), "first", "First", false)?;
+        let accounts = read_accounts(root.path())?;
+        fs::write(
+            root.path().join("workspace.json"),
+            br#"{"language":"future-locale","tabs":["first"],"active":"first","local_profile_name":"Alex"}"#,
+        )?;
+
+        let state = load_workspace_from(root.path(), &accounts)?;
+        assert_eq!(state.language, None);
+        assert_eq!(state.tabs, ["first"]);
+        assert_eq!(state.active.as_deref(), Some("first"));
+        assert_eq!(state.local_profile_name, "Alex");
+        Ok(())
+    }
+
+    #[test]
     fn restores_workspace_after_rename_and_removes_stale_tabs() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         legacy_account(root.path(), "first", "First", true)?;
@@ -424,6 +470,7 @@ mod tests {
             path: root.path().join("checkout"),
         };
         let state = WorkspaceState {
+            language: Some(crate::i18n::Language::French),
             automatic_usage_windows: Default::default(),
             usage_window_targets: Default::default(),
             local_profile_name: "Alex".into(),
