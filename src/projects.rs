@@ -699,7 +699,7 @@ impl Project {
         if repo.common_dir != self.common_dir
             || (self.repository_id.is_some() && repository_id(&repo)? != self.repository_id)
         {
-            return Err(io::Error::other("O repositório neste caminho mudou."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "projectRepositoryChanged"));
         }
         Ok(repo)
     }
@@ -835,10 +835,10 @@ pub(crate) fn import_checkout_in(data: &Path, id: Uuid, path: &Path) -> io::Resu
             .projects
             .iter_mut()
             .find(|project| project.id == id)
-            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "projectUnavailable"))?;
         let selected = Repository::discover(path)?;
         if selected.common_dir != project.common_dir {
-            return Err(io::Error::other("O worktree pertence a outro repositório."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "worktreeOtherRepository"));
         }
         let checkout = project
             .checkouts()?
@@ -852,7 +852,7 @@ pub(crate) fn import_checkout_in(data: &Path, id: Uuid, path: &Path) -> io::Resu
                         .canonicalize()
                         .is_ok_and(|path| path == selected.root)
             })
-            .ok_or_else(|| io::Error::other("Selecione um worktree vinculado ao projeto."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "selectLinkedWorktree"))?;
         let path = project.resolve_checkout(&checkout.path)?;
         if !project.imported_checkouts.contains(&path) {
             project.imported_checkouts.push(path);
@@ -877,7 +877,7 @@ impl ManagedCheckout {
     fn load(state: &Path, id: Uuid) -> io::Result<Self> {
         let record: Self = serde_json::from_slice(&fs::read(state.join(format!("{id}.json")))?)?;
         if record.id != id {
-            return Err(io::Error::other("Registro de workspace inválido."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "invalidWorkspaceRecord"));
         }
         Ok(record)
     }
@@ -934,7 +934,7 @@ pub(crate) fn hide_in(directory: &Path, id: Uuid) -> io::Result<Vec<Project>> {
             .projects
             .iter_mut()
             .find(|project| project.id == id)
-            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "projectUnavailable"))?;
         project.hidden = true;
         op.stage("persist");
         save(directory, &catalog)?;
@@ -974,17 +974,14 @@ pub(crate) fn clone_project_in(
             || name.contains(['/', '\\', ':'])
             || matches!(name, "." | "..")
         {
-            return Err(io::Error::other(
-                "Informe o endereço do repositório e um nome de pasta válido.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "invalidRepositoryUrlOrFolder"));
         }
         let destination = parent.canonicalize()?.join(name);
         crate::git::validate_checkout_root(&destination)?;
         op.stage("clone");
         crate::git::clone_repository(source, &destination, cancelled)?;
         op.stage("register");
-        let project = register_in(data, &destination).map_err(|error| io::Error::new(error.kind(),
-            "Clone concluído, mas o cadastro falhou. Use Adicionar projeto e selecione a pasta clonada para tentar novamente."))?;
+        let project = register_in(data, &destination).map_err(|error| crate::i18n::io_message(error.kind(), "cloneRegistrationFailed"))?;
         op.project = Some(project.id);
         Ok(project)
     })
@@ -1023,14 +1020,12 @@ pub(crate) fn update_preferences_in(
 ) -> io::Result<Vec<Project>> {
     ProjectOperation::run("project.update_preferences", Some(id), None, |op| {
         if name.trim().is_empty() {
-            return Err(io::Error::other("Informe o nome do projeto."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "projectNameRequired"));
         }
         if let Some(path) = &preferences.worktree_root
             && !path.is_absolute()
         {
-            return Err(io::Error::other(
-                "Informe um caminho absoluto para a pasta de worktrees.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "absoluteWorktreeFolder"));
         }
         let _lock = lock_file(&directory.join("projects.lock"))?;
         let mut catalog = load(directory)?;
@@ -1038,7 +1033,7 @@ pub(crate) fn update_preferences_in(
             .projects
             .iter_mut()
             .find(|project| project.id == id)
-            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "projectUnavailable"))?;
         project.name = name;
         project.preferences = preferences;
         op.stage("persist");
@@ -1053,9 +1048,7 @@ pub(crate) fn register_in(directory: &Path, path: &Path) -> io::Result<Project> 
         let checkouts = repo.checkouts()?;
         let primary = &checkouts[0];
         if primary.bare {
-            return Err(io::Error::other(
-                "Selecione um repositório com checkout principal.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "primaryCheckoutRequired"));
         }
         let primary_checkout = primary.path.canonicalize()?;
         crate::platform::create_data_dir(directory)?;
@@ -1067,7 +1060,7 @@ pub(crate) fn register_in(directory: &Path, path: &Path) -> io::Result<Project> 
             .find(|project| project.common_dir == repo.common_dir)
         {
             if project.repository_id.is_some() && repository_id(&repo)? != project.repository_id {
-                return Err(io::Error::other("O repositório neste caminho mudou."));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "projectRepositoryChanged"));
             }
             op.project = Some(project.id);
             let mut changed = project.hidden;

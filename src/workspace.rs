@@ -2820,10 +2820,10 @@ impl Workspace {
                         Ok::<_, io::Error>((project, projects))
                     })
                     .await
-                    .map_err(|error| error.to_string())
+                    .map_err(crate::i18n::UiError::from)
                 }
                 Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => Err(error.to_string()),
+                Ok(Err(error)) => Err(crate::i18n::UiError::External(error.to_string())),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
@@ -2837,7 +2837,7 @@ impl Workspace {
                             this.select_project(project, window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) => this.error = Some(error.localized(crate::i18n::Language::resolve(this.layout.language))),
                 }
                 cx.notify();
             });

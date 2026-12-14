@@ -451,3 +451,12 @@ workspaceCommitChangedAfterReview = Il commit dello spazio di lavoro è cambiato
 workspaceRestoreRequiresIdle = Termina le sessioni del progetto prima di ripristinare lo spazio di lavoro.
 workspaceOriginalDestinationUnavailable = La destinazione originale dello spazio di lavoro non è disponibile.
 workspaceMustBeArchived = Archivia lo spazio di lavoro prima di continuare.
+
+projectRepositoryChanged = Il repository in questo percorso è cambiato.
+worktreeOtherRepository = Il worktree appartiene a un altro repository.
+selectLinkedWorktree = Seleziona un worktree collegato al progetto.
+invalidWorkspaceRecord = Record dello spazio di lavoro non valido.
+projectNameRequired = Inserisci il nome del progetto.
+primaryCheckoutRequired = Seleziona un repository con una copia di lavoro principale.
+invalidRepositoryUrlOrFolder = Inserisci l’indirizzo del repository e un nome di cartella valido.
+cloneRegistrationFailed = La clonazione è terminata, ma la registrazione non è riuscita. Usa Aggiungi progetto e seleziona la cartella clonata per riprovare.

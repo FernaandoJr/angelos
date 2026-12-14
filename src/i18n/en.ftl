@@ -451,3 +451,12 @@ workspaceCommitChangedAfterReview = The workspace commit changed after review.
 workspaceRestoreRequiresIdle = End the project sessions before restoring the workspace.
 workspaceOriginalDestinationUnavailable = The original workspace destination is unavailable.
 workspaceMustBeArchived = Archive the workspace before continuing.
+
+projectRepositoryChanged = The repository at this path has changed.
+worktreeOtherRepository = The worktree belongs to another repository.
+selectLinkedWorktree = Select a worktree linked to the project.
+invalidWorkspaceRecord = Invalid workspace record.
+projectNameRequired = Enter a project name.
+primaryCheckoutRequired = Select a repository with a primary checkout.
+invalidRepositoryUrlOrFolder = Enter the repository address and a valid folder name.
+cloneRegistrationFailed = Cloning finished, but registration failed. Use Add project and select the cloned folder to try again.
