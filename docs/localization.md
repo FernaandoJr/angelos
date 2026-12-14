@@ -39,8 +39,7 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 - At commit `e3a58f3`, the same suite passed 115 tests on each platform. The first Linux run reported a profile lock conflict in the Copilot session reuse test. The full Linux rerun passed without changes.
 - At commit `3461d83`, after making provider session lock release explicit, 115 tests passed on each platform. The first Linux run timed out waiting for the local Git clone test connection. The full rerun passed without changes.
 - Exercise system-default selection, unsupported locale fallback, and restart persistence for each explicit language.
-- Repeat the provider-session smoke test on Windows. Confirm that tab identity, terminal state, and provider session IDs survive the switch.
-  A Windows Sandbox attempt with isolated data was blocked by application control when launching the unsigned debug executable. The host Angelos session remained open.
+- Windows provider-session smoke test with temporary data and a local Copilot CLI fixture. Switched from English to French with a pinned conversation open. The tab title and search placeholder changed, prior PTY output stayed visible, and the same provider process received input before and after the switch. After restarting with the temporary data, the provider received the same conversation ID and the saved locale was French. The usual desktop instance was reopened after the test.
 - Review provider settings, account dialogs, workspace creation, usage, and errors in every language on Windows and Linux. Check long French labels, Brazilian Portuguese accents, and singular and plural cases.
 - Audit Rust UI, dialogs, tray or notifications, component labels, and generated UI messages for hardcoded copy before closing the issue.
 
