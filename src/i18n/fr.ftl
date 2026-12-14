@@ -400,3 +400,15 @@ accountDeletionFailed = Impossible de supprimer le compte. { $detail }
 agentSessionEnded = La session de { $name } est terminée.
 terminalOpenFailed = Impossible d’ouvrir le terminal. { $detail }
 collapseGitPanel = Réduire le panneau Git
+
+providerSearch = comptes connexion navigateur profil renommer authentification
+profileSearch = utilisateur compte local nom photo avatar courriel
+generalSearch = démarrage restaurer onglets épinglés comportement projets dossiers branche préfixe archivage espaces travail ouvrir éditeur applications
+appearanceSearch = pied barre utilisation pourcentage restant utilisé zoom interface langue
+shortcutSearch = clavier fermer onglet rechercher paramètres
+historySearch = historique session rechercher conversation reprendre
+terminalSearchTerms = shell police taille powershell cmd bash
+notificationSearch = alertes mcp fin échec délégation
+updateSearch = mise jour version vérifier github publication nouveautés
+diagnosticSearch = journaux version mcp serveur outils délégation
+noSettingsResults = Aucun résultat

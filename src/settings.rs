@@ -53,7 +53,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
         &[(
             SettingsPage::Providers,
             LucideIcon::Plug,
-            "contas login navegador perfil renomear autenticação",
+            "providerSearch",
         )],
     ),
     (
@@ -62,47 +62,47 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
             (
                 SettingsPage::LocalProfile,
                 LucideIcon::UserRound,
-                "pessoa usuário conta perfil local nome foto avatar",
+                "profileSearch",
             ),
             (
                 SettingsPage::General,
                 LucideIcon::SlidersHorizontal,
-                "inicialização restaurar abas fixadas comportamento projetos worktrees pasta base branch prefixo arquivamento revisão workspaces open in abrir com editor aplicativos",
+                "generalSearch",
             ),
             (
                 SettingsPage::Appearance,
                 LucideIcon::Palette,
-                "rodapé barra de uso porcentagem restante usado zoom escala interface",
+                "appearanceSearch",
             ),
             (
                 SettingsPage::Shortcuts,
                 LucideIcon::Keyboard,
-                "teclado fechar aba buscar configurações",
+                "shortcutSearch",
             ),
             (
                 SettingsPage::History,
                 LucideIcon::Search,
-                "histórico sessão buscar conversa retomar",
+                "historySearch",
             ),
             (
                 SettingsPage::Terminal,
                 LucideIcon::Terminal,
-                "shell fonte tamanho powershell cmd bash",
+                "terminalSearchTerms",
             ),
             (
                 SettingsPage::Notifications,
                 LucideIcon::Bell,
-                "avisos mcp conclusão falha delegação",
+                "notificationSearch",
             ),
             (
                 SettingsPage::Updates,
                 LucideIcon::RefreshCw,
-                "update versão verificar github release changelog",
+                "updateSearch",
             ),
             (
                 SettingsPage::Diagnostics,
                 LucideIcon::Activity,
-                "logs versão mcp servidor ferramentas delegação",
+                "diagnosticSearch",
             ),
         ],
     ),
@@ -295,6 +295,7 @@ impl Workspace {
                         } else {
                             ""
                         };
+                        let keywords = translate(language, keywords, None);
                         let haystack = fold(&format!("{} {keywords} {names}", translate(language, item.title(), None)));
                         query.split_whitespace().all(|word| haystack.contains(word))
                     })
@@ -372,7 +373,7 @@ impl Workspace {
                                         .px_2()
                                         .text_sm()
                                         .text_color(rgb(MUTED))
-                                        .child("Nenhum resultado"),
+                                        .child(translate(language, "noSettingsResults", None)),
                                 )
                             })
                             .children(groups),

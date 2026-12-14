@@ -400,3 +400,15 @@ accountDeletionFailed = Could not delete the account. { $detail }
 agentSessionEnded = The { $name } session ended.
 terminalOpenFailed = Could not open the terminal. { $detail }
 collapseGitPanel = Collapse Git panel
+
+providerSearch = accounts login browser profile rename authentication
+profileSearch = user account local name photo avatar email
+generalSearch = startup restore pinned tabs behavior projects worktrees folder base branch prefix archive review workspaces open editor apps
+appearanceSearch = footer usage bar percentage remaining used zoom scale interface language
+shortcutSearch = keyboard close tab search settings
+historySearch = history session search conversation resume
+terminalSearchTerms = shell font size powershell cmd bash
+notificationSearch = alerts mcp completion failure delegation
+updateSearch = update version check github release changelog
+diagnosticSearch = logs version mcp server tools delegation
+noSettingsResults = No results
