@@ -237,8 +237,8 @@ impl Store {
         Ok(proposal)
     }
 
-    pub fn has_proposal(&self, id: Uuid) -> bool {
-        self.proposal_path(id).is_file()
+    pub fn proposal(&self, id: Uuid) -> io::Result<Proposal> {
+        Self::load(&self.proposal_path(id))
     }
 
     pub fn inbox(&self) -> io::Result<Inbox> {

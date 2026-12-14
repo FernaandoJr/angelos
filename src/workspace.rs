@@ -213,6 +213,7 @@ pub(crate) struct Workspace {
     pub(crate) layout: WorkspaceState,
     pub(crate) theme_preview: Option<crate::custom_themes::ThemeFile>,
     pub(crate) theme_inbox: crate::theme_ai::Inbox,
+    pub(crate) loading_theme_request: Option<uuid::Uuid>,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
@@ -367,6 +368,7 @@ impl Workspace {
             Self {
                 theme_preview: None,
                 theme_inbox: Default::default(),
+                loading_theme_request: None,
                 terminal_checkout_guards: Default::default(),
                 expanded_projects: selected_project.into_iter().collect(),
                 show_archived: false,

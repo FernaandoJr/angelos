@@ -4,6 +4,7 @@ use gpui_kit::component::{
     input::{Textarea, TextareaState},
     menu::{DropdownMenu, PopupMenuItem},
     notification::Notification,
+    spinner::Spinner,
     switch::Switch,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -16,7 +17,7 @@ use crate::{
     provider::{Capability, registry},
     settings::SettingsPage,
     theme::{Appearance, colors},
-    theme_ai::{POLL_INTERVAL, Store, ThemeRequest, valid_brief},
+    theme_ai::{POLL_INTERVAL, Store, valid_brief},
     ui::action_button,
     workspace::Workspace,
 };
@@ -32,11 +33,12 @@ impl Workspace {
                             return;
                         }
                         let arrived = latest.proposals.iter().any(|proposal| {
-                            !this
-                                .theme_inbox
-                                .proposals
-                                .iter()
-                                .any(|known| known.id == proposal.id)
+                            Some(proposal.id) != this.loading_theme_request
+                                && !this
+                                    .theme_inbox
+                                    .proposals
+                                    .iter()
+                                    .any(|known| known.id == proposal.id)
                         });
                         this.theme_inbox = latest;
                         if arrived {
@@ -211,10 +213,16 @@ impl Workspace {
                 seed,
                 selected: (accounts.len() == 1).then(|| accounts[0].id.clone()),
                 accounts,
+                loading: None,
+                error: None,
             }
         });
-        window.open_dialog(cx, move |dialog, window, _| {
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let waiting = editor.read(cx).loading.is_some();
             dialog
+                .keyboard(!waiting)
+                .close_button(!waiting)
+                .overlay_closable(!waiting)
                 .centered()
                 .w((window.viewport_size().width - px(32.)).min(px(550.)))
                 .title(t(
@@ -228,95 +236,6 @@ impl Workspace {
                 .on_ok(|_, _, _| false)
                 .child(editor.clone())
         });
-    }
-
-    fn dispatch_theme_request(
-        &mut self,
-        account: Account,
-        request: ThemeRequest,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.error = None;
-        self.theme_inbox.pending.push(request.clone());
-        cx.notify();
-        crate::diagnostics::event(
-            "theme.request.created",
-            serde_json::json!({"id":request.id,"profile":account.id}),
-        );
-        let instruction = request.instruction();
-        let manual = instruction.clone();
-        let account_id = account.id.clone();
-        let request_id = request.id;
-        cx.spawn_in(window, async move |owner, cx| {
-            let outcome = cx
-                .background_spawn(async move {
-                    let Ok(target) = crate::mcp::capture_target_in(registry(), &account) else {
-                        return None;
-                    };
-                    let thread = target.conversation().to_owned();
-                    if let Err(error) = target.check_conversation(Some(&thread)) {
-                        return Some(Err(error.to_string()));
-                    }
-                    Some(
-                        target
-                            .send("Angelos", &instruction, None)
-                            .and_then(|_| {
-                                if Store::open()?.has_proposal(request_id) {
-                                    Ok(())
-                                } else {
-                                    Err(std::io::Error::other(
-                                        "the agent finished without submitting a theme proposal",
-                                    ))
-                                }
-                            })
-                            .map_err(|error| error.to_string()),
-                    )
-                })
-                .await;
-            let _ = owner.update_in(cx, |this, window, cx| {
-                let language = Language::resolve(this.layout.language);
-                if !this
-                    .theme_inbox
-                    .pending
-                    .iter()
-                    .any(|pending| pending.id == request.id)
-                {
-                    return;
-                }
-                match outcome {
-                    None => {
-                        cx.write_to_clipboard(ClipboardItem::new_string(manual));
-                        this.open_agent(account_id, window, cx);
-                        // Keep the current editor available if the request came from a draft.
-                        if request.seed.is_none() {
-                            this.settings_page = None;
-                            cx.notify();
-                        }
-                        window.push_notification(
-                            Notification::info(t(language, "themeAiCopied")),
-                            cx,
-                        );
-                    }
-                    Some(Err(error)) => {
-                        crate::diagnostics::event(
-                            "theme.request.failed",
-                            serde_json::json!({"id":request.id,"error":error}),
-                        );
-                        window.push_notification(
-                            Notification::error(message!(
-                                language,
-                                "themeAiFailed",
-                                detail = error.as_str()
-                            )),
-                            cx,
-                        );
-                    }
-                    Some(Ok(())) => {}
-                }
-            });
-        })
-        .detach();
     }
 }
 
@@ -345,6 +264,8 @@ struct ThemeBrief {
     terminal: bool,
     selected: Option<AccountId>,
     accounts: Vec<Account>,
+    loading: Option<String>,
+    error: Option<String>,
 }
 
 impl ThemeBrief {
@@ -367,31 +288,131 @@ impl ThemeBrief {
                 self.seed.clone(),
             )
         });
-        match request {
-            Ok(request) => {
-                let _ = self.owner.update(cx, |workspace, cx| {
-                    workspace.dispatch_theme_request(account, request, window, cx)
-                });
-                window.close_dialog(cx);
-            }
+        let request = match request {
+            Ok(request) => request,
             Err(error) => {
-                let detail = error.to_string();
-                window.push_notification(
-                    Notification::error(message!(
-                        self.language,
-                        "themeAiFailed",
-                        detail = detail.as_str()
-                    )),
-                    cx,
-                );
+                self.error = Some(error.to_string());
+                cx.notify();
+                return;
             }
+        };
+        if self
+            .owner
+            .update(cx, |workspace, cx| {
+                workspace.loading_theme_request = Some(request.id);
+                workspace.theme_inbox.pending.push(request.clone());
+                cx.notify();
+            })
+            .is_err()
+        {
+            let _ = Store::open().and_then(|store| store.dismiss(request.id));
+            return;
         }
+        self.loading = Some(account.name.clone());
+        self.error = None;
+        cx.notify();
+        window.refresh();
+
+        crate::diagnostics::event(
+            "theme.request.created",
+            serde_json::json!({
+                "id": request.id, "profile": account.id
+            }),
+        );
+        let workspace = self.owner.clone();
+        cx.spawn_in(window, async move |editor, cx| {
+            let instruction = request.instruction();
+            let manual = instruction.clone();
+            let account_id = account.id.clone();
+            let id = request.id;
+            let outcome = cx
+                .background_spawn(async move {
+                    let Ok(target) = crate::mcp::capture_target_in(registry(), &account) else {
+                        return None;
+                    };
+                    let result = (|| {
+                        let store = Store::open()?;
+                        let thread = target.conversation().to_owned();
+                        target.check_conversation(Some(&thread))?;
+                        let sent = target.send("Angelos", &instruction, None);
+                        match store.proposal(id) {
+                            Ok(proposal) => Ok(proposal),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                sent?;
+                                Err(std::io::Error::other(
+                                    "the agent finished without submitting a theme proposal",
+                                ))
+                            }
+                            Err(error) => Err(error),
+                        }
+                    })();
+                    Some(result.map_err(|error| error.to_string()))
+                })
+                .await;
+            let _ = editor.update_in(cx, |this, window, cx| {
+                this.loading = None;
+                let _ = workspace.update(cx, |workspace, cx| {
+                    workspace.loading_theme_request = None;
+                    match outcome {
+                        Some(Ok(proposal)) => {
+                            window.close_dialog(cx);
+                            workspace.open_ai_theme_proposal(
+                                proposal.id,
+                                proposal.theme,
+                                window,
+                                cx,
+                            );
+                        }
+                        None => {
+                            window.close_dialog(cx);
+                            cx.write_to_clipboard(ClipboardItem::new_string(manual));
+                            workspace.open_agent(account_id, window, cx);
+                            if request.seed.is_none() {
+                                workspace.settings_page = None;
+                            }
+                            window.push_notification(
+                                Notification::info(t(this.language, "themeAiCopied")),
+                                cx,
+                            );
+                        }
+                        Some(Err(error)) => {
+                            workspace.dismiss_theme_request(id, cx);
+                            crate::diagnostics::event(
+                                "theme.request.failed",
+                                serde_json::json!({"id":id,"error":error}),
+                            );
+                            this.error = Some(error);
+                        }
+                    }
+                    cx.notify();
+                });
+                window.refresh();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
 impl Render for ThemeBrief {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = self.language;
+        if let Some(agent) = &self.loading {
+            return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .py_8()
+                .child(Spinner::new())
+                .child(div().text_sm().child(message!(
+                    language,
+                    "themeAiWaiting",
+                    agent = agent.as_str()
+                )))
+                .into_any_element();
+        }
         let account_label = |account: &Account| {
             let provider = registry()
                 .resolve(&account.provider)
@@ -511,6 +532,18 @@ impl Render for ThemeBrief {
                         .child(t(language, "themeAiNoAgents")),
                 )
             })
+            .when_some(self.error.as_ref(), |panel, detail| {
+                panel.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(colors(cx).error))
+                        .child(message!(
+                            language,
+                            "themeAiFailed",
+                            detail = detail.as_str()
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -531,5 +564,6 @@ impl Render for ThemeBrief {
                             .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
                     ),
             )
+            .into_any_element()
     }
 }

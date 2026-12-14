@@ -46,7 +46,7 @@ The optional `terminal` object also accepts `cursor`, `selection`, and `ansi`. W
 
 ## Generate a theme with an agent
 
-Choose **Create with AI** in Settings → Appearance → My themes, describe the appearance, and select a profile with Angelos MCP support. If the profile can receive work in its open conversation, Angelos sends the request there. Otherwise, Angelos opens the agent tab and copies a prompt for you to paste. The request is listed in **AI proposals**, where you can copy the prompt again or cancel it. Cancelling removes the request from the inbox and rejects late proposals for its ID.
+Choose **Create with AI** in Settings → Appearance → My themes, describe the appearance, and select a profile with Angelos MCP support. If the profile can receive work in its open conversation, Angelos sends the request there, keeps the modal in a loading state, and opens the editor when the proposal is ready. A failed request returns to the briefing form with an error. Otherwise, Angelos opens the agent tab and copies a prompt for you to paste. The request is listed in **AI proposals**, where you can copy the prompt again or cancel it. Cancelling removes the request from the inbox and rejects late proposals for its ID.
 
 An agent can also start from chat. Ask it to call `angelos.get_theme_context` and submit a theme with `angelos.propose_theme`. The tools return the palette contract and report contrast issues. A submitted proposal appears in **AI proposals**. Review it in the existing editor, then use **Save and apply**. Theme generation uses the selected provider account and its usage limits.
 
