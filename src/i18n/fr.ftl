@@ -1,4 +1,5 @@
 language = Langue
+languageSelection = Langue de l’interface : { $selection }
 languageHelp = Choisissez la langue utilisée par Angelos.
 systemDefault = Langue du système
 appearance = Apparence

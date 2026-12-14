@@ -214,6 +214,9 @@ impl Workspace {
         .child(
             crate::ui::action_button("interface-language")
                 .small()
+                .accessibility_label(crate::i18n::message!(
+                    language, "languageSelection", selection = label.as_str()
+                ))
                 .label(label)
                 .dropdown_menu_with_anchor(Anchor::TopRight, {
                     let owner = cx.weak_entity();
