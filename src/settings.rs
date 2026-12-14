@@ -1757,29 +1757,31 @@ fn zoom_number_input(input: &Entity<InputState>, language: Language, label: &str
     let step_up = crate::i18n::message!(language, "zoomIncrease");
     div()
         .w(crate::theme::ui_rem(112.))
+        .h(crate::theme::ui_rem(28.))
         .flex_shrink_0()
         .rounded_md()
         .border_1()
         .border_color(rgb(BORDER))
         .child(
             gpui_kit::base::NumberInput::new(input)
+                .size_full()
                 .accessibility_label(translate(language, label, None))
                 .decrement_button(move |button| {
                     button.accessibility_label(step_down)
-                        .flex().items_center().justify_center().min_w_6()
+                        .flex().items_center().justify_center().min_w_6().h_full()
                         .cursor_pointer()
                         .hover(|button| button.bg(rgb(BORDER)))
-                        .child(gpui_icons::lucide(LucideIcon::Minus).size(px(12.)))
+                        .child(gpui_icons::lucide(LucideIcon::Minus).size(px(12.)).text_color(rgb(TEXT)))
                 })
-                .input(Input::new(input).small().appearance(false)
+                .input(Input::new(input).small().appearance(false).h_full()
                     .text_align(TextAlign::Center)
                     .suffix(div().text_xs().text_color(rgb(MUTED)).child("%")))
                 .increment_button(move |button| {
                     button.accessibility_label(step_up)
-                        .flex().items_center().justify_center().min_w_6()
+                        .flex().items_center().justify_center().min_w_6().h_full()
                         .cursor_pointer()
                         .hover(|button| button.bg(rgb(BORDER)))
-                        .child(gpui_icons::lucide(LucideIcon::Plus).size(px(12.)))
+                        .child(gpui_icons::lucide(LucideIcon::Plus).size(px(12.)).text_color(rgb(TEXT)))
                 }),
         )
 }
