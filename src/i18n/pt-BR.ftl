@@ -558,3 +558,7 @@ commandPromptShell = Prompt de Comando
 powerShellName = PowerShell
 terminalInFolder = { $shell } · { $folder }
 closeProjectDialog = Fechar
+
+claudeConversationFolderUnverified = Não foi possível confirmar o diretório da conversa do Claude. O histórico foi preservado.
+claudeActivityFolderInvalid = Diretório de atividade do Claude inválido.
+claudeNoOlderActivity = A atividade do Claude Code não tem páginas anteriores.

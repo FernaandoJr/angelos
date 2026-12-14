@@ -317,10 +317,7 @@ fn transcript_exists(
             }
             break;
         }
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Não foi possível confirmar o diretório da conversa do Claude. O histórico foi preservado.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeConversationFolderUnverified"));
     }
     Ok(false)
 }

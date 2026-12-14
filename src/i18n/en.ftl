@@ -558,3 +558,7 @@ commandPromptShell = Command Prompt
 powerShellName = PowerShell
 terminalInFolder = { $shell } · { $folder }
 closeProjectDialog = Close
+
+claudeConversationFolderUnverified = Could not verify the Claude conversation folder. The history was preserved.
+claudeActivityFolderInvalid = Invalid Claude activity folder.
+claudeNoOlderActivity = There is no earlier Claude Code activity.
