@@ -176,6 +176,7 @@ pub(crate) enum UiError {
     Context {
         key: &'static str,
         detail: Box<UiError>,
+        arguments: Vec<(&'static str, String)>,
     },
     Provider(crate::provider::Unavailable),
     External(String),
@@ -183,9 +184,18 @@ pub(crate) enum UiError {
 
 impl UiError {
     pub(crate) fn context(key: &'static str, detail: impl Into<Self>) -> Self {
+        Self::context_with_args(key, detail, [])
+    }
+
+    pub(crate) fn context_with_args(
+        key: &'static str,
+        detail: impl Into<Self>,
+        arguments: impl Into<Vec<(&'static str, String)>>,
+    ) -> Self {
         Self::Context {
             key,
             detail: Box::new(detail.into()),
+            arguments: arguments.into(),
         }
     }
 
@@ -220,8 +230,11 @@ impl UiError {
                 translate(language, key, Some(&args))
             }
             Self::Provider(error) => error.localized(language),
-            Self::Context { key, detail } => {
+            Self::Context { key, detail, arguments } => {
                 let mut args = FluentArgs::new();
+                for (name, value) in arguments {
+                    args.set(*name, value.as_str());
+                }
                 args.set("detail", detail.localized(language));
                 translate(language, key, Some(&args))
             }

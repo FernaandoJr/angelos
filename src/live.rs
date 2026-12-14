@@ -313,10 +313,10 @@ impl LiveSession {
             Some(id) => {
                 let response = rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
                     .map_err(|error| {
-                        io::Error::other(crate::i18n::UiError::with_arg(
+                        io::Error::other(crate::i18n::UiError::context_with_args(
                             "codexConversationUnavailable",
-                            "detail",
-                            format!("{id}: {error}"),
+                            error,
+                            [("conversation", id.clone())],
                         ))
                     })?;
                 if let Some((cwd, _, previous_paths)) = checkout {
