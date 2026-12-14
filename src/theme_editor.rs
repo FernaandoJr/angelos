@@ -119,11 +119,13 @@ impl Workspace {
                         .child(t(language, "themeEmpty")),
                 )
             })
-            .children(
-                theme_list
-                    .themes
-                    .iter()
-                    .map(|entry| self.custom_theme_row(entry, language, cx)),
+            .child(
+                div().flex().flex_wrap().gap_2().children(
+                    theme_list
+                        .themes
+                        .iter()
+                        .map(|entry| self.custom_theme_card(entry, language, cx)),
+                ),
             )
             .when(self.layout.appearance == Appearance::System, |panel| {
                 panel.child(
@@ -137,119 +139,92 @@ impl Workspace {
             })
     }
 
-    fn custom_theme_row(&self, entry: &CustomTheme, language: Language, cx: &Context<Self>) -> Div {
+    fn custom_theme_card(
+        &self,
+        entry: &CustomTheme,
+        language: Language,
+        cx: &Context<Self>,
+    ) -> Div {
         let owner = cx.weak_entity();
         let id = entry.id;
         let selected = self.layout.custom_themes.active == Some(id)
             && self.layout.appearance != Appearance::System;
         let resolved = entry.file.resolve();
         div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .p_2()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(colors(cx).border))
-            .bg(rgb(colors(cx).surface))
+            .relative()
             .child(
-                div()
-                    .w_10()
-                    .h_7()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(rgb(resolved.colors.border))
-                    .bg(rgb(resolved.colors.canvas))
-                    .child(div().w_2().h_full().bg(rgb(resolved.colors.chrome))),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(entry.file.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(colors(cx).muted))
-                            .child(t(language, entry.file.base.label())),
-                    ),
-            )
-            .child(
-                control(
+                crate::settings::theme_card(
                     SharedString::from(format!("theme-apply-{id}")),
-                    language,
-                    if selected {
-                        "themeActive"
-                    } else {
-                        "themeApply"
-                    },
+                    entry.file.name.clone(),
+                    crate::settings::theme_thumbnail(&resolved.colors),
+                    selected,
                 )
-                .selected(selected)
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.activate_theme(id, window, cx)),
                 ),
             )
             .child(
-                crate::ui::icon_control(
-                    SharedString::from(format!("theme-actions-{id}")),
-                    LucideIcon::Ellipsis,
-                    t(language, "themeActions"),
-                )
-                .dropdown_menu(move |menu, _, _| {
-                    let duplicate = owner.clone();
-                    let export = owner.clone();
-                    let delete = owner.clone();
-                    let owner = owner.clone();
-                    menu.item(PopupMenuItem::new(t(language, "edit")).on_click(
-                        move |_, window, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                if let Some(file) = this
-                                    .layout
-                                    .custom_themes
-                                    .get(id)
-                                    .map(|entry| entry.file.clone())
-                                {
-                                    this.open_theme_editor(file, Some(id), window, cx);
-                                }
-                            });
-                        },
-                    ))
-                    .item(PopupMenuItem::new(t(language, "themeDuplicate")).on_click(
-                        move |_, window, cx| {
-                            let _ = duplicate.update(cx, |this, cx| {
-                                if let Some(mut file) = this
-                                    .layout
-                                    .custom_themes
-                                    .get(id)
-                                    .map(|entry| entry.file.clone())
-                                {
-                                    file.name = this.next_theme_name(&file.name);
-                                    this.open_theme_editor(file, None, window, cx);
-                                }
-                            });
-                        },
-                    ))
-                    .item(PopupMenuItem::new(t(language, "themeExport")).on_click(
-                        move |_, window, cx| {
-                            let _ = export.update(cx, |this, cx| this.export_theme(id, window, cx));
-                        },
-                    ))
-                    .separator()
-                    .item(PopupMenuItem::new(t(language, "delete")).on_click(
-                        move |_, window, cx| {
-                            let _ = delete
-                                .update(cx, |this, cx| this.confirm_theme_removal(id, window, cx));
-                        },
-                    ))
-                }),
+                div().absolute().top_2().right_2().child(
+                    crate::ui::icon_control(
+                        SharedString::from(format!("theme-actions-{id}")),
+                        LucideIcon::Ellipsis,
+                        t(language, "themeActions"),
+                    )
+                    .compact()
+                    .size(rems(1.25))
+                    .p_0()
+                    .dropdown_menu(move |menu, _, _| {
+                        let duplicate = owner.clone();
+                        let export = owner.clone();
+                        let delete = owner.clone();
+                        let owner = owner.clone();
+                        menu.item(PopupMenuItem::new(t(language, "edit")).on_click(
+                            move |_, window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    if let Some(file) = this
+                                        .layout
+                                        .custom_themes
+                                        .get(id)
+                                        .map(|entry| entry.file.clone())
+                                    {
+                                        this.open_theme_editor(file, Some(id), window, cx);
+                                    }
+                                });
+                            },
+                        ))
+                        .item(PopupMenuItem::new(t(language, "themeDuplicate")).on_click(
+                            move |_, window, cx| {
+                                let _ = duplicate.update(cx, |this, cx| {
+                                    if let Some(mut file) = this
+                                        .layout
+                                        .custom_themes
+                                        .get(id)
+                                        .map(|entry| entry.file.clone())
+                                    {
+                                        file.name = this.next_theme_name(&file.name);
+                                        this.open_theme_editor(file, None, window, cx);
+                                    }
+                                });
+                            },
+                        ))
+                        .item(PopupMenuItem::new(t(language, "themeExport")).on_click(
+                            move |_, window, cx| {
+                                let _ =
+                                    export.update(cx, |this, cx| this.export_theme(id, window, cx));
+                            },
+                        ))
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(t(language, "delete")).on_click(
+                                move |_, window, cx| {
+                                    let _ = delete.update(cx, |this, cx| {
+                                        this.confirm_theme_removal(id, window, cx)
+                                    });
+                                },
+                            ),
+                        )
+                    }),
+                ),
             )
     }
 

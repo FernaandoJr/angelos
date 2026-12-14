@@ -1433,15 +1433,7 @@ impl Workspace {
                 Appearance::ALL.into_iter().map(|appearance| {
                     let label = appearance.label();
                     let selected = self.layout.appearance == appearance && self.layout.custom_themes.active.is_none();
-                    crate::ui::action_button(label)
-                        .ghost()
-                        .selected(selected)
-                        .h_auto()
-                        .p_2()
-                        .child(div().flex().flex_col().items_center().gap_2()
-                            .child(theme_preview(appearance))
-                            .child(div().text_sm().child(translate(language, label, None))))
-                        .accessibility_label(translate(language, label, None))
+                    theme_card(label, translate(language, label, None), theme_preview(appearance), selected)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.set_appearance(appearance, window, cx);
                         }))
@@ -1844,7 +1836,23 @@ fn theme_preview(appearance: Appearance) -> Div {
             .justify_center()
             .child(Icon::default().path(LucideIcon::Monitor.asset_path()));
     }
-    let colors = appearance.colors();
+    theme_thumbnail(appearance.colors())
+}
+
+pub(crate) fn theme_card(id: impl Into<ElementId>, name: String, preview: Div, selected: bool) -> Button {
+    crate::ui::action_button(id)
+        .ghost()
+        .selected(selected)
+        .h_auto()
+        .p_2()
+        .accessibility_label(name.clone())
+        .tooltip(name.clone())
+        .child(div().flex().flex_col().items_center().gap_2().w_24()
+            .child(preview)
+            .child(div().w_full().text_center().truncate().text_sm().child(name)))
+}
+
+pub(crate) fn theme_thumbnail(colors: &crate::theme::Colors) -> Div {
     div()
         .w_24()
         .h_12()
