@@ -62,9 +62,9 @@ pub(super) fn command_output(mut command: std::process::Command) -> io::Result<V
     let (status, output) =
         crate::provider::cli_output::capture(&mut command, Duration::from_secs(15))?;
     if !status.success() {
-        return Err(io::Error::other(
-            "A CLI do Grok não informou os dados deste perfil.",
-        ));
+        return Err(io::Error::other(crate::i18n::UiError::with_arg(
+            "profileCliDataUnavailable", "provider", "Grok".to_owned(),
+        )));
     }
     Ok(output)
 }
@@ -82,7 +82,7 @@ fn decode_usage(stdout: &[u8]) -> io::Result<LimitObservation> {
         .filter(|value| (0.0..=100.0).contains(value))
         .filter(|_| plan.status == "ok")
     else {
-        return Err(io::Error::other("O Grok não informou o uso do plano."));
+        return Err(crate::i18n::io_message(io::ErrorKind::Other, "usageUnavailable"));
     };
     let resets_at = plan
         .resets_at

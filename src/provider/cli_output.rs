@@ -76,16 +76,13 @@ fn capture_output(
                     input.read_to_end(&mut output)?;
                 }
                 if output.len() as u64 > MAX_OUTPUT {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "A saída da CLI é grande demais.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "cliOutputTooLarge"));
                 }
                 Ok((false, output))
             })();
             let _ = send.send(result);
         });
-    let time_limit = || io::Error::new(io::ErrorKind::TimedOut, "A CLI não respondeu a tempo.");
+    let time_limit = || crate::i18n::io_message(io::ErrorKind::TimedOut, "cliTimedOut");
     let result = (|| {
         reader?;
         let deadline = Instant::now() + timeout;

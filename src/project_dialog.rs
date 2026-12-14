@@ -1,3 +1,4 @@
+use crate::i18n::{Language, message, translate};
 use crate::{
     projects::Project,
     theme::{BORDER, ERROR, MUTED},
@@ -12,19 +13,19 @@ use gpui_kit::{prelude::FluentBuilder, *};
 impl Workspace {
     fn dialog_title(&self) -> Option<&'static str> {
         if self.clone_open {
-            return Some("Clonar repositório");
+            return Some("cloneRepository");
         }
         self.selected_project?;
         if self.worktree_form.is_some() {
-            Some("Criar workspace")
+            Some("createWorkspace")
         } else if self.editing_project.is_some() {
-            Some("Preferências do projeto")
+            Some("projectPreferences")
         } else if self.archive_confirmation.is_some() {
-            Some("Arquivar workspace")
+            Some("archiveWorkspace")
         } else if self.archive_batch.is_some() {
-            Some("Arquivamento em lote")
+            Some("batchArchive")
         } else if self.show_archived {
-            Some("Workspaces arquivados")
+            Some("archivedWorkspaces")
         } else {
             None
         }
@@ -58,7 +59,8 @@ impl Workspace {
             let owner = target.clone();
             window.open_dialog(cx, move |dialog, window, cx| {
                 let height = window.viewport_size().height * 0.68;
-                let Ok((title, busy, body, wide)) = owner.update(cx, |this, cx| {
+                let Ok((title, busy, body, wide, close_label)) = owner.update(cx, |this, cx| {
+                    let language = Language::resolve(this.layout.language);
                     let busy = this.worktree_creating
                         || this.saving_project
                         || this.archive_busy
@@ -74,27 +76,40 @@ impl Workspace {
                         .children(
                             this.error
                                 .iter()
-                                .map(|e| div().text_sm().text_color(rgb(ERROR)).child(e.clone())),
+                                .map(|e| div().text_sm().text_color(rgb(ERROR)).child(e.localized(language))),
                         );
                     (
-                        this.dialog_title().unwrap_or_default(),
+                        translate(language, this.dialog_title().unwrap_or_default(), None),
                         busy,
                         content,
                         this.editing_project.is_some()
                             || this.show_archived
                             || this.archive_batch.is_some(),
+                        message!(language, "closeProjectDialog"),
                     )
                 }) else {
                     return dialog;
                 };
                 let close = owner.clone();
+                let footer_owner = owner.clone();
                 dialog
                     .centered()
                     .w(px(if wide { 640. } else { 480. }))
                     .overlay(true)
                     .keyboard(!busy)
                     .overlay_closable(!busy)
-                    .close_button(!busy)
+                    .close_button(false)
+                    .when(wide, |dialog| {
+                        dialog.footer(footer().child(
+                            action_button("close-project-dialog")
+                                .ghost()
+                                .disabled(busy)
+                                .label(close_label)
+                                .on_click(move |_, _, cx| {
+                                    let _ = footer_owner.update(cx, |this, cx| this.clear_dialog(cx));
+                                }),
+                        ))
+                    })
                     .title(title)
                     .on_ok(|_, _, _| false)
                     .on_close(move |_, _, cx| {
@@ -125,6 +140,7 @@ impl Workspace {
     }
 
     fn dialog_content(&self, cx: &Context<Self>) -> AnyElement {
+        let language = Language::resolve(self.layout.language);
         if self.clone_open {
             let running = self.clone_in_progress.is_some();
             return div()
@@ -134,15 +150,15 @@ impl Workspace {
                 .children(
                     self.clone_inputs
                         .iter()
-                        .zip(["URL do repositório", "Nome da pasta"])
-                        .map(|(input, label)| field(label, Input::new(input).disabled(running))),
+                        .zip([message!(language, "repositoryUrl"), message!(language, "folderName")])
+                        .map(|(input, label)| field(label.clone(), Input::new(input).aria_label(label).disabled(running))),
                 )
                 .child(
                     footer()
                         .child(
                             action_button("cancel-clone")
                                 .ghost()
-                                .label("Cancelar")
+                                .label(message!(language, "cancel"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     if let Some(cancel) = &this.clone_in_progress {
                                         cancel.store(true, std::sync::atomic::Ordering::Release)
@@ -156,9 +172,9 @@ impl Workspace {
                                 .primary()
                                 .disabled(running)
                                 .label(if running {
-                                    "Clonando…"
+                                    message!(language, "cloningRepository")
                                 } else {
-                                    "Escolher destino e clonar"
+                                    message!(language, "chooseDestinationAndClone")
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.clone_repository(window, cx)
@@ -179,6 +195,7 @@ impl Workspace {
     }
 
     fn workspace_form(&self, project: &Project, cx: &Context<Self>) -> Div {
+        let language = Language::resolve(self.layout.language);
         let target = project.clone();
         let review = self.worktree_review.as_ref();
         let busy = self.worktree_creating;
@@ -191,15 +208,15 @@ impl Workspace {
                 div()
                     .text_sm()
                     .text_color(rgb(MUTED))
-                    .child(format!("Projeto · {}", project.name)),
+                    .child(message!(language, "projectNameCaption", name = project.name.as_str())),
             )
             .child(field(
-                "Nome do workspace",
-                Input::new(&self.worktree_name).disabled(locked),
+                message!(language, "workspaceName"),
+                Input::new(&self.worktree_name).aria_label(crate::i18n::message!(language, "workspaceName")).disabled(locked),
             ))
             .child(
                 div().flex().gap_1().children(
-                    [(false, "Nova branch"), (true, "Branch existente")]
+                    [(false, message!(language, "newBranch")), (true, message!(language, "existingBranch"))]
                         .into_iter()
                         .map(|(existing, label)| {
                             let prefix = project
@@ -208,7 +225,7 @@ impl Workspace {
                                 .clone()
                                 .or_else(|| self.layout.project_defaults.branch_prefix.clone())
                                 .unwrap_or_default();
-                            action_button(label)
+                            action_button(("worktree-branch-mode", usize::from(existing)))
                                 .small()
                                 .selected(self.use_existing_branch == existing)
                                 .disabled(locked)
@@ -236,13 +253,13 @@ impl Workspace {
                 ),
             )
             .child(field(
-                "Branch",
-                Input::new(&self.worktree_branch).disabled(locked),
+                message!(language, "gitBranch"),
+                Input::new(&self.worktree_branch).aria_label(crate::i18n::message!(language, "newBranch")).disabled(locked),
             ))
             .when(!self.use_existing_branch, |form| {
                 form.child(field(
-                    "Referência base",
-                    Input::new(&self.worktree_base).disabled(locked),
+                    message!(language, "baseRef"),
+                    Input::new(&self.worktree_base).aria_label(crate::i18n::message!(language, "baseBranchOrCommit")).disabled(locked),
                 ))
             })
             .when_some(review, |form, r| {
@@ -269,12 +286,12 @@ impl Workspace {
                     .child(
                         action_button("cancel-workspace")
                             .ghost()
-                            .label("Cancelar")
+                            .label(message!(language, "cancel"))
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| this.clear_dialog(cx))),
                     )
                     .when(review.is_some(), |row| {
-                        row.child(action_button("edit-workspace").label("Editar").on_click(
+                        row.child(action_button("edit-workspace").label(message!(language, "edit")).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.worktree_review = None;
                                 cx.notify()
@@ -286,11 +303,11 @@ impl Workspace {
                             .primary()
                             .disabled(busy)
                             .label(if busy {
-                                "Aguarde…"
+                                message!(language, "pleaseWait")
                             } else if review.is_some() {
-                                "Criar workspace"
+                                message!(language, "createWorkspace")
                             } else {
-                                "Revisar"
+                                message!(language, "review")
                             })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.create_worktree(target.clone(), window, cx)
@@ -300,13 +317,13 @@ impl Workspace {
     }
 }
 
-fn field(label: &'static str, input: impl IntoElement) -> Div {
+fn field(label: impl Into<SharedString>, input: impl IntoElement) -> Div {
     div()
         .flex()
         .flex_col()
         .gap_1()
         .text_sm()
-        .child(label)
+        .child(label.into())
         .child(input)
 }
 fn footer() -> Div {

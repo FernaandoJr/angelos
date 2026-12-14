@@ -59,6 +59,13 @@ pub struct Grid {
     dirty:  bool,
 }
 
+/// Validation errors from searching the terminal buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FindError {
+    QueryTooLong { limit: u32 },
+    InvalidPattern,
+}
+
 impl Grid {
     pub fn new(size: GridSize) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -201,13 +208,13 @@ impl Grid {
     }
 
     pub(crate) fn find_text(&mut self, query: &str, backwards: bool, regex: bool,
-                            match_case: bool) -> std::result::Result<Option<(usize, usize)>, String> {
+                            match_case: bool) -> std::result::Result<Option<(usize, usize)>, FindError> {
         use alacritty_terminal::term::search::{RegexIter, RegexSearch};
         if query.is_empty() {
             return Ok(None);
         }
         if query.len() > 512 {
-            return Err("O termo da busca excede 512 bytes.".into());
+            return Err(FindError::QueryTooLong { limit: 512 });
         }
         let mut expression = String::new();
         for ch in query.chars() {
@@ -218,7 +225,7 @@ impl Grid {
         }
         let flags = if match_case { "(?-i:" } else { "(?i:" };
         let mut pattern = RegexSearch::new(&format!("{flags}{expression})"))
-            .map_err(|_| "Expressão regular inválida.".to_owned())?;
+            .map_err(|_| FindError::InvalidPattern)?;
         let first = Point::new(self.term.topmost_line(), Column(0));
         let last = Point::new(self.term.bottommost_line(), self.term.last_column());
         let matches: Vec<_> = RegexIter::new(first, last, Direction::Right, &self.term, &mut pattern).collect();

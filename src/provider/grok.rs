@@ -22,8 +22,8 @@ impl ProviderAdapter for Grok {
         "Grok Build"
     }
 
-    fn description(&self) -> &'static str {
-        "Prévia para a CLI unificada do Grok Build 2.x. Cada perfil usa seu próprio GROK_HOME e faz login no navegador."
+    fn description_key(&self) -> &'static str {
+        "grokDescription"
     }
 
     fn icon(&self) -> IconSource {
@@ -44,9 +44,9 @@ impl ProviderAdapter for Grok {
             | Capability::Usage
             | Capability::McpTools => Support::Supported,
             Capability::AutomaticUsageWindow => {
-                Support::Unsupported("a janela automática do Grok ainda está em validação")
+                Support::Unsupported("grokWindowPending")
             }
-            _ => Support::Unsupported("o conector do Grok ainda não oferece este recurso"),
+            _ => Support::Unsupported("grokFeatureUnavailable"),
         }
     }
 
@@ -154,10 +154,7 @@ fn parse_identity(stdout: &[u8]) -> io::Result<LoginState> {
             Ok(LoginState::LoggedIn)
         }
         serde_json::Value::Null if about.get("userEmail").is_some() => Ok(LoginState::LoggedOut),
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Estado do login do Grok inválido.",
-        )),
+        _ => Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidGrokLoginStatus")),
     }
 }
 

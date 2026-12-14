@@ -68,7 +68,7 @@ pub(crate) struct ArchiveCandidate {
 
 pub(crate) enum ArchiveStatus {
     Ready(ManagedCheckout),
-    Blocked(String),
+    Blocked(crate::i18n::UiError),
     Archived,
 }
 
@@ -153,7 +153,7 @@ impl Project {
         let guard = self.open_activity_lock(data)?;
         guard
             .try_lock_shared()
-            .map_err(|error| io::Error::other(format!("O projeto está em manutenção: {error}")))?;
+            .map_err(|error| io::Error::other(crate::i18n::UiError::with_arg("projectMaintenance", "detail", error.to_string())))?;
         Ok(ActivityGuard(guard))
     }
 
@@ -227,7 +227,7 @@ impl Project {
             Some(plan.workspace.id),
             |op| {
                 if plan.project != self.id {
-                    return Err(io::Error::other("A revisão pertence a outro projeto."));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceReviewWrongProject"));
                 }
                 let state = self.checkout_state(data);
                 crate::platform::create_data_dir(&state)?;
@@ -236,25 +236,19 @@ impl Project {
                 let head = repo.resolve_creation(&plan.branch, plan.base.as_deref())?;
                 let mut managed = plan.workspace;
                 if managed.head.as_deref() != Some(&head) {
-                    return Err(io::Error::other(
-                        "A origem mudou. Revise o workspace novamente.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceSourceChanged"));
                 }
                 let root = managed
                     .path
                     .parent()
-                    .ok_or_else(|| io::Error::other("Destino inválido."))?;
+                    .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneDestination"))?;
                 if canonical_destination(root)? != root {
-                    return Err(io::Error::other(
-                        "A pasta de destino mudou. Revise o workspace novamente.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationChanged"));
                 }
                 crate::platform::create_data_dir(root)?;
                 let id = managed.id;
                 if managed.path.try_exists()? || state.join(format!("{id}.json")).try_exists()? {
-                    return Err(io::Error::other(
-                        "O destino já está em uso. Revise o workspace novamente.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationBusy"));
                 }
                 op.stage("reserve");
                 managed.save(&state)?;
@@ -272,9 +266,7 @@ impl Project {
                 }
                 op.stage("verify");
                 if !self.finish_locked_creation(&repo, &state, &mut managed)? {
-                    return Err(io::Error::other(
-                        "Git criou o checkout, mas o registro precisa de revisão.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceCheckoutRecordNeedsReview"));
                 }
                 self.filter_checkouts(data, repo.checkouts()?)
             },
@@ -303,9 +295,7 @@ impl Project {
         };
         let link = Repository::discover(&managed.path)?;
         if link.common_dir != repo.common_dir || link.git_dir == repo.git_dir {
-            return Err(io::Error::other(
-                "O checkout criado não corresponde ao projeto.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "checkoutWrongProject"));
         }
         accounts::write_atomic(
             &link.git_dir.join("angelos-workspace"),
@@ -386,11 +376,11 @@ impl Project {
             let parent = record
                 .path
                 .parent()
-                .ok_or_else(|| io::Error::other("Caminho inválido."))?;
+                .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidPath"))?;
             let name = record
                 .path
                 .file_name()
-                .ok_or_else(|| io::Error::other("Caminho inválido."))?;
+                .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidPath"))?;
             let still_registered = self.checkouts()?.iter().any(|row| {
                 row.path.file_name() == Some(name)
                     && row
@@ -413,12 +403,10 @@ impl Project {
             .file_name()
             .and_then(|name| name.to_str())
             .and_then(|name| Uuid::parse_str(name).ok())
-            .ok_or_else(|| io::Error::other("Este checkout não foi criado pelo Angelos."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "checkoutNotManaged"))?;
         let mut record = ManagedCheckout::load(&self.checkout_state(data), id)?;
         if record.phase != CheckoutPhase::Ready || record.path != path {
-            return Err(io::Error::other(
-                "O registro deste workspace precisa de revisão.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceRecordNeedsReview"));
         }
         let (_, row, link) = self.archive_target(&record)?;
         link.verify_clean_for_archive()?;
@@ -453,11 +441,9 @@ impl Project {
                         })
                         .unwrap_or_else(|| "HEAD".into());
                     let result = if index == 0 {
-                        Err(io::Error::other("Checkout principal preservado."))
+                        Err(crate::i18n::io_message(io::ErrorKind::Other, "primaryCheckoutPreserved"))
                     } else if !idle {
-                        Err(io::Error::other(
-                            "Há uma sessão ou manutenção em andamento neste projeto.",
-                        ))
+                        Err(crate::i18n::io_message(io::ErrorKind::Other, "projectActivityInProgress"))
                     } else {
                         self.archive_preview(data, &row.path)
                     };
@@ -466,7 +452,7 @@ impl Project {
                         path: row.path,
                         status: match result {
                             Ok(preview) => ArchiveStatus::Ready(preview),
-                            Err(error) => ArchiveStatus::Blocked(error.to_string()),
+                            Err(error) => ArchiveStatus::Blocked(error.into()),
                         },
                     }
                 })
@@ -479,7 +465,7 @@ impl Project {
             if let ArchiveStatus::Ready(preview) = &row.status {
                 row.status = match self.archive_checkout(data, preview) {
                     Ok(()) => ArchiveStatus::Archived,
-                    Err(error) => ArchiveStatus::Blocked(error.to_string()),
+                    Err(error) => ArchiveStatus::Blocked(error.into()),
                 };
             }
         }
@@ -499,16 +485,14 @@ impl Project {
                     .canonicalize()
                     .is_ok_and(|path| path == record.path)
             })
-            .ok_or_else(|| io::Error::other("Checkout vinculado indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "linkedCheckoutUnavailable"))?;
         if row.bare
             || row.locked
             || row.prunable
             || row.head.is_none()
             || row.branch.as_deref() != Some(&record.branch)
         {
-            return Err(io::Error::other(
-                "O checkout está bloqueado, indisponível ou mudou de branch.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "checkoutLockedOrChanged"));
         }
         let link = Repository::discover(&row.path)?;
         if link.root != record.path
@@ -516,7 +500,7 @@ impl Project {
             || link.git_dir == repo.git_dir
             || fs::read_to_string(link.git_dir.join("angelos-workspace"))? != record.id.to_string()
         {
-            return Err(io::Error::other("A identidade do checkout mudou."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "checkoutIdentityChanged"));
         }
         Ok((repo, row, link))
     }
@@ -528,7 +512,7 @@ impl Project {
     ) -> io::Result<()> {
         ProjectOperation::run("worktree.archive", Some(self.id), Some(preview.id), |op| {
             let _activity = ActivityGuard::exclusive(self.open_activity_lock(data)?)
-                .map_err(|error| io::Error::other(format!("Há uma sessão aberta neste projeto: {error}")))?;
+                .map_err(|error| io::Error::other(crate::i18n::UiError::with_arg("projectSessionOpen", "detail", error.to_string())))?;
             let state = self.checkout_state(data);
             let _lock = lock_file(&state.join("create.lock"))?;
             let mut record = ManagedCheckout::load(&state, preview.id)?;
@@ -536,13 +520,11 @@ impl Project {
                 || record.path != preview.path
                 || record.branch != preview.branch
             {
-                return Err(io::Error::other("O workspace mudou após a revisão."));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceChangedAfterReview"));
             }
             let (repo, row, link) = self.archive_target(&record)?;
             if row.head != preview.head {
-                return Err(io::Error::other(
-                    "O commit do workspace mudou após a revisão.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceCommitChangedAfterReview"));
             }
             op.stage("check_clean");
             link.verify_clean_for_archive()?;
@@ -560,9 +542,7 @@ impl Project {
             if record.path.try_exists()?
                 || repo.checkouts()?.iter().any(|entry| entry.path == row.path)
             {
-                return Err(io::Error::other(
-                    "O Git ainda registra o checkout arquivado.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "archivedCheckoutStillRegistered"));
             }
             op.stage("persist");
             record.phase = CheckoutPhase::Archived;
@@ -581,7 +561,7 @@ impl Project {
             let _activity = if missing {
                 Some(
                     ActivityGuard::exclusive(self.open_activity_lock(data)?).map_err(|_| {
-                        io::Error::other("Encerre as sessões do projeto antes de recuperar.")
+                        crate::i18n::io_message(io::ErrorKind::Other, "workspaceRestoreRequiresIdle")
                     })?,
                 )
             } else {
@@ -602,9 +582,7 @@ impl Project {
                     .parent()
                     .is_none_or(|parent| parent.canonicalize().as_deref().ok() != Some(parent))
             {
-                return Err(io::Error::other(
-                    "O destino original do workspace não está disponível.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceOriginalDestinationUnavailable"));
             }
             let repo = self.repository()?;
             if missing {
@@ -612,19 +590,17 @@ impl Project {
                     row.path.file_name() == record.path.file_name()
                         || row.branch.as_ref() == Some(&record.branch)
                 }) {
-                    return Err(io::Error::other(
-                        "O Git ainda registra o worktree ou a branch em uso. Reconecte a pasta original ou revise git worktree list antes de tentar novamente.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "worktreeStillRegistered"));
                 }
                 record.head.clone_from(&preview.head);
             }
             let head = record.head.as_deref().ok_or_else(|| {
-                io::Error::other("Commit indisponível. Verifique a branch e atualize a lista.")
+                crate::i18n::io_message(io::ErrorKind::Other, "workspaceCommitUnavailable")
             })?;
             let branch = record
                 .branch
                 .strip_prefix("refs/heads/")
-                .ok_or_else(|| io::Error::other("Branch arquivada inválida."))?;
+                .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidArchivedBranch"))?;
             let recreate = match repo.resolve_creation(branch, None) {
                 Ok(current) if current == head => false,
                 Err(_)
@@ -634,7 +610,7 @@ impl Project {
                     true
                 }
                 _ => {
-                    return Err(io::Error::other("A branch mudou ou está indisponível."));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "branchChangedOrUnavailable"));
                 }
             };
             let head = head.to_owned();
@@ -652,9 +628,7 @@ impl Project {
             }
             op.stage("verify");
             if !self.finish_locked_creation(&repo, &state, &mut record)? {
-                return Err(io::Error::other(
-                    "O checkout restaurado precisa de revisão.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "restoredCheckoutNeedsReview"));
             }
             Ok(())
         })
@@ -678,7 +652,7 @@ impl Project {
                 let _activity = reviewed
                     .then(|| -> io::Result<_> {
                         ActivityGuard::exclusive(self.open_activity_lock(data)?).map_err(
-                            |error| io::Error::other(format!("O projeto está em uso: {error}")),
+                            |error| io::Error::other(crate::i18n::UiError::with_arg("projectInUse", "detail", error.to_string())),
                         )
                     })
                     .transpose()?;
@@ -686,16 +660,16 @@ impl Project {
                 let _lock = lock_file(&state.join("create.lock"))?;
                 let record = ManagedCheckout::load(&state, id)?;
                 if record.phase != CheckoutPhase::Archived {
-                    return Err(io::Error::other("O workspace precisa estar arquivado."));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceMustBeArchived"));
                 }
                 let branch = record
                     .branch
                     .strip_prefix("refs/heads/")
-                    .ok_or_else(|| io::Error::other("Branch arquivada inválida."))?;
+                    .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidArchivedBranch"))?;
                 let head = record
                     .head
                     .as_deref()
-                    .ok_or_else(|| io::Error::other("Commit arquivado indisponível."))?;
+                    .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "archivedCommitUnavailable"))?;
                 let base = self.preferences.base.as_deref().unwrap_or("HEAD");
                 op.stage("check_merge");
                 let repo = self.repository()?;
@@ -713,7 +687,7 @@ impl Project {
         if repo.common_dir != self.common_dir
             || (self.repository_id.is_some() && repository_id(&repo)? != self.repository_id)
         {
-            return Err(io::Error::other("O repositório neste caminho mudou."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "projectRepositoryChanged"));
         }
         Ok(repo)
     }
@@ -772,9 +746,7 @@ impl Project {
                 let checkout = self.resolve_checkout(path)?;
                 op.stage("check_snapshot");
                 if crate::git::changes(&checkout, file)? != *expected {
-                    return Err(io::Error::other(
-                        "O checkout mudou. Atualize o painel e revise as alterações antes de continuar.",
-                    ));
+                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutStale"));
                 }
                 op.stage("apply");
                 crate::git::apply_change(&checkout, action)
@@ -795,10 +767,10 @@ impl Project {
                             .to_str()
                             .is_some_and(|row| crate::live::same_recorded_path(row, path)))
             })
-            .ok_or_else(|| io::Error::other("Checkout indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutUnavailable"))?;
         let repo = Repository::discover(&checkout.path)?;
         if repo.common_dir != self.common_dir || repo.root != checkout.path.canonicalize()? {
-            return Err(io::Error::other("O checkout neste caminho mudou."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutPathChanged"));
         }
         Ok(repo.root)
     }
@@ -810,10 +782,10 @@ fn canonical_destination(path: &Path) -> io::Result<PathBuf> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let name = path
                 .file_name()
-                .ok_or_else(|| io::Error::other("Destino inválido."))?;
+                .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneDestination"))?;
             let parent = path
                 .parent()
-                .ok_or_else(|| io::Error::other("Destino inválido."))?;
+                .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneDestination"))?;
             Ok(canonical_destination(parent)?.join(name))
         }
         Err(error) => Err(error),
@@ -851,10 +823,10 @@ pub(crate) fn import_checkout_in(data: &Path, id: Uuid, path: &Path) -> io::Resu
             .projects
             .iter_mut()
             .find(|project| project.id == id)
-            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "projectUnavailable"))?;
         let selected = Repository::discover(path)?;
         if selected.common_dir != project.common_dir {
-            return Err(io::Error::other("O worktree pertence a outro repositório."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "worktreeOtherRepository"));
         }
         let checkout = project
             .checkouts()?
@@ -868,7 +840,7 @@ pub(crate) fn import_checkout_in(data: &Path, id: Uuid, path: &Path) -> io::Resu
                         .canonicalize()
                         .is_ok_and(|path| path == selected.root)
             })
-            .ok_or_else(|| io::Error::other("Selecione um worktree vinculado ao projeto."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "selectLinkedWorktree"))?;
         let path = project.resolve_checkout(&checkout.path)?;
         if !project.imported_checkouts.contains(&path) {
             project.imported_checkouts.push(path);
@@ -893,7 +865,7 @@ impl ManagedCheckout {
     fn load(state: &Path, id: Uuid) -> io::Result<Self> {
         let record: Self = serde_json::from_slice(&fs::read(state.join(format!("{id}.json")))?)?;
         if record.id != id {
-            return Err(io::Error::other("Registro de workspace inválido."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "invalidWorkspaceRecord"));
         }
         Ok(record)
     }
@@ -910,9 +882,9 @@ fn load(directory: &Path) -> io::Result<Catalog> {
         Ok(bytes) => {
             let catalog: Catalog = serde_json::from_slice(&bytes)?;
             if catalog.version != 1 {
-                return Err(io::Error::new(
+                return Err(crate::i18n::io_message(
                     io::ErrorKind::InvalidData,
-                    "Versão do catálogo de projetos incompatível.",
+                    "incompatibleProjectCatalog",
                 ));
             }
             Ok(catalog)
@@ -950,7 +922,7 @@ pub(crate) fn hide_in(directory: &Path, id: Uuid) -> io::Result<Vec<Project>> {
             .projects
             .iter_mut()
             .find(|project| project.id == id)
-            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "projectUnavailable"))?;
         project.hidden = true;
         op.stage("persist");
         save(directory, &catalog)?;
@@ -990,17 +962,14 @@ pub(crate) fn clone_project_in(
             || name.contains(['/', '\\', ':'])
             || matches!(name, "." | "..")
         {
-            return Err(io::Error::other(
-                "Informe o endereço do repositório e um nome de pasta válido.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "invalidRepositoryUrlOrFolder"));
         }
         let destination = parent.canonicalize()?.join(name);
         crate::git::validate_checkout_root(&destination)?;
         op.stage("clone");
         crate::git::clone_repository(source, &destination, cancelled)?;
         op.stage("register");
-        let project = register_in(data, &destination).map_err(|error| io::Error::new(error.kind(),
-            "Clone concluído, mas o cadastro falhou. Use Adicionar projeto e selecione a pasta clonada para tentar novamente."))?;
+        let project = register_in(data, &destination).map_err(|error| crate::i18n::io_message(error.kind(), "cloneRegistrationFailed"))?;
         op.project = Some(project.id);
         Ok(project)
     })
@@ -1039,14 +1008,12 @@ pub(crate) fn update_preferences_in(
 ) -> io::Result<Vec<Project>> {
     ProjectOperation::run("project.update_preferences", Some(id), None, |op| {
         if name.trim().is_empty() {
-            return Err(io::Error::other("Informe o nome do projeto."));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "projectNameRequired"));
         }
         if let Some(path) = &preferences.worktree_root
             && !path.is_absolute()
         {
-            return Err(io::Error::other(
-                "Informe um caminho absoluto para a pasta de worktrees.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "absoluteWorktreeFolder"));
         }
         let _lock = lock_file(&directory.join("projects.lock"))?;
         let mut catalog = load(directory)?;
@@ -1054,7 +1021,7 @@ pub(crate) fn update_preferences_in(
             .projects
             .iter_mut()
             .find(|project| project.id == id)
-            .ok_or_else(|| io::Error::other("Projeto indisponível."))?;
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "projectUnavailable"))?;
         project.name = name;
         project.preferences = preferences;
         op.stage("persist");
@@ -1069,9 +1036,7 @@ pub(crate) fn register_in(directory: &Path, path: &Path) -> io::Result<Project> 
         let checkouts = repo.checkouts()?;
         let primary = &checkouts[0];
         if primary.bare {
-            return Err(io::Error::other(
-                "Selecione um repositório com checkout principal.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "primaryCheckoutRequired"));
         }
         let primary_checkout = primary.path.canonicalize()?;
         crate::platform::create_data_dir(directory)?;
@@ -1083,7 +1048,7 @@ pub(crate) fn register_in(directory: &Path, path: &Path) -> io::Result<Project> 
             .find(|project| project.common_dir == repo.common_dir)
         {
             if project.repository_id.is_some() && repository_id(&repo)? != project.repository_id {
-                return Err(io::Error::other("O repositório neste caminho mudou."));
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "projectRepositoryChanged"));
             }
             op.project = Some(project.id);
             let mut changed = project.hidden;

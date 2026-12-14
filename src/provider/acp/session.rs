@@ -67,8 +67,9 @@ pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
         .truncate(false)
         .open(home.join("angelos-session.lock"))?;
     lock.try_lock().map_err(|error| {
-        io::Error::other(format!("Este perfil já tem uma sessão aberta: {error}"))
+        io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
     })?;
+    let lock = ProfileLock(lock);
     let checkout = request.checkout.as_ref();
     let canonical = checkout
         .map(|target| target.path.to_owned())
@@ -86,25 +87,16 @@ pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
     if let Some(requested) = request.conversation
         && !saved.as_ref().is_some_and(|saved| requested == saved.id)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "A conversa não pertence a este perfil e workspace.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationOutsideProfile"));
     }
     if let Some(saved) = &saved
         && saved.cwd.canonicalize()? != canonical
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "O diretório da conversa mudou. O Angelos preservou o histórico.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationFolderChanged"));
     }
     let (id, terminal, resource) = launch(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
     if id.is_empty() || id.starts_with('-') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "A CLI retornou uma sessão inválida.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidCliSession"));
     }
     if saved.is_none() {
         let saved = Binding {
@@ -144,8 +136,18 @@ pub(in crate::provider) struct Binding {
 struct TerminalSession<Resource> {
     terminal: PtyCommand,
     _resource: Resource,
-    _profile: fs::File,
+    _profile: ProfileLock,
     checkout: Option<ActivityGuard>,
+}
+
+struct ProfileLock(fs::File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        // On Unix a child between fork and exec can still hold the shared
+        // file description. Release the lock before dropping our descriptor.
+        let _ = self.0.unlock();
+    }
 }
 
 impl<Resource: Send> AgentSession for TerminalSession<Resource> {
@@ -156,4 +158,23 @@ impl<Resource: Send> AgentSession for TerminalSession<Resource> {
     fn hold_checkout(&mut self, guard: ActivityGuard) {
         self.checkout = Some(guard);
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn dropping_profile_guard_unlocks_while_a_shared_descriptor_is_open() -> io::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("profile.lock");
+    let file = fs::File::create(&path)?;
+    file.try_lock()?;
+    let shared_descriptor = file.try_clone()?;
+    let guard = ProfileLock(file);
+    let next_session = fs::OpenOptions::new().write(true).open(path)?;
+    assert!(matches!(next_session.try_lock(), Err(fs::TryLockError::WouldBlock)));
+
+    drop(guard);
+
+    next_session.try_lock()?;
+    drop(shared_descriptor);
+    Ok(())
 }

@@ -18,8 +18,8 @@ impl ProviderAdapter for Antigravity {
     fn name(&self) -> &'static str {
         "Google Antigravity"
     }
-    fn description(&self) -> &'static str {
-        "Prévia da CLI do Antigravity. O login usa o navegador. Conversas autenticadas e limites por conta ainda estão em validação."
+    fn description_key(&self) -> &'static str {
+        "antigravityDescription"
     }
     fn icon(&self) -> IconSource {
         IconSource {
@@ -36,7 +36,7 @@ impl ProviderAdapter for Antigravity {
             Capability::SignIn | Capability::ResumeConversation | Capability::McpTools => {
                 Support::Supported
             }
-            _ => Support::Unsupported("este recurso ainda está em validação no Antigravity"),
+            _ => Support::Unsupported("antigravityFeaturePending"),
         }
     }
 
@@ -60,9 +60,7 @@ impl ProviderAdapter for Antigravity {
         match status.code() {
             Some(0) => Ok(LoginState::LoggedIn),
             Some(1) => Ok(LoginState::LoggedOut),
-            _ => Err(io::Error::other(
-                "A CLI não conseguiu verificar o login do Antigravity.",
-            )),
+            _ => Err(crate::i18n::io_message(io::ErrorKind::Other, "antigravityLoginCheckFailed")),
         }
     }
 
@@ -89,10 +87,7 @@ impl ProviderAdapter for Antigravity {
             {
                 configure_mcp(home, executable, &crate::platform::data_dir()?)
             } else {
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "A CLI do Antigravity não oferece retomada via ACP.",
-                ))
+                Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "antigravityResumeUnavailable"))
             }
         })
     }

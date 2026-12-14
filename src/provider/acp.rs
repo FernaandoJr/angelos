@@ -124,10 +124,7 @@ impl Client {
             timeout,
         )?;
         if result.protocol_version != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Versão do ACP incompatível.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "incompatibleAcpVersion"));
         }
         Ok(result)
     }
@@ -145,10 +142,7 @@ impl Client {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Tempo limite do ACP.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::TimedOut, "cliTimedOut"));
             }
             let message = self
                 .frames
@@ -157,10 +151,10 @@ impl Client {
                 .recv_timeout(remaining)
                 .map_err(|error| match error {
                     RecvTimeoutError::Timeout => {
-                        io::Error::new(io::ErrorKind::TimedOut, "Tempo limite do ACP.")
+                        crate::i18n::io_message(io::ErrorKind::TimedOut, "cliTimedOut")
                     }
                     RecvTimeoutError::Disconnected => {
-                        io::Error::new(io::ErrorKind::UnexpectedEof, "Sessão ACP encerrada.")
+                        crate::i18n::io_message(io::ErrorKind::UnexpectedEof, "acpSessionEnded")
                     }
                 })??;
             if message.get("method").is_some() {
@@ -179,13 +173,11 @@ impl Client {
             }
             let code = message["error"]["code"].as_i64().unwrap_or(-32603);
             if code == -32000 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Faça login no perfil do provedor antes de abrir a sessão.",
-                ));
+                return Err(crate::i18n::io_message(io::ErrorKind::PermissionDenied, "providerSignInRequired"));
             }
-            return Err(io::Error::other(format!(
-                "A operação ACP {method} falhou (código {code})."
+            return Err(io::Error::other(crate::i18n::UiError::with_args(
+                "acpRequestFailed",
+                [("method", method.to_owned()), ("code", code.to_string())],
             )));
         }
     }
@@ -193,10 +185,7 @@ impl Client {
     fn write(&mut self, message: &Value) -> io::Result<()> {
         let mut frame = serde_json::to_vec(message)?;
         if frame.len() >= MAX_FRAME {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Mensagem ACP muito grande.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "acpFrameTooLarge"));
         }
         frame.push(b'\n');
         self.input.write_all(&frame)
@@ -228,23 +217,14 @@ fn read_frame(input: &mut impl BufRead) -> io::Result<Value> {
     let mut line = Vec::new();
     input.take(MAX_FRAME as u64).read_until(b'\n', &mut line)?;
     if line.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "Sessão ACP encerrada.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::UnexpectedEof, "acpSessionEnded"));
     }
     if line.last() != Some(&b'\n') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Quadro ACP incompleto ou grande demais.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "acpInvalidFrame"));
     }
     let message: Value = serde_json::from_slice(&line)?;
     if message["jsonrpc"] != "2.0" {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Versão JSON-RPC inválida.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidJsonRpcVersion"));
     }
     Ok(message)
 }

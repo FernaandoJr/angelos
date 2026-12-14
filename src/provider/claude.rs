@@ -32,11 +32,9 @@ const AMBIENT_AUTH: &[&str] = &[
     "CLAUDE_CODE_USE_FOUNDRY",
 ];
 
-const NO_USAGE: &str =
-    "a CLI do Claude Code não expõe limites de uso em um formato legível por máquina";
-const NO_HISTORY: &str = "a CLI do Claude Code não lista conversas em um formato estável; o Angelos retoma a conversa que ele mesmo registrou";
-const NO_INBOUND: &str =
-    "a sessão interativa do Claude Code não oferece um canal de entrada habilitado no Angelos";
+const NO_USAGE: &str = "claudeNoUsage";
+const NO_HISTORY: &str = "claudeNoHistory";
+const NO_INBOUND: &str = "claudeNoInbound";
 
 pub(crate) struct ClaudeAdapter;
 
@@ -49,8 +47,8 @@ impl ProviderAdapter for ClaudeAdapter {
         "Claude Code"
     }
 
-    fn description(&self) -> &'static str {
-        "Usa a CLI do Claude Code instalada. Cada conta tem uma pasta de configuração própria e faz login no navegador."
+    fn description_key(&self) -> &'static str {
+        "claudeDescription"
     }
 
     fn icon(&self) -> IconSource {
@@ -120,9 +118,7 @@ impl ProviderAdapter for ClaudeAdapter {
             .truncate(false)
             .open(home.join(LOCK))?;
         lock.try_lock().map_err(|error| {
-            io::Error::other(format!(
-                "Este perfil já tem uma sessão Angelos aberta: {error}"
-            ))
+            io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
         })?;
         let binding = binding_path(home, request.checkout.as_ref().map(|checkout| checkout.id));
         // Claude keys transcripts by working directory, so the directory must be
@@ -214,10 +210,7 @@ fn parse_login_state(stdout: &[u8]) -> io::Result<LoginState> {
     match status["loggedIn"].as_bool() {
         Some(true) => Ok(LoginState::LoggedIn),
         Some(false) => Ok(LoginState::LoggedOut),
-        None => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "A CLI do Claude Code não informou o estado do login.",
-        )),
+        None => Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeLoginStatusMissing")),
     }
 }
 
@@ -260,19 +253,13 @@ fn select_conversation(
 ) -> io::Result<(uuid::Uuid, bool)> {
     let parse = |text: &str| {
         uuid::Uuid::parse_str(text.trim()).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                "ID de conversa do Claude inválido.",
-            )
+            crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidClaudeConversation")
         })
     };
     if let Some(requested) = requested {
         let id = parse(requested)?;
         if !transcript_exists(home, id, cwd, previous)? {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "Conversa do Claude indisponível neste perfil.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::NotFound, "claudeConversationUnavailable"));
         }
         return Ok((id, true));
     }
@@ -330,10 +317,7 @@ fn transcript_exists(
             }
             break;
         }
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Não foi possível confirmar o diretório da conversa do Claude. O histórico foi preservado.",
-        ));
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeConversationFolderUnverified"));
     }
     Ok(false)
 }

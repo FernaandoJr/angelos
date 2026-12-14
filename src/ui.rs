@@ -1,3 +1,4 @@
+use crate::i18n::{Language, message};
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
     Disableable, Icon, Selectable, Sizable, TitleBar, WindowExt,
@@ -47,7 +48,7 @@ fn navigation_rail(id: &'static str) -> Stateful<Div> {
         .border_color(rgb(BORDER))
 }
 
-fn rail_button(id: &'static str, icon: LucideIcon, label: &'static str) -> Button {
+fn rail_button(id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
     icon_control(id, icon, label)
         .w_full()
         .h(rems(2.))
@@ -186,7 +187,7 @@ impl Render for Workspace {
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_sm()
                                 .text_color(rgb(ERROR))
-                                .child(error.clone())
+                                .child(error.localized(Language::resolve(self.layout.language)))
                         },
                     ))
                     .child(
@@ -241,6 +242,7 @@ impl Workspace {
     }
 
     fn git_sidebar(&self, compact: bool, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         div()
             .w(crate::theme::ui_rem(if compact { 275. } else { 344. }))
             .flex_shrink_0()
@@ -273,14 +275,14 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Controle de versão"),
+                                    .child(crate::i18n::message!(language, "sourceControl")),
                             ),
                     )
                     .child(
                         icon_control(
                             "close-git-sidebar",
                             LucideIcon::PanelRightClose,
-                            "Recolher painel Git",
+                            crate::i18n::message!(language, "collapseGitPanel"),
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.close_git_sidebar(cx);
@@ -330,6 +332,7 @@ impl Workspace {
         let name = self.layout.local_profile_name.clone();
         let email = self.layout.local_profile_email.clone();
         let checking_updates = matches!(self.update_check, UpdateCheck::Checking);
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let photo = self.local_profile_photo.clone();
         let target = cx.weak_entity();
         let profiles = action_button("rail-profiles")
@@ -341,7 +344,7 @@ impl Workspace {
             .rounded_full()
             .items_center()
             .justify_center()
-            .accessibility_label("Perfil")
+            .accessibility_label(crate::i18n::message!(language, "profile"))
             .child(self.local_profile_avatar(rems(1.5)))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, _| {
                 let name = name.clone();
@@ -384,9 +387,9 @@ impl Workspace {
                     )
                     .separator();
                 for (label, icon, page) in [
-                    ("Configurações", LucideIcon::Settings, SettingsPage::General),
+                    (crate::i18n::message!(language, "settings"), LucideIcon::Settings, SettingsPage::General),
                     (
-                        "Atalhos de teclado",
+                        crate::i18n::message!(language, "keyboardShortcuts"),
                         LucideIcon::Keyboard,
                         SettingsPage::Shortcuts,
                     ),
@@ -407,14 +410,14 @@ impl Workspace {
                 let updates = target.clone();
                 let restart = target.clone();
                 let menu = menu.item(
-                    PopupMenuItem::new("Onboarding")
+                    PopupMenuItem::new(crate::i18n::message!(language, "onboarding"))
                         .icon(Icon::default().path(LucideIcon::Map.asset_path()))
                         .disabled(true),
                 );
                 let menu = [
-                    ("Changelog", LucideIcon::ScrollText, "https://github.com/FernaandoJr/angelos/releases"),
-                    ("Docs", LucideIcon::BookOpen, "https://github.com/FernaandoJr/angelos/tree/main/docs"),
-                    ("GitHub", LucideIcon::GitBranch, "https://github.com/FernaandoJr/angelos"),
+                    (crate::i18n::message!(language, "changelog"), LucideIcon::ScrollText, "https://github.com/FernaandoJr/angelos/releases"),
+                    (crate::i18n::message!(language, "documentation"), LucideIcon::BookOpen, "https://github.com/FernaandoJr/angelos/tree/main/docs"),
+                    ("GitHub".to_owned(), LucideIcon::GitBranch, "https://github.com/FernaandoJr/angelos"),
                 ].into_iter().fold(menu, |menu, (label, icon, url)| {
                     menu.item(profile_menu_action(label, icon, true, true)
                         .on_click(move |_, _, cx| cx.open_url(url)))
@@ -422,7 +425,7 @@ impl Workspace {
                 menu.separator()
                     .item(
                         profile_menu_action(
-                            if checking_updates { "Verificando atualizações…" } else { "Verificar atualizações" },
+                            crate::i18n::translate(language, if checking_updates { "checkingForUpdates" } else { "checkForUpdates" }, None),
                             LucideIcon::RefreshCw,
                             !checking_updates,
                             false,
@@ -434,7 +437,7 @@ impl Workspace {
                         }),
                     )
                     .item(
-                        profile_menu_action("Reiniciar app", LucideIcon::RotateCw, true, false)
+                        profile_menu_action(crate::i18n::message!(language, "restartApp"), LucideIcon::RotateCw, true, false)
                             .on_click(move |_, window, cx| {
                                 let _ = restart.update(cx, |this, cx| {
                                     this.persist(cx);
@@ -448,9 +451,9 @@ impl Workspace {
             .justify_between()
             .border_r_1()
             .child(
-                rail_button("rail-workspaces", LucideIcon::Layers, "Workspaces")
+                rail_button("rail-workspaces", LucideIcon::Layers, crate::i18n::message!(language, "workspaces"))
                     .selected(!collapsed && self.settings_page.is_none())
-                    .tooltip("Workspaces")
+                    .tooltip(crate::i18n::message!(language, "workspaces"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.settings_page.is_some() {
                             this.settings(window, cx);
@@ -462,19 +465,34 @@ impl Workspace {
                         }
                     })),
             )
-            .child(profiles)
+            .child(
+                div().w_full().flex().flex_col().items_center().gap_2()
+                    .child(self.language_menu(
+                        action_button("rail-language")
+                            .ghost()
+                            .small()
+                            .size(rems(2.))
+                            .p_0()
+                            .items_center()
+                            .justify_center()
+                            .child(crate::assets::language_flag(language)),
+                        cx,
+                    ))
+                    .child(profiles),
+            )
     }
 
     fn git_rail(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         navigation_rail("git-rail")
             .border_l_1()
             .child(
-                rail_button("rail-git", LucideIcon::GitBranch, "Controle de versão")
+                rail_button("rail-git", LucideIcon::GitBranch, crate::i18n::message!(language, "sourceControl"))
                     .selected(self.git_preview.is_some())
                     .tooltip(if self.selected_project.is_some() {
-                        "Controle de versão"
+                        crate::i18n::message!(language, "sourceControl")
                     } else {
-                        "Selecione um projeto para abrir o Git"
+                        crate::i18n::message!(language, "selectProjectForGit")
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.git_preview.is_some() {
@@ -493,23 +511,24 @@ impl Workspace {
     }
 
     fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let query = self.search.read(cx).value().trim().to_lowercase();
         let workspace = cx.weak_entity();
         let projects = self.projects.clone();
-        let add_project = icon_control("add-project", LucideIcon::Plus, "Adicionar projeto")
-            .tooltip("Adicionar projeto")
+        let add_project = icon_control("add-project", LucideIcon::Plus, crate::i18n::message!(language, "addProject"))
+            .tooltip(crate::i18n::message!(language, "addProject"))
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, _| {
                 let add_target = workspace.clone();
                 let clone_target = workspace.clone();
                 let popup = popup
-                    .item(PopupMenuItem::new("Adicionar repositório local…").on_click(
+                    .item(PopupMenuItem::new(crate::i18n::message!(language, "addLocalRepository")).on_click(
                         move |_, window, cx| {
                             let _ =
                                 add_target.update(cx, |this, cx| this.register_project(window, cx));
                         },
                     ))
                     .item(
-                        PopupMenuItem::new("Clonar por URL…").on_click(move |_, _, cx| {
+                        PopupMenuItem::new(crate::i18n::message!(language, "cloneByUrl")).on_click(move |_, _, cx| {
                             let _ = clone_target.update(cx, |this, cx| {
                                 this.clone_open = true;
                                 this.error = None;
@@ -521,7 +540,9 @@ impl Workspace {
                     let workspace = workspace.clone();
                     let project = project.clone();
                     popup.item(
-                        PopupMenuItem::new(format!("Novo workspace · {}", project.name)).on_click(
+                        PopupMenuItem::new(crate::i18n::message!(
+                            language, "newWorkspaceForProject", project = project.name.as_str(),
+                        )).on_click(
                             move |_, window, cx| {
                                 let _ = workspace.update(cx, |this, cx| {
                                     this.begin_project_worktree(project.clone(), window, cx)
@@ -541,7 +562,7 @@ impl Workspace {
             .bg(rgb(CHROME))
             .border_r_1()
             .border_color(rgb(BORDER))
-            .child(div().p(spacing::SIDEBAR_INSET).child(Input::new(&self.search)))
+            .child(div().p(spacing::SIDEBAR_INSET).child(Input::new(&self.search).aria_label(crate::i18n::message!(language, "searchAgents"))))
             .child(
                 div()
                     .id("agent-list")
@@ -555,7 +576,7 @@ impl Workspace {
                             .items_center()
                             .justify_between()
                             .p(spacing::SIDEBAR_INSET)
-                            .child(div().text_xs().text_color(rgb(MUTED)).child("Projetos"))
+                            .child(div().text_xs().text_color(rgb(MUTED)).child(crate::i18n::message!(language, "projects")))
                             .child(add_project),
                     )
                     .children(
@@ -569,7 +590,7 @@ impl Workspace {
                             .p(spacing::SIDEBAR_INSET)
                             .text_xs()
                             .text_color(rgb(MUTED))
-                            .child("Agentes"),
+                            .child(crate::i18n::message!(language, "agents")),
                     )
                     .children(
                         self.accounts
@@ -585,6 +606,7 @@ impl Workspace {
         project: &crate::projects::Project,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let id = project.id;
         let row_project = project.clone();
         let menu_project = project.clone();
@@ -665,12 +687,12 @@ impl Workspace {
                                     icon_control(
                                         SharedString::from(format!("scan-{id}")),
                                         LucideIcon::Archive,
-                                        "Revisar sugestões",
+                                        crate::i18n::message!(language, "reviewArchiveSuggestions"),
                                     )
                                     .custom(ButtonCustomVariant::new(cx))
                                     .xsmall()
-                                    .label(count.to_string())
-                                    .tooltip("Revisar sugestões de arquivamento")
+                                    .label(message!(language, "archiveSuggestionCount", count = count))
+                                    .tooltip(crate::i18n::message!(language, "reviewArchiveSuggestions"))
                                     .on_click(
                                         move |_, window, cx| {
                                             let _ = target.update(cx, |this, cx| {
@@ -696,11 +718,11 @@ impl Workspace {
                                         icon_control(
                                             SharedString::from(format!("project-menu-{id}")),
                                             LucideIcon::Ellipsis,
-                                            "Ações do projeto",
+                                            crate::i18n::message!(language, "projectActions"),
                                         )
                                         .custom(ButtonCustomVariant::new(cx))
                                         .xsmall()
-                                        .tooltip("Ações do projeto")
+                                        .tooltip(crate::i18n::message!(language, "projectActions"))
                                         .dropdown_menu_with_anchor(
                                             Anchor::TopRight,
                                             move |menu, _, _| {
@@ -716,7 +738,7 @@ impl Workspace {
                                                 let archive_project = menu_project.clone();
                                                 let batch_project = menu_project.clone();
                                                 menu.item(
-                                                    PopupMenuItem::new("Novo workspace…")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "newWorkspaceMenu"))
                                                         .icon(Icon::default().path(
                                                             LucideIcon::GitBranchPlus.asset_path(),
                                                         ))
@@ -732,7 +754,7 @@ impl Workspace {
                                                         }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new("Preferências…")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "preferencesMenu"))
                                                         .icon(Icon::default().path(
                                                             LucideIcon::Settings.asset_path(),
                                                         ))
@@ -752,7 +774,7 @@ impl Workspace {
                                                         }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new("Importar worktree…")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "importWorktreeMenu"))
                                                         .icon(Icon::default().path(
                                                             LucideIcon::FolderInput.asset_path(),
                                                         ))
@@ -766,7 +788,7 @@ impl Workspace {
                                                         }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new("Arquivados e ausentes…")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "archivedAndMissingMenu"))
                                                         .icon(
                                                             Icon::default().path(
                                                                 LucideIcon::Archive.asset_path(),
@@ -787,7 +809,7 @@ impl Workspace {
                                                 )
                                                 .item(
                                                     PopupMenuItem::new(
-                                                        "Revisar arquivamento em lote…",
+                                                        crate::i18n::message!(language, "reviewBatchArchiveMenu"),
                                                     )
                                                     .icon(
                                                         Icon::default().path(
@@ -805,7 +827,7 @@ impl Workspace {
                                                     }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new("Ocultar da barra lateral")
+                                                    PopupMenuItem::new(crate::i18n::message!(language, "hideFromSidebar"))
                                                         .icon(
                                                             Icon::default().path(
                                                                 LucideIcon::EyeOff.asset_path(),
@@ -841,7 +863,7 @@ impl Workspace {
                                     .px_2()
                                     .text_xs()
                                     .text_color(rgb(ERROR))
-                                    .child("Repositório indisponível")
+                                    .child(crate::i18n::message!(language, "repositoryUnavailable"))
                                     .into_any_element(),
                             ],
                             None => vec![
@@ -849,7 +871,7 @@ impl Workspace {
                                     .px_2()
                                     .text_xs()
                                     .text_color(rgb(MUTED))
-                                    .child("Carregando workspaces…")
+                                    .child(crate::i18n::message!(language, "loadingWorkspaces"))
                                     .into_any_element(),
                             ],
                         }),
@@ -864,6 +886,7 @@ impl Workspace {
         checkout: &crate::git::Checkout,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         const WORKSPACE_CARD_GROUP: &str = "workspace-card";
         let id = project.id;
         let path = checkout.path.clone();
@@ -912,15 +935,15 @@ impl Workspace {
                     && matches!(&self.active, Some(Tab::Agent(current)) if current == &account.id)
             });
         let badge = if !available {
-            Some("Ausente")
+            Some(crate::i18n::message!(language, "workspaceMissing"))
         } else if checkout.locked {
-            Some("Bloqueado")
+            Some(crate::i18n::message!(language, "workspaceLocked"))
         } else if index == 0 {
-            Some("Principal")
+            Some(crate::i18n::message!(language, "primaryWorkspace"))
         } else if checkout.imported {
-            Some("Importado")
+            Some(crate::i18n::message!(language, "importedWorkspace"))
         } else if !checkout.managed {
-            Some("Externo")
+            Some(crate::i18n::message!(language, "externalWorkspace"))
         } else {
             None
         };
@@ -1016,9 +1039,9 @@ impl Workspace {
                         icon_control(
                             SharedString::from(format!("checkout-agent-{id}-{index}")),
                             LucideIcon::Bot,
-                            "Abrir agente padrão",
+                            crate::i18n::message!(language, "openDefaultAgent"),
                         )
-                        .tooltip(format!("Abrir {}", agent.name))
+                        .tooltip(crate::i18n::message!(language, "openNamedAgent", name = agent.name.as_str()))
                         .custom(ButtonCustomVariant::new(cx))
                         .xsmall()
                         .on_click(cx.listener(
@@ -1049,11 +1072,11 @@ impl Workspace {
                             icon_control(
                                 SharedString::from(format!("checkout-menu-{id}-{index}")),
                                 LucideIcon::Ellipsis,
-                                "Ações do workspace",
+                                crate::i18n::message!(language, "workspaceActions"),
                             )
                             .custom(ButtonCustomVariant::new(cx))
                             .xsmall()
-                            .tooltip("Ações do workspace")
+                            .tooltip(crate::i18n::message!(language, "workspaceActions"))
                             .dropdown_menu_with_anchor(
                                 Anchor::TopRight,
                                 move |menu, _, _| {
@@ -1061,7 +1084,7 @@ impl Workspace {
                                     let archive_project = menu_project.clone();
                                     let archive_path = menu_path.clone();
                                     let menu = if can_archive {
-                                        menu.item(PopupMenuItem::new("Arquivar…").on_click(
+                                        menu.item(PopupMenuItem::new(crate::i18n::message!(language, "archiveWorkspaceMenu")).on_click(
                                             move |_, window, cx| {
                                                 let _ = archive.update(cx, |this, cx| {
                                                     this.select_project(
@@ -1082,11 +1105,11 @@ impl Workspace {
                                         menu
                                     };
                                     let menu = std::iter::once((
-                                        "Mostrar no gerenciador de arquivos".to_owned(),
+                                        crate::i18n::message!(language, "showInFileManager"),
                                         None,
                                     ))
                                     .chain(editor_apps.iter().map(|app| {
-                                        (format!("Abrir com {}", app.name), Some(app.clone()))
+                                        (crate::i18n::message!(language, "openWithApp", app = app.name.as_str()), Some(app.clone()))
                                     }))
                                     .fold(
                                         menu,
@@ -1114,9 +1137,8 @@ impl Workspace {
                                         let path = menu_path.clone();
                                         let account_id = account.id.clone();
                                         menu.item(
-                                            PopupMenuItem::new(format!(
-                                                "Abrir agente · {}",
-                                                account.name
+                                            PopupMenuItem::new(crate::i18n::message!(
+                                                language, "openWorkspaceAgent", name = account.name.as_str()
                                             ))
                                             .on_click(move |_, window, cx| {
                                                 let _ = target.update(cx, |this, cx| {
@@ -1186,19 +1208,20 @@ impl Workspace {
     }
 
     fn agent_row(&self, account: &Account, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         const AGENT_ROW_GROUP: &str = "agent-row";
         let id = account.id.clone();
         let selected = self.active.as_ref() == Some(&Tab::Agent(id.clone()));
         let status = match self.agents.get(&id) {
-            Some(AgentState::Starting { .. }) => "Abrindo",
-            Some(AgentState::Ready { .. }) => "Sessão aberta",
-            Some(AgentState::Failed(_)) => "Falha na sessão",
-            None => "Sessão fechada",
+            Some(AgentState::Starting { .. }) => crate::i18n::message!(language, "sessionOpening"),
+            Some(AgentState::Ready { .. }) => crate::i18n::message!(language, "sessionOpen"),
+            Some(AgentState::Failed(_)) => crate::i18n::message!(language, "sessionFailed"),
+            None => crate::i18n::message!(language, "sessionClosed"),
         };
         let menu = self.agent_menu(account, cx);
         let trigger_menu = menu.clone();
         let menu_id = SharedString::from(account.id.clone());
-        let status_tooltip = format!("{} · {status}", account.name);
+        let status_tooltip = crate::i18n::message!(language, "agentSessionStatus", name = account.name.as_str(), status = status);
         ListItem::new((ElementId::from("agent-row"), SharedString::from(id.clone())))
             .group(AGENT_ROW_GROUP)
             .accessibility_label(account.name.clone())
@@ -1230,11 +1253,11 @@ impl Workspace {
                         icon_control(
                             (ElementId::from("agent-menu"), menu_id.clone()),
                             LucideIcon::Ellipsis,
-                            "Ações do agente",
+                            crate::i18n::message!(language, "agentActions"),
                         )
                         .custom(ButtonCustomVariant::new(cx))
                         .xsmall()
-                        .tooltip("Ações do agente")
+                        .tooltip(crate::i18n::message!(language, "agentActions"))
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
                             menu(popup)
                         }),
@@ -1248,6 +1271,7 @@ impl Workspace {
         account: &Account,
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu) -> PopupMenu + Clone + 'static {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let id = account.id.clone();
         let pinned = account.pinned;
         let open = self.tabs.contains(&Tab::Agent(id.clone()));
@@ -1261,8 +1285,8 @@ impl Workspace {
         let activity = registry.supports(&account.provider, crate::provider::Capability::Activity);
         move |popup| {
             let inspector_items: Vec<_> = [
-                ("Histórico", LucideIcon::Clock, Inspector::History, history),
-                ("Atividade", LucideIcon::Activity, Inspector::Activity, activity),
+                (crate::i18n::message!(language, "conversationHistory"), LucideIcon::Clock, Inspector::History, history),
+                (crate::i18n::message!(language, "activity"), LucideIcon::Activity, Inspector::Activity, activity),
             ]
             .into_iter()
             .filter(|item| item.3)
@@ -1290,7 +1314,7 @@ impl Workspace {
             };
             popup
                 .item(
-                    PopupMenuItem::new("Abrir sessão")
+                    PopupMenuItem::new(crate::i18n::message!(language, "openSession"))
                         .icon(Icon::default().path(LucideIcon::Terminal.asset_path()))
                         .on_click({
                             let weak = weak.clone();
@@ -1301,7 +1325,7 @@ impl Workspace {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new(if pinned { "Desafixar aba" } else { "Fixar aba" })
+                    PopupMenuItem::new(if pinned { crate::i18n::message!(language, "unpinTab") } else { crate::i18n::message!(language, "pinTab") })
                         .icon(Icon::default().path(
                             if pinned { LucideIcon::PinOff } else { LucideIcon::Pin }.asset_path(),
                         ))
@@ -1317,7 +1341,7 @@ impl Workspace {
                 )
                 .separator()
                 .item(
-                    PopupMenuItem::new("Renomear")
+                    PopupMenuItem::new(crate::i18n::message!(language, "rename"))
                         .icon(Icon::default().path(LucideIcon::Pencil.asset_path()))
                         .on_click({
                             let weak = weak.clone();
@@ -1328,7 +1352,7 @@ impl Workspace {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new("Fechar aba")
+                    PopupMenuItem::new(crate::i18n::message!(language, "closeTab"))
                         .icon(Icon::default().path(LucideIcon::X.asset_path()))
                         .disabled(pinned || !open)
                         .on_click({
@@ -1344,6 +1368,7 @@ impl Workspace {
     }
 
     fn tab_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         const TAB_GROUP: &str = "session-tab";
         const TITLE_WIDTH: Rems = rems(10.);
         let font = window.text_style().font();
@@ -1368,13 +1393,13 @@ impl Workspace {
                             Some(AgentState::Ready { conversation_title: Some(title), .. }) => {
                                 title.trim().to_owned()
                             }
-                            _ => "Conversa sem título".to_owned(),
+                            _ => crate::i18n::message!(language, "untitledConversation"),
                         };
                         (format!("agent-{id}"), label, Some(account))
                     }
                     Tab::Terminal(id) => (
                         id.to_string(),
-                        self.terminals.iter().find(|row| row.0 == *id)?.1.clone(),
+                        self.terminals.iter().find(|row| row.0 == *id)?.1.localized(language),
                         None,
                     ),
                 };
@@ -1425,11 +1450,11 @@ impl Workspace {
                                     icon_control(
                                         (ElementId::from("close-tab"), id.clone()),
                                         LucideIcon::X,
-                                        "Fechar aba",
+                                        crate::i18n::message!(language, "closeTab"),
                                     )
                                     .custom(ButtonCustomVariant::new(cx))
                                     .xsmall()
-                                    .tooltip("Fechar aba")
+                                    .tooltip(crate::i18n::message!(language, "closeTab"))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.close(close.clone(), window, cx);
@@ -1460,13 +1485,14 @@ impl Workspace {
                 )
             }))
             .child(
-                icon_control("add-terminal", LucideIcon::Plus, "Abrir terminal")
-                    .tooltip("Abrir terminal")
+                icon_control("add-terminal", LucideIcon::Plus, crate::i18n::message!(language, "openTerminal"))
+                    .tooltip(crate::i18n::message!(language, "openTerminal"))
                     .on_click(cx.listener(|this, _, window, cx| this.terminal_tab(window, cx))),
             )
     }
 
     fn active_content(&self, cx: &Context<Self>) -> AnyElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let Some(tab) = &self.active else {
             return self.welcome(cx).into_any_element();
         };
@@ -1475,7 +1501,7 @@ impl Workspace {
                 || div().into_any_element(),
                 |row| match &row.2 {
                     Ok(terminal) => self.terminal_surface(terminal).into_any_element(),
-                    Err(error) => message(error.clone()).into_any_element(),
+                    Err(error) => message(error.localized(language)).into_any_element(),
                 },
             ),
             Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
@@ -1507,7 +1533,7 @@ impl Workspace {
                             icon_control(
                                 "open-split-terminal",
                                 LucideIcon::PanelRightOpen,
-                                "Dividir terminal à direita",
+                                crate::i18n::message!(language, "splitTerminalRight"),
                             )
                             .on_click(cx.listener(
                                 |this, _, window, cx| {
@@ -1597,7 +1623,7 @@ impl Workspace {
                                         icon_control(
                                             "close-split-terminal",
                                             LucideIcon::X,
-                                            "Fechar terminal auxiliar",
+                                            crate::i18n::message!(language, "closeSplitTerminal"),
                                         )
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
@@ -1614,6 +1640,7 @@ impl Workspace {
     }
 
     fn terminal_search(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         div()
             .id("terminal-search")
             .flex()
@@ -1621,7 +1648,7 @@ impl Workspace {
             .justify_end()
             .gap_1()
             .child(
-                icon_control("find-terminal", LucideIcon::Search, "Buscar no terminal").on_click(
+                icon_control("find-terminal", LucideIcon::Search, crate::i18n::message!(language, "searchTerminal")).on_click(
                     cx.listener(|this, _, window, cx| {
                         if this.terminal_find_target.is_some() {
                             this.close_terminal_search(window, cx);
@@ -1635,14 +1662,14 @@ impl Workspace {
                 bar.child(
                     div()
                         .w(crate::theme::ui_rem(150.))
-                        .child(Input::new(&self.terminal_find)),
+                        .child(Input::new(&self.terminal_find).aria_label(crate::i18n::message!(language, "searchTerminal"))),
                 )
                 .child(
                     action_button("terminal-search-case")
                         .small()
                         .ghost()
                         .label("Aa")
-                        .tooltip("Diferenciar maiúsculas e minúsculas")
+                        .tooltip(crate::i18n::message!(language, "matchCase"))
                         .selected(self.terminal_find_case)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.terminal_find_case = !this.terminal_find_case;
@@ -1654,7 +1681,7 @@ impl Workspace {
                         .small()
                         .ghost()
                         .label(".*")
-                        .tooltip("Expressão regular")
+                        .tooltip(crate::i18n::message!(language, "regularExpression"))
                         .selected(self.terminal_find_regex)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.terminal_find_regex = !this.terminal_find_regex;
@@ -1665,7 +1692,7 @@ impl Workspace {
                     icon_control(
                         "previous-terminal-match",
                         LucideIcon::ChevronUp,
-                        "Resultado anterior",
+                        crate::i18n::message!(language, "previousResult"),
                     )
                     .on_click(
                         cx.listener(|this, _, _, cx| this.find_terminal_text(true, false, cx)),
@@ -1675,23 +1702,31 @@ impl Workspace {
                     icon_control(
                         "next-terminal-match",
                         LucideIcon::ChevronDown,
-                        "Próximo resultado",
+                        crate::i18n::message!(language, "nextResult"),
                     )
                     .on_click(
                         cx.listener(|this, _, _, cx| this.find_terminal_text(false, false, cx)),
                     ),
                 )
                 .child(div().text_xs().text_color(rgb(MUTED)).child(
-                    self.terminal_find_error.clone().unwrap_or_else(|| {
+                    self.terminal_find_error.map(|error| match error {
+                        gpui_terminal::FindError::QueryTooLong { limit } => {
+                            crate::i18n::message!(language, "terminalQueryTooLong", limit = limit)
+                        }
+                        gpui_terminal::FindError::InvalidPattern => {
+                            crate::i18n::message!(language, "terminalInvalidPattern")
+                        }
+                    }).unwrap_or_else(|| {
                         self.terminal_match
-                            .map(|(index, total)| format!("{index}/{total}"))
-                            .unwrap_or_else(|| "0 resultados".to_owned())
+                            .map(|(index, total)| crate::i18n::message!(language, "terminalResultPosition", index = index as f64, total = total as f64))
+                            .unwrap_or_else(|| crate::i18n::message!(language, "noTerminalResults"))
                     }),
                 ))
             })
     }
 
     fn terminal_surface(&self, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let snippets = self
             .layout
             .terminal_snippets
@@ -1710,7 +1745,7 @@ impl Workspace {
                     let text = snippet.text.clone();
                     let target = target.clone();
                     menu.item(
-                        PopupMenuItem::new(format!("Inserir {}", snippet.label)).on_click(
+                        PopupMenuItem::new(crate::i18n::message!(language, "insertSnippet", name = snippet.label.as_str())).on_click(
                             move |_, window, cx| {
                                 target.update(cx, |view, cx| {
                                     view.focus_handle(cx).focus(window, cx);
@@ -1721,7 +1756,7 @@ impl Workspace {
                     )
                 });
                 let reset = target.clone();
-                menu.item(PopupMenuItem::new("Restaurar modos de entrada").on_click(
+                menu.item(PopupMenuItem::new(crate::i18n::message!(language, "resetInputModes")).on_click(
                     move |_, window, cx| {
                         reset.update(cx, |view, cx| {
                             view.focus_handle(cx).focus(window, cx);
@@ -1733,6 +1768,7 @@ impl Workspace {
     }
 
     fn agent_view(&self, id: &AccountId, cx: &Context<Self>) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let status = self.agents.get(id);
         let content = match status {
             Some(AgentState::Ready { terminal, .. }) => {
@@ -1741,12 +1777,12 @@ impl Workspace {
             Some(AgentState::Failed(error)) => {
                 let retry_id = id.clone();
                 let recovery_id = id.clone();
-                message(error.clone())
-                    .child(control("retry", "Tentar novamente").on_click(cx.listener(
+                message(error.localized(language))
+                    .child(control("retry", crate::i18n::message!(language, "tryAgain")).on_click(cx.listener(
                         move |this, _, window, cx| this.start_agent(&retry_id, window, cx),
                     )))
                     .child(
-                        control("find-conversations", "Escolher conversa existente").on_click(
+                        control("find-conversations", crate::i18n::message!(language, "chooseExistingConversation")).on_click(
                             cx.listener(move |this, _, window, cx| {
                                 this.find_conversations(&recovery_id, window, cx)
                             }),
@@ -1758,7 +1794,7 @@ impl Workspace {
                             .and_then(|details| details.conversations.as_ref())
                             .map(|result| match result {
                                 Ok(conversations) if conversations.is_empty() => {
-                                    message("Nenhuma conversa local encontrada.").into_any_element()
+                                    message(crate::i18n::message!(language, "noLocalConversations")).into_any_element()
                                 }
                                 Ok(conversations) => div()
                                     .id("recovery-list")
@@ -1788,12 +1824,12 @@ impl Workspace {
                                         )
                                     }))
                                     .into_any_element(),
-                                Err(error) => message(error.clone()).into_any_element(),
+                                Err(error) => message(error.localized(language)).into_any_element(),
                             }),
                     )
                     .into_any_element()
             }
-            _ => message("Abrindo sessão do agente…").into_any_element(),
+            _ => message(crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
         };
         div().size_full().flex().flex_col().child(
             div()
@@ -1816,13 +1852,14 @@ impl Workspace {
         pane: Inspector,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let language = crate::i18n::Language::resolve(self.layout.language);
         let details = self.details.get(id);
         let timeline = details.and_then(|details| details.timeline.as_ref());
         let refresh_id = id.clone();
         let older_id = id.clone();
         let title = match pane {
-            Inspector::History => "Histórico da conversa",
-            Inspector::Activity => "Delegações recebidas",
+            Inspector::History => crate::i18n::message!(language, "conversationHistoryTitle"),
+            Inspector::Activity => crate::i18n::message!(language, "receivedDelegations"),
         };
         div()
             .w(crate::theme::ui_rem(306.))
@@ -1844,9 +1881,9 @@ impl Workspace {
                         icon_control(
                             "refresh-history",
                             LucideIcon::RotateCw,
-                            "Atualizar histórico",
+                            crate::i18n::message!(language, "refreshHistory"),
                         )
-                        .tooltip("Atualizar")
+                        .tooltip(crate::i18n::message!(language, "refresh"))
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.refresh_details(&refresh_id, false, window, cx)
@@ -1856,6 +1893,7 @@ impl Workspace {
             )
             .when(pane == Inspector::History, |panel| {
                 panel.child(crate::usage_ui::conversation_tokens(
+                    crate::i18n::Language::resolve(self.layout.language),
                     self.usage.get(id).and_then(|value| value.tokens.as_ref()),
                 ))
             })
@@ -1872,16 +1910,16 @@ impl Workspace {
                     .children(
                         details
                             .and_then(|details| details.error.as_ref())
-                            .map(|error| message(error.clone())),
+                            .map(|error| message(error.localized(language))),
                     )
                     .when(
                         timeline.is_none() && details.is_none_or(|details| details.error.is_none()),
-                        |panel| panel.child(message("Carregando…")),
+                        |panel| panel.child(message(crate::i18n::message!(language, "loading"))),
                     )
                     .when_some(timeline, |panel, timeline| {
                         panel
                             .when(timeline.has_older(), |panel| {
-                                panel.child(control("older-turns", "Carregar anteriores").on_click(
+                                panel.child(control("older-turns", crate::i18n::message!(language, "loadEarlierTurns")).on_click(
                                     cx.listener(move |this, _, window, cx| {
                                         this.refresh_details(&older_id, true, window, cx)
                                     }),
@@ -1891,10 +1929,11 @@ impl Workspace {
                                 Inspector::History => {
                                     let label = self.agent(id)
                                         .and_then(|account| crate::provider::registry().resolve(&account.provider).ok())
-                                        .map_or("Agente", |adapter| adapter.name());
-                                    crate::chat::render(timeline, label).into_any_element()
+                                        .map_or_else(|| crate::i18n::message!(language, "genericAgent"), |adapter| adapter.name().to_owned());
+                                    crate::chat::render(language, timeline, label.into()).into_any_element()
                                 }
                                 Inspector::Activity => crate::chat::render_activity(
+                                    Language::resolve(self.layout.language),
                                     timeline,
                                     self.agent(id).map_or("", |account| account.name.as_str()),
                                 )
@@ -1905,6 +1944,7 @@ impl Workspace {
     }
 
     pub(crate) fn accounts_view(&self, cx: &Context<Self>) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
         let registry = crate::provider::registry();
         let orphans: Vec<_> = self
             .accounts
@@ -1932,7 +1972,7 @@ impl Workspace {
                         .flex_col()
                         .gap_2()
                         .child(
-                            div().font_weight(FontWeight::SEMIBOLD).child("Integrações planejadas"),
+                            div().font_weight(FontWeight::SEMIBOLD).child(message!(language, "plannedIntegrations")),
                         )
                         .child(div().flex().flex_wrap().gap_2().children(
                             planned.into_iter().map(|candidate| {
@@ -1944,7 +1984,7 @@ impl Workspace {
                                     candidate.name,
                                 )
                                 .icon(Icon::default().path(LucideIcon::ExternalLink.asset_path()))
-                                .tooltip("Abrir documentação")
+                                .tooltip(message!(language, "openDocumentation"))
                                 .on_click(move |_, _, cx| cx.open_url(candidate.documentation))
                             }),
                         )),
@@ -1957,6 +1997,7 @@ impl Workspace {
         adapter: &dyn crate::provider::ProviderAdapter,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        let language = Language::resolve(self.layout.language);
         use crate::provider::{Capability, Support};
         let provider = adapter.id();
         let accounts: Vec<_> = self
@@ -1994,10 +2035,10 @@ impl Workspace {
                             icon_control(
                                 SharedString::from(format!("provider-docs-{provider}")),
                                 LucideIcon::ExternalLink,
-                                "Documentação",
+                                message!(language, "documentation"),
                             )
                             .ml_auto()
-                            .tooltip("Documentação")
+                            .tooltip(message!(language, "documentation"))
                             .on_click(move |_, _, cx| cx.open_url(candidate.documentation)),
                         ),
                     ),
@@ -2006,7 +2047,7 @@ impl Workspace {
                 div()
                     .text_sm()
                     .text_color(rgb(MUTED))
-                    .child(adapter.description()),
+                    .child(crate::i18n::translate(language, adapter.description_key(), None)),
             )
             .when(missing || installing, |section| {
                 let row = div().flex().items_center();
@@ -2015,7 +2056,7 @@ impl Workspace {
                     section.child(row.child(
                         control(
                             SharedString::from(format!("install-cli-{id}")),
-                            if installing { "Instalando CLI…" } else { "Instalar CLI" },
+                            if installing { message!(language, "installingCli") } else { message!(language, "installCli") },
                         )
                         .disabled(installing)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -2026,7 +2067,7 @@ impl Workspace {
                     section.when_some(
                         crate::provider::catalog::CANDIDATES.iter().find(|entry| entry.id == id),
                         |section, entry| section.child(row.child(
-                            control(SharedString::from(format!("install-guide-{id}")), "Como instalar")
+                            control(SharedString::from(format!("install-guide-{id}")), message!(language, "installationGuide"))
                                 .on_click(move |_, _, cx| cx.open_url(entry.setup)),
                         )),
                     )
@@ -2036,11 +2077,15 @@ impl Workspace {
                 div().flex().flex_col().gap_1().children(Capability::ALL.chunks(3).map(|row| {
                     div().flex().gap_4().children(row.iter().map(|&capability| {
                         let (icon, color, text) = match adapter.support(capability) {
-                            Support::Supported => (LucideIcon::Check, SUCCESS, capability.label().to_owned()),
+                            Support::Supported => (LucideIcon::Check, SUCCESS, crate::i18n::translate(language, capability.label_key(), None)),
                             Support::Unsupported(reason) => (
                                 LucideIcon::Minus,
                                 MUTED,
-                                format!("{}: {reason}", capability.label()),
+                                message!(
+                                    language, "providerCapabilityExplanation",
+                                    capability = crate::i18n::translate(language, capability.label_key(), None),
+                                    reason = crate::i18n::translate(language, reason, None),
+                                ),
                             ),
                         };
                         div()
@@ -2073,7 +2118,7 @@ impl Workspace {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Contas"),
+                                    .child(message!(language, "accounts")),
                             )
                             .child(
                                 control(
@@ -2081,7 +2126,7 @@ impl Workspace {
                                         ElementId::from("add-account"),
                                         SharedString::from(provider.to_string()),
                                     ),
-                                    "Adicionar",
+                                    message!(language, "add"),
                                 )
                                 .primary()
                                 .icon(Icon::default().path(LucideIcon::Plus.asset_path()))
@@ -2099,7 +2144,7 @@ impl Workspace {
                             div()
                                 .text_sm()
                                 .text_color(rgb(MUTED))
-                                .child("Nenhuma conta adicionada."),
+                                .child(message!(language, "noAccounts")),
                         )
                     })
                     .when(!accounts.is_empty(), |card| {
@@ -2109,6 +2154,7 @@ impl Workspace {
     }
 
     fn unavailable_provider_accounts(&self, accounts: &[&Account]) -> Div {
+        let language = Language::resolve(self.layout.language);
         div()
             .flex()
             .flex_col()
@@ -2117,7 +2163,7 @@ impl Workspace {
                 div()
                     .text_xl()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("Provedores indisponíveis"),
+                    .child(message!(language, "unavailableProviders")),
             )
             .children(accounts.iter().map(|account| {
                 let reason = crate::provider::Unavailable::UnknownProvider(account.provider.clone());
@@ -2126,8 +2172,8 @@ impl Workspace {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(BORDER))
-                    .child(format!("{} · {}", account.name, account.provider))
-                    .child(div().text_xs().text_color(rgb(MUTED)).child(reason.to_string()))
+                    .child(message!(language, "accountAndProvider", account = account.name.as_str(), provider = account.provider.to_string()))
+                    .child(div().text_xs().text_color(rgb(MUTED)).child(reason.localized(language)))
             }))
     }
 
@@ -2135,17 +2181,19 @@ impl Workspace {
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let body = owner.update(cx, |this, cx| {
-                div().flex().flex_col().gap_2()
+                let language = Language::resolve(this.layout.language);
+                (language, div().flex().flex_col().gap_2()
                     .child(this.account_name_form(cx))
                     .children(this.error.iter().map(|error| {
-                        div().text_sm().text_color(rgb(ERROR)).child(error.clone())
-                    }))
+                        div().text_sm().text_color(rgb(ERROR)).child(error.localized(language))
+                    })))
             });
-            let Ok(body) = body else { return dialog };
+            let Ok((language, body)) = body else { return dialog };
             let close = owner.clone();
             dialog.centered()
                 .w(px(400.).min(window.viewport_size().width * 0.9))
-                .title("Adicionar conta")
+                .title(message!(language, "addAccount"))
+                .close_button(false)
                 .overlay(true)
                 .on_ok(|_, _, _| false)
                 .on_close(move |_, window, cx| {
@@ -2158,17 +2206,18 @@ impl Workspace {
     }
 
     fn account_name_form(&self, cx: &Context<Self>) -> Form {
+        let language = Language::resolve(self.layout.language);
         v_form()
             .small()
-            .child(field().label("Nome da conta").child(Input::new(&self.account_name)))
+            .child(field().label(message!(language, "accountName")).child(Input::new(&self.account_name).aria_label(crate::i18n::message!(language, "accountName"))))
             .footer(
                 div().flex().items_center().gap_2()
                     .child(
-                        control("save-account", "Adicionar")
+                        control("save-account", message!(language, "add"))
                             .primary()
                             .on_click(cx.listener(|this, _, window, cx| this.save_account(window, cx))),
                     )
-                    .child(control("cancel-edit", "Cancelar").on_click(
+                    .child(control("cancel-edit", message!(language, "cancel")).on_click(
                         cx.listener(|this, _, window, cx| {
                             this.clear_account_edit(window, cx);
                             window.close_dialog(cx);
@@ -2183,6 +2232,7 @@ impl Workspace {
         accounts: &[&Account],
         cx: &Context<Self>,
     ) -> Accordion {
+        let language = Language::resolve(self.layout.language);
         let ids: Vec<_> = accounts.iter().map(|account| account.id.clone()).collect();
         let owner = cx.weak_entity();
         let accordion = Accordion::new(SharedString::from(format!("provider-accounts-{provider}")))
@@ -2203,9 +2253,9 @@ impl Workspace {
             let first = index == 0;
             let last = index + 1 == accounts.len();
             let status = self.browser_logins.get(&account.id).map(|status| match status {
-                None => ("Aguardando login…", MUTED),
-                Some(true) => ("Conectado", SUCCESS),
-                Some(false) => ("Login não concluído", ERROR),
+                None => (message!(language, "waitingForSignIn"), MUTED),
+                Some(true) => (message!(language, "connected"), SUCCESS),
+                Some(false) => (message!(language, "signInIncomplete"), ERROR),
             });
             let id = account.id.clone();
             let email = self.usage.get(&id)
@@ -2231,11 +2281,15 @@ impl Workspace {
                     icon_control(
                         (ElementId::from("check-profile"), SharedString::from(id.clone())),
                         LucideIcon::RefreshCw,
-                        "Testar perfil",
+                        message!(language, "testProfile"),
                     )
-                    .tooltip(check.map_or("Testar perfil", |result| {
-                        result.as_deref().unwrap_or("Verificando…")
-                    }).to_owned())
+                    .tooltip(check.map_or_else(|| message!(language, "testProfile"), |result| {
+                        match result {
+                            None => message!(language, "checkingProfile"),
+                            Some(Ok(health)) => health.localized(language),
+                            Some(Err(error)) => error.localized(language),
+                        }
+                    }))
                     .flex_shrink_0()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -2248,9 +2302,9 @@ impl Workspace {
                     icon_control(
                         (ElementId::from("delete-provider-account"), SharedString::from(account.id.clone())),
                         LucideIcon::Trash2,
-                        "Excluir conta",
+                        message!(language, "deleteAccount"),
                     )
-                    .tooltip("Excluir conta")
+                    .tooltip(message!(language, "deleteAccount"))
                     .custom(
                         ButtonCustomVariant::new(cx)
                             .foreground(rgb(ERROR).into())
@@ -2288,23 +2342,24 @@ impl Workspace {
     }
 
     fn provider_account_form(&self, account: &Account, cx: &Context<Self>) -> Div {
+        let language = Language::resolve(self.layout.language);
         let id = account.id.clone();
         div().flex().flex_col().gap_3()
             .when(self.browser_logins.get(&id) == Some(&Some(false)), |panel| {
                 let id = id.clone();
                 panel.child(
                     div().flex().child(
-                        control("retry-provider-login", "Tentar login novamente")
+                        control("retry-provider-login", message!(language, "retrySignIn"))
                             .on_click(cx.listener(move |this, _, window, cx| this.login(&id, window, cx))),
                     ),
                 )
             })
             .child(v_form().small().child(
-                field().label("Nome da conta").child(
+                field().label(message!(language, "accountName")).child(
                     div().flex().items_center().gap_2()
                         .child(div().w(crate::theme::ui_rem(180.)).min_w_0()
-                            .child(Input::new(&self.rename_account_name).small()))
-                        .child(control("save-provider-account-name", "Salvar")
+                            .child(Input::new(&self.rename_account_name).aria_label(crate::i18n::message!(language, "accountName")).small()))
+                        .child(control("save-provider-account-name", message!(language, "save"))
                             .primary()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.save_account_name(&id, window, cx)
@@ -2317,36 +2372,40 @@ impl Workspace {
     }
 
     fn confirm_provider_account_deletion(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.agent(id) else { return };
-        let message = format!(
-            "Excluir {} do Angelos? As credenciais, conversas e configurações locais deste perfil serão apagadas permanentemente.",
-            account.name
-        );
+        if self.agent(id).is_none() { return; }
         self.error = None;
         let id = id.clone();
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
-            let Ok((deleting, error, exists)) = owner.read_with(cx, |this, _| {
-                (this.deleting_provider_account.as_ref() == Some(&id), this.error.clone(), this.agent(&id).is_some())
+            let Ok((language, deleting, error, account)) = owner.read_with(cx, |this, _| {
+                let language = Language::resolve(this.layout.language);
+                (
+                    language,
+                    this.deleting_provider_account.as_ref() == Some(&id),
+                    this.error.as_ref().map(|error| error.localized(language)),
+                    this.agent(&id).map(|account| account.name.clone()),
+                )
             }) else { return dialog };
+            let exists = account.is_some();
+            let message = account.map(|name| message!(language, "confirmAccountDeletion", account = name));
             let id = id.clone();
             let owner = owner.clone();
             dialog.centered()
                 .w(px(440.).min(window.viewport_size().width * 0.9))
-                .title("Excluir conta")
+                .title(message!(language, "deleteAccount"))
                 .overlay(true)
                 .keyboard(!deleting)
                 .overlay_closable(!deleting)
-                .close_button(!deleting)
+                .close_button(false)
                 .on_ok(|_, _, _| false)
                 .child(div().flex().flex_col().gap_3()
-                    .child(div().text_sm().child(message.clone()))
+                    .children(message.map(|message| div().text_sm().child(message)))
                     .children(error.map(|error| div().text_sm().text_color(rgb(ERROR)).child(error)))
                     .child(div().flex().justify_end().gap_2()
-                        .child(control("cancel-account-deletion", "Cancelar")
+                        .child(control("cancel-account-deletion", message!(language, "cancel"))
                             .disabled(deleting)
                             .on_click(|_, window, cx| window.close_dialog(cx)))
-                        .child(control("confirm-account-deletion", if deleting { "Excluindo…" } else { "Excluir" })
+                        .child(control("confirm-account-deletion", if deleting { message!(language, "deleting") } else { message!(language, "delete") })
                             .danger()
                             .loading(deleting)
                             .disabled(deleting || !exists)
@@ -2408,6 +2467,7 @@ impl Workspace {
         input: &Entity<gpui_kit::component::input::InputState>,
         cx: &Context<Self>,
     ) -> Div {
+        let language = Language::resolve(self.layout.language);
         let id = account.id.clone();
         let enabled = self.layout.automatic_usage_windows.contains_key(&id);
         let use_target = self.editing_usage_window_target
@@ -2421,7 +2481,7 @@ impl Workspace {
                     div().flex().items_center().gap_1()
                     .child(Checkbox::new("usage-window-enabled")
                         .small()
-                        .label("Ativar janela automática de 5 horas")
+                        .label(message!(language, "enableAutomaticWindow"))
                         .checked(enabled)
                         .cursor_pointer()
                         .on_change(cx.listener(move |this, enabled: &bool, _, cx| {
@@ -2441,7 +2501,7 @@ impl Workspace {
                         })))
                     .child(info_tooltip(
                         "usage-window-help",
-                        "Com o Angelos aberto, uma mensagem inicia a janela de 5 horas e consome cota da conta.",
+                        message!(language, "automaticWindowHelp"),
                     )),
                 ),
         );
@@ -2452,7 +2512,7 @@ impl Workspace {
                     .child(div().flex().items_center().gap_1()
                     .child(Checkbox::new("usage-window-use-target")
                         .small()
-                        .label("Usar horário-alvo")
+                        .label(message!(language, "useTargetTime"))
                         .checked(use_target)
                         .cursor_pointer()
                         .on_change(cx.listener(move |this, checked: &bool, _, cx| {
@@ -2468,7 +2528,7 @@ impl Workspace {
                         })))
                     .child(info_tooltip(
                         "usage-window-target-help",
-                        "Alinha os ciclos de 5 horas ao horário local escolhido. A sessão precisa estar aberta.",
+                        message!(language, "targetTimeHelp"),
                     ))),
             ).child(
                 field()
@@ -2476,8 +2536,8 @@ impl Workspace {
                     .visible(use_target)
                     .child(
                         div().flex().items_center().gap_2()
-                            .child(div().w(rems(5.)).child(Input::new(&input).small().aria_label("Horário-alvo")))
-                            .child(control("save-usage-window-target", "Salvar")
+                            .child(div().w(rems(5.)).child(Input::new(&input).small().aria_label(message!(language, "targetTime"))))
+                            .child(control("save-usage-window-target", message!(language, "save"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let value = input.read(cx).value();
                                     let value = value.trim();
@@ -2486,7 +2546,7 @@ impl Workspace {
                                         this.layout.automatic_usage_windows.insert(id.clone(), crate::usage::now());
                                         this.editing_usage_window_target = false;
                                     } else {
-                                        this.usage_schedule_error = Some("Use um horário de 00:00 a 23:59.".into());
+                                        this.usage_schedule_error = Some(crate::i18n::UiError::message("invalidTargetTime"));
                                         cx.notify();
                                         return;
                                     }
@@ -2501,12 +2561,14 @@ impl Workspace {
         div().flex().flex_col().gap_2()
             .child(form)
             .children(self.usage_schedule_error.as_ref().map(|error| {
-                div().text_sm().text_color(rgb(ERROR)).child(error.clone())
+                div().text_sm().text_color(rgb(ERROR)).child(error.localized(language))
             }))
     }
 }
 
-fn profile_menu_action(label: &'static str, icon: LucideIcon, enabled: bool, external: bool) -> PopupMenuItem {
+fn profile_menu_action(label: impl Into<SharedString>, icon: LucideIcon, enabled: bool, external: bool) -> PopupMenuItem {
+    let label = label.into();
+    let accessibility_label = label.clone();
     PopupMenuItem::element(move |_, _| {
         div()
             .flex()
@@ -2516,13 +2578,13 @@ fn profile_menu_action(label: &'static str, icon: LucideIcon, enabled: bool, ext
             .when(enabled, |row| {
                 row.child(div().absolute().inset_0().cursor_pointer())
             })
-            .child(div().flex_1().child(label))
+            .child(div().flex_1().child(label.clone()))
             .when(external, |row| {
                 row.child(Icon::default().path(LucideIcon::ExternalLink.asset_path())
                     .text_color(rgb(MUTED)).xsmall())
             })
     })
-    .accessibility_label(label)
+    .accessibility_label(accessibility_label)
     .icon(Icon::default().path(icon.asset_path()))
     .disabled(!enabled)
 }
@@ -2633,7 +2695,7 @@ fn message(text: impl Into<SharedString>) -> Div {
 pub(crate) fn icon_control(
     id: impl Into<ElementId>,
     icon: LucideIcon,
-    label: &'static str,
+    label: impl Into<SharedString>,
 ) -> Button {
     action_button(id)
         .icon(Icon::default().path(icon.asset_path()))
@@ -2642,7 +2704,8 @@ pub(crate) fn icon_control(
         .small()
 }
 
-pub(crate) fn info_tooltip(id: &'static str, explanation: &'static str) -> Stateful<Div> {
+pub(crate) fn info_tooltip(id: &'static str, explanation: impl Into<SharedString>) -> Stateful<Div> {
+    let explanation = explanation.into();
     div()
         .id(id)
         .flex()
@@ -2657,11 +2720,12 @@ pub(crate) fn info_tooltip(id: &'static str, explanation: &'static str) -> State
                 .text_color(rgb(MUTED)),
         )
         .tooltip(move |window, cx| {
+            let explanation = explanation.clone();
             Tooltip::element(move |_, _| {
                 div()
                     .max_w(crate::theme::ui_rem(240.))
                     .whitespace_normal()
-                    .child(explanation)
+                    .child(explanation.clone())
             })
             .build(window, cx)
         })

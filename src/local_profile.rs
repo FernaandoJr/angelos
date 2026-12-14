@@ -18,20 +18,62 @@ pub(crate) fn load_photo() -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
 }
 
-pub(crate) fn import_photo(path: &Path) -> io::Result<Arc<Image>> {
+pub(crate) enum ProfileError {
+    InvalidEmail,
+    Save(io::Error),
+    Photo(PhotoError),
+}
+
+impl ProfileError {
+    pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
+        use crate::i18n::message;
+
+        match self {
+            Self::InvalidEmail => message!(language, "invalidEmail"),
+            Self::Save(error) => message!(language, "profileSaveFailed", detail = error.to_string()),
+            Self::Photo(error) => error.localized(language),
+        }
+    }
+}
+
+pub(crate) enum PhotoError {
+    TooLarge,
+    UnsupportedFormat,
+    Other(String),
+}
+
+impl From<io::Error> for PhotoError {
+    fn from(error: io::Error) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+impl PhotoError {
+    fn localized(&self, language: crate::i18n::Language) -> String {
+        use crate::i18n::message;
+
+        match self {
+            Self::TooLarge => message!(language, "photoTooLarge"),
+            Self::UnsupportedFormat => message!(language, "invalidPhotoFormat"),
+            Self::Other(detail) => message!(language, "profilePhotoFailed", detail = detail.as_str()),
+        }
+    }
+}
+
+pub(crate) fn import_photo(path: &Path) -> Result<Arc<Image>, PhotoError> {
     let mut bytes = Vec::new();
     fs::File::open(path)?
         .take(MAX_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err(io::Error::other("Escolha uma foto de até 10 MB."));
+        return Err(PhotoError::TooLarge);
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     if !matches!(
         reader.format(),
         Some(image::ImageFormat::Png | image::ImageFormat::Jpeg)
     ) {
-        return Err(io::Error::other("Escolha uma foto JPEG ou PNG."));
+        return Err(PhotoError::UnsupportedFormat);
     }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);

@@ -119,18 +119,20 @@ impl Capability {
         }
     }
 
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label_key(self) -> &'static str {
         match self {
-            Self::SignIn => "Login",
-            Self::ResumeConversation => "Retomar conversa",
-            Self::ListConversations => "Listar conversas",
-            Self::Activity => "Atividade",
-            Self::Usage => "Uso e limites",
-            Self::AutomaticUsageWindow => "Janela automática de uso",
-            Self::McpTools => "Usar o MCP do Angelos",
-            Self::Delegation => "Receber delegações",
+            Self::SignIn => "signIn",
+            Self::ResumeConversation => "resumeConversation",
+            Self::ListConversations => "listConversations",
+            Self::Activity => "activity",
+            Self::Usage => "usageAndLimits",
+            Self::AutomaticUsageWindow => "automaticUsageWindow",
+            Self::McpTools => "useAngelosMcp",
+            Self::Delegation => "receiveDelegations",
         }
     }
+
+
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,27 +162,27 @@ pub enum Unavailable {
     },
 }
 
-impl fmt::Display for Unavailable {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Unavailable {
+    pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
+        use crate::i18n::{message, translate};
         match self {
-            Self::UnknownProvider(id) => write!(
-                formatter,
-                "O provedor \"{id}\" não está disponível nesta versão do Angelos. Os dados da conta foram preservados."
+            Self::UnknownProvider(id) => message!(language, "unknownProvider", provider = id.to_string()),
+            Self::CliMissing { provider, program } => message!(
+                language, "providerCliMissing", provider = provider.to_string(), program = program.as_str()
             ),
-            Self::CliMissing { provider, program } => write!(
-                formatter,
-                "A CLI \"{program}\" do provedor {provider} não foi encontrada no PATH. Instale-a e reabra o Angelos."
-            ),
-            Self::Unsupported {
-                provider,
-                capability,
-                reason,
-            } => write!(
-                formatter,
-                "{} não é compatível com o provedor {provider}: {reason}",
-                capability.label()
+            Self::Unsupported { provider, capability, reason } => message!(
+                language, "unsupportedProviderAction",
+                provider = provider.to_string(),
+                capability = translate(language, capability.label_key(), None),
+                reason = translate(language, reason, None)
             ),
         }
+    }
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.localized(crate::i18n::Language::English))
     }
 }
 
@@ -306,7 +308,7 @@ pub trait ProviderAdapter: Send + Sync {
     fn id(&self) -> ProviderId;
     fn name(&self) -> &'static str;
     /// One sentence for the Providers settings page.
-    fn description(&self) -> &'static str;
+    fn description_key(&self) -> &'static str;
     fn icon(&self) -> IconSource;
     /// Program name looked up on `PATH`.
     fn executable(&self) -> &'static str;
@@ -383,7 +385,7 @@ pub trait ProviderAdapter: Send + Sync {
     fn unsupported(&self, capability: Capability) -> Unavailable {
         let reason = match self.support(capability) {
             Support::Unsupported(reason) => reason,
-            Support::Supported => "o provedor não implementa esta ação",
+            Support::Supported => "providerActionUnavailable",
         };
         Unavailable::Unsupported {
             provider: self.id(),

@@ -7,6 +7,7 @@ mod delegations;
 mod diagnostics;
 mod git;
 mod live;
+mod i18n;
 mod mcp;
 mod platform;
 mod provider;
@@ -41,16 +42,41 @@ fn main() -> io::Result<()> {
         }
         return accounts::agent_cli(args);
     }
+    let language = i18n::Language::resolve(accounts::saved_language());
+    if let Err(error) = run_desktop(args, language) {
+        let detail = i18n::UiError::from(error).localized(language);
+        eprintln!("{}", i18n::message!(language, "appOpenFailed", detail = detail));
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn run_desktop(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    language: i18n::Language,
+) -> io::Result<()> {
     let homes = args
-        .map(|path| PathBuf::from(path).canonicalize())
+        .map(|path| {
+            let path = PathBuf::from(path);
+            path.canonicalize().map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    i18n::UiError::context_with_args(
+                        "startupDirectoryUnavailable",
+                        error,
+                        [("path", path.display().to_string())],
+                    ),
+                )
+            })
+        })
         .collect::<io::Result<Vec<_>>>()?;
     if homes.len() > 2
         || homes.iter().any(|home| !home.is_dir())
         || (homes.len() == 2 && homes[0] == homes[1])
     {
-        return Err(io::Error::new(
+        return Err(i18n::io_message(
             io::ErrorKind::InvalidInput,
-            "Informe até dois diretórios Codex distintos.",
+            "invalidStartupDirectories",
         ));
     }
 
@@ -74,7 +100,7 @@ fn main() -> io::Result<()> {
                 window.set_window_title("Angelos");
                 Workspace::new(homes, window, cx)
             }) {
-                eprintln!("Falha ao abrir o Angelos: {error:#}");
+                eprintln!("{}", i18n::message!(language, "appOpenFailed", detail = format!("{error:#}")));
                 cx.quit();
             }
         });

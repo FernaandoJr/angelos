@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## v0.2.0
+
+Angelos is now available in ten languages. Use the flag above your profile in the left sidebar to switch languages while you work.
+
+### Added
+
+- **Ten interface languages.** Choose English, Portuguese (Brazil), French, Italian, Spanish, Russian, German, Japanese, Simplified Chinese, or Indonesian. The system default uses a supported system language when available and falls back to English.
+- **Language menu.** The sidebar shows the active language's flag. The menu shows a 4:3 flag next to each language name and marks the active choice. Angelos remembers your selection across restarts.
+
+### Improved
+
+- **Translated desktop flows.** Settings, provider and account controls, workspace and Git dialogs, usage, terminal controls, notifications, and app-generated errors use the selected language. Settings search accepts queries typed without accents.
+- **Locale-aware counts.** Usage numbers, token counts, changed files, and batch archive counts follow the selected language's number and plural rules.
+- **Live language switching.** Open tabs, provider sessions, and existing terminal output stay available when the interface changes language.
+
+### Fixed
+
+- **Provider session locks.** Ending an ACP-backed session explicitly releases its profile lock so the same conversation can reopen even if another process still holds a reference to the lock file.
+- **Terminal zoom controls.** Both stepper icons stay visible in the localized control, and each click still adjusts zoom in steps of ten percentage points.
+- **Error details.** Startup, conversation resume, and workspace errors retain their technical details alongside a message in the selected language.
+
+### Platform notes
+
+- Japanese and Simplified Chinese require a system font that covers those scripts.
+- Some accessibility labels supplied by GPUI Kit are still in English.
+
 ## v0.1.0
 
 Angelos now brings six coding-agent CLIs into one workspace, with account management in **Settings > Providers**.

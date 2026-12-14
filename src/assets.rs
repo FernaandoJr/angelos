@@ -2,34 +2,61 @@ use std::{borrow::Cow, sync::Arc};
 
 use gpui_icons::{LucideAssetSource, LucideIcon};
 use gpui_kit::{
-    App, Asset, AssetSource, DevicePixels, ImageCacheError, Img, ObjectFit, RenderImage, Rems,
+    App, Asset, AssetSource, DevicePixels, ImageCacheError, Img, ObjectFit, Rems, RenderImage,
     Result, SharedString, Styled, StyledImage, SvgSize, Window, assets::Assets, img, size,
 };
 
 pub(crate) struct AngelosAssets;
 
-/// Rasterize at the displayed size instead of sampling the SVG's intrinsic bitmap.
-pub(crate) fn provider_logo(path: &'static str, mark_size: Rems) -> Img {
-    img(move |window: &mut Window, cx: &mut App| {
-        let logical_width = mark_size.to_pixels(window.rem_size()).as_f32();
-        let width = (logical_width * window.scale_factor()).round().max(1.) as i32;
-        window.use_asset::<ProviderLogoAsset>(&(path, width), cx)
-    })
-    .object_fit(ObjectFit::Contain)
-    .size(mark_size)
+const FLAGS: [(&str, &[u8]); 10] = [
+    ("flags/gb.svg", include_bytes!("../assets/flags/gb.svg")),
+    ("flags/br.svg", include_bytes!("../assets/flags/br.svg")),
+    ("flags/fr.svg", include_bytes!("../assets/flags/fr.svg")),
+    ("flags/it.svg", include_bytes!("../assets/flags/it.svg")),
+    ("flags/es.svg", include_bytes!("../assets/flags/es.svg")),
+    ("flags/ru.svg", include_bytes!("../assets/flags/ru.svg")),
+    ("flags/de.svg", include_bytes!("../assets/flags/de.svg")),
+    ("flags/jp.svg", include_bytes!("../assets/flags/jp.svg")),
+    ("flags/cn.svg", include_bytes!("../assets/flags/cn.svg")),
+    ("flags/id.svg", include_bytes!("../assets/flags/id.svg")),
+];
+
+pub(crate) fn language_flag(language: crate::i18n::Language) -> Img {
+    let (path, _) = FLAGS[language as usize];
+    svg_image(path, Rems(1.), Rems(0.75))
 }
 
-struct ProviderLogoAsset;
+/// Rasterize at the displayed size instead of sampling the SVG's intrinsic bitmap.
+pub(crate) fn provider_logo(path: &'static str, mark_size: Rems) -> Img {
+    svg_image(path, mark_size, mark_size)
+}
 
-impl Asset for ProviderLogoAsset {
-    type Source = (&'static str, i32);
+fn svg_image(path: &'static str, width: Rems, height: Rems) -> Img {
+    img(move |window: &mut Window, cx: &mut App| {
+        let pixels = |length: Rems| {
+            (length.to_pixels(window.rem_size()).as_f32() * window.scale_factor())
+                .round()
+                .max(1.) as i32
+        };
+        window.use_asset::<SvgImageAsset>(&(path, pixels(width), pixels(height)), cx)
+    })
+    .object_fit(ObjectFit::Contain)
+    .w(width)
+    .h(height)
+    .flex_shrink_0()
+}
+
+struct SvgImageAsset;
+
+impl Asset for SvgImageAsset {
+    type Source = (&'static str, i32, i32);
     type Output = Result<Arc<RenderImage>, ImageCacheError>;
 
     fn load(
         source: Self::Source,
         cx: &mut App,
     ) -> impl Future<Output = Self::Output> + Send + 'static {
-        let (path, width) = source;
+        let (path, width, height) = source;
         let assets = cx.asset_source().clone();
         let renderer = cx.svg_renderer();
         async move {
@@ -37,14 +64,17 @@ impl Asset for ProviderLogoAsset {
                 .load(path)?
                 .ok_or_else(|| ImageCacheError::Asset(format!("Missing logo: {path}").into()))?;
             let svg = renderer.parse_svg(&bytes)?;
-            let pixels = DevicePixels(width);
-            Ok(renderer.render_parsed(&svg, SvgSize::Size(size(pixels, pixels)))?)
+            let pixels = size(DevicePixels(width), DevicePixels(height));
+            Ok(renderer.render_parsed(&svg, SvgSize::Size(pixels))?)
         }
     }
 }
 
 impl AssetSource for AngelosAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = FLAGS.iter().find(|(name, _)| *name == path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         // Providers ship their own icons, so new adapters need no change here.
         for adapter in crate::provider::registry().adapters() {
             let icon = adapter.icon();

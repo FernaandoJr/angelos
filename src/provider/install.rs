@@ -1,6 +1,7 @@
 use std::{process::Command, time::Duration};
 
 use super::{cli_output, find_in_path};
+use crate::i18n::UiError;
 
 pub(crate) enum Installer {
     Winget {
@@ -30,7 +31,7 @@ impl Installer {
         })
     }
 
-    pub(crate) fn run(self) -> Result<(), String> {
+    pub(crate) fn run(self) -> Result<(), UiError> {
         match self {
             Self::Winget { program, package } => run(Command::new(program).args([
                 "install",
@@ -44,7 +45,9 @@ impl Installer {
                 "--disable-interactivity",
             ])),
             Self::NativeScript { curl, bash, url } => {
-                let script = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+                let script = tempfile::NamedTempFile::new().map_err(|error| {
+                    UiError::with_arg("installerTempFileFailed", "detail", error.to_string())
+                })?;
                 run(Command::new(curl)
                     .args([
                         "--fail",
@@ -65,12 +68,11 @@ impl Installer {
     }
 }
 
-fn run(command: &mut Command) -> Result<(), String> {
-    let (status, _) = cli_output::capture(command, Duration::from_secs(300))
-        .map_err(|error| error.to_string())?;
+fn run(command: &mut Command) -> Result<(), UiError> {
+    let (status, _) = cli_output::capture(command, Duration::from_secs(300)).map_err(UiError::from)?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("O instalador terminou com {status}."))
+        Err(UiError::with_arg("installerExitFailed", "detail", status.to_string()))
     }
 }
