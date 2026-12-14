@@ -187,7 +187,7 @@ impl Render for Workspace {
                                 .p(spacing::SIDEBAR_INSET)
                                 .text_sm()
                                 .text_color(rgb(ERROR))
-                                .child(error.clone())
+                                .child(error.localized(Language::resolve(self.layout.language)))
                         },
                     ))
                     .child(
@@ -2165,7 +2165,7 @@ impl Workspace {
                 div().flex().flex_col().gap_2()
                     .child(this.account_name_form(cx))
                     .children(this.error.iter().map(|error| {
-                        div().text_sm().text_color(rgb(ERROR)).child(error.clone())
+                        div().text_sm().text_color(rgb(ERROR)).child(error.localized(Language::resolve(this.layout.language)))
                     }))
             });
             let Ok(body) = body else { return dialog };
@@ -2359,7 +2359,7 @@ impl Workspace {
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {
             let Ok((deleting, error, exists)) = owner.read_with(cx, |this, _| {
-                (this.deleting_provider_account.as_ref() == Some(&id), this.error.clone(), this.agent(&id).is_some())
+                (this.deleting_provider_account.as_ref() == Some(&id), this.error.as_ref().map(|error| error.localized(Language::resolve(this.layout.language))), this.agent(&id).is_some())
             }) else { return dialog };
             let id = id.clone();
             let owner = owner.clone();

@@ -210,7 +210,7 @@ pub(crate) struct Workspace {
     pub(crate) adding_provider: Option<ProviderId>,
     pub(crate) provider_cli: std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), UiError>>,
     pub(crate) installing_cli: std::collections::HashSet<ProviderId>,
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<UiError>,
     pub(crate) focus: FocusHandle,
     pub(crate) narrow_sidebar_open: bool,
 }
@@ -238,12 +238,12 @@ impl Workspace {
         let (accounts, mut layout, error) = match accounts::accounts() {
             Ok(accounts) => match accounts::load_workspace(&accounts) {
                 Ok(layout) => (accounts, layout, None),
-                Err(error) => (accounts, WorkspaceState::default(), Some(error.to_string())),
+                Err(error) => (accounts, WorkspaceState::default(), Some(error.into())),
             },
             Err(error) => (
                 Vec::new(),
                 WorkspaceState::default(),
-                Some(error.to_string()),
+                Some(error.into()),
             ),
         };
         let account_name = cx.new(|cx| InputState::new(window, cx));
@@ -1043,7 +1043,7 @@ impl Workspace {
             None => None,
         };
         if let Err(error) = accounts::save_workspace(&self.layout) {
-            self.error = Some(error.to_string());
+            self.error = Some(error.into());
         }
         cx.notify();
     }
@@ -1405,7 +1405,7 @@ impl Workspace {
                 });
                 self.error = None;
             }
-            Err(error) => self.error = Some(error.localized(crate::i18n::Language::resolve(self.layout.language))),
+            Err(error) => self.error = Some(error.into()),
         }
         cx.notify();
     }
@@ -1834,7 +1834,7 @@ impl Workspace {
         let mut command = match command {
             Ok(command) => command,
             Err(error) => {
-                self.error = Some(error.localized(crate::i18n::Language::resolve(self.layout.language)));
+                self.error = Some(UiError::Provider(error));
                 self.browser_logins.insert(id.clone(), Some(false));
                 cx.notify();
                 return;
@@ -1882,8 +1882,7 @@ impl Workspace {
     }
 
     fn set_io_error(&mut self, error: io::Error) {
-        let language = crate::i18n::Language::resolve(self.layout.language);
-        self.error = Some(crate::i18n::UiError::from(error).localized(language));
+        self.error = Some(error.into());
     }
 
     pub(crate) fn save_project_defaults(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1893,7 +1892,7 @@ impl Workspace {
         });
         let root = root.map(PathBuf::from);
         if root.as_ref().is_some_and(|path| !path.is_absolute()) {
-            self.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "absoluteWorktreeFolder"));
+            self.error = Some(UiError::Message { key: "absoluteWorktreeFolder", argument: None });
             cx.notify();
             return;
         }
@@ -2008,7 +2007,7 @@ impl Workspace {
         let base = (!self.use_existing_branch).then_some(base);
         if branch.is_empty() || base.as_ref().is_some_and(String::is_empty) {
             self.error =
-                Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "missingWorktreeBranch"));
+                Some(UiError::Message { key: "missingWorktreeBranch", argument: None });
             cx.notify();
             return;
         }
@@ -2167,7 +2166,7 @@ impl Workspace {
                     Err(error) => {
                         let message = error.to_string();
                         if this.selected_project == Some(id) {
-                            this.error = Some(message.clone());
+                            this.error = Some(error.into());
                         }
                         this.project_checkouts.insert(id, Err(message));
                     }
@@ -2346,7 +2345,7 @@ impl Workspace {
                     )
                 }))
         {
-            self.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "archiveRequiresClosedSessions"));
+            self.error = Some(UiError::Message { key: "archiveRequiresClosedSessions", argument: None });
             cx.notify();
             return;
         }
@@ -2598,7 +2597,7 @@ impl Workspace {
                 self.open_agent(account, window, cx);
             } else {
                 self.error = Some(
-                    crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "closeAgentBeforeCheckout"),
+                    UiError::Message { key: "closeAgentBeforeCheckout", argument: None },
                 );
                 cx.notify();
             }
@@ -2672,7 +2671,7 @@ impl Workspace {
                         }
                     }
                     Ok(_) => {}
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(error.into()),
                 }
                 cx.notify();
             });
@@ -2743,7 +2742,7 @@ impl Workspace {
             .each_ref()
             .map(|input| input.read(cx).value().trim().to_owned());
         if source.is_empty() || name.is_empty() {
-            self.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "cloneRequiresUrlAndFolder"));
+            self.error = Some(UiError::Message { key: "cloneRequiresUrlAndFolder", argument: None });
             cx.notify();
             return;
         }
@@ -2787,7 +2786,7 @@ impl Workspace {
                             this.schedule_workspace_scans(cx);
                             this.select_project(project, window, cx);
                         }
-                        Err(error) => this.error = Some(error.localized(crate::i18n::Language::resolve(this.layout.language))),
+                        Err(error) => this.error = Some(error),
                     }
                 }
                 cx.notify();
@@ -2841,7 +2840,7 @@ impl Workspace {
                             this.select_project(project, window, cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.localized(crate::i18n::Language::resolve(this.layout.language))),
+                    Err(error) => this.error = Some(error),
                 }
                 cx.notify();
             });
@@ -2869,7 +2868,7 @@ impl Workspace {
                             this.persist(cx);
                         }
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(error.into()),
                 }
                 cx.notify();
             });
@@ -3023,8 +3022,7 @@ impl Workspace {
                     "error": result.as_ref().err().map(ToString::to_string),
                 }));
                 this.installing_cli.remove(&id);
-                let language = crate::i18n::Language::resolve(this.layout.language);
-                this.error = result.as_ref().err().map(|error| error.localized(language));
+                this.error = result.as_ref().err().cloned();
                 this.provider_cli.insert(id, result);
                 cx.notify();
             });
@@ -3120,7 +3118,7 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.deleting_provider_account = None;
                 if let Err(error) = result {
-                    this.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(this.layout.language), "accountDeletionFailed", detail = error.to_string()));
+                    this.error = Some(UiError::with_arg("accountDeletionFailed", "detail", error.to_string()));
                     cx.notify();
                     return;
                 }
@@ -3445,7 +3443,7 @@ impl Workspace {
         let checkout = self.active_checkout_path(&id);
         match self.agents.get(&id) {
             Some(AgentState::Starting { .. }) => {
-                self.error = Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "waitForAgentSession"));
+                self.error = Some(UiError::Message { key: "waitForAgentSession", argument: None });
                 cx.notify();
             }
             Some(AgentState::Ready { .. }) => {
@@ -3474,7 +3472,7 @@ impl Workspace {
                         }
                         Err(error) => {
                             this.history_switch_pending = false;
-                            this.error = Some(error.to_string());
+                            this.error = Some(error.into());
                             cx.notify();
                             None
                         }

@@ -202,7 +202,7 @@ impl Workspace {
                                     };
                                     this.layout.usage_display = display;
                                     if let Err(error) = accounts::save_workspace(&this.layout) {
-                                        this.error = Some(error.to_string());
+                                        this.error = Some(error.into());
                                     }
                                     crate::diagnostics::event(
                                         "workspace.usage.display",

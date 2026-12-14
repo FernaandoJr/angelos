@@ -442,7 +442,7 @@ impl Workspace {
                                     .children(self.error.iter().map(|error| {
                                         div()
                                             .text_color(rgb(crate::theme::ERROR))
-                                            .child(error.clone())
+                                            .child(error.localized(language))
                                     }))
                                     .child(self.settings_content(page, cx)),
                             ),

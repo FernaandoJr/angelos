@@ -75,7 +75,7 @@ impl Workspace {
                         .children(
                             this.error
                                 .iter()
-                                .map(|e| div().text_sm().text_color(rgb(ERROR)).child(e.clone())),
+                                .map(|e| div().text_sm().text_color(rgb(ERROR)).child(e.localized(Language::resolve(this.layout.language)))),
                         );
                     (
                         translate(Language::resolve(this.layout.language), this.dialog_title().unwrap_or_default(), None),
