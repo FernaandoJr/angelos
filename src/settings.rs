@@ -12,7 +12,7 @@ use gpui_kit::{prelude::FluentBuilder, *};
 use crate::{
     accounts::{AgentPermissionMode, UsageDisplay},
     i18n::{Language, UiError, translate},
-    theme::{self, Appearance, colors, spacing},
+    theme::{Appearance, colors, spacing},
     updates::{self, UpdateCheck, UpdateCheckSource},
     workspace::{ShowAccounts, Workspace},
 };
@@ -1418,11 +1418,9 @@ impl Workspace {
     }
 
     pub(crate) fn set_appearance(&mut self, appearance: Appearance, window: &Window, cx: &mut Context<Self>) {
-        if self.layout.appearance != appearance {
-            self.layout.appearance = appearance;
-            theme::install(appearance.resolve(window.appearance()), cx);
-            self.apply_terminal_preferences(cx);
-        }
+        self.layout.custom_themes.active = None;
+        self.layout.appearance = appearance;
+        self.apply_theme_choice(window, cx);
     }
 
     fn appearance_picker(&self, cx: &Context<Self>, language: Language) -> Div {
@@ -1434,7 +1432,7 @@ impl Workspace {
             .child(div().flex().flex_wrap().gap_2().children(
                 Appearance::ALL.into_iter().map(|appearance| {
                     let label = appearance.label();
-                    let selected = self.layout.appearance == appearance;
+                    let selected = self.layout.appearance == appearance && self.layout.custom_themes.active.is_none();
                     crate::ui::action_button(label)
                         .ghost()
                         .selected(selected)
@@ -1604,6 +1602,7 @@ impl Workspace {
                 Language::resolve(self.layout.language), "appearance", None,
             ))
                 .child(self.appearance_picker(cx, language))
+                .child(self.custom_theme_settings(cx, language))
                 .child(setting_row(cx, crate::i18n::message!(language, "interfaceZoom"), crate::i18n::message!(language, "interfaceZoomHelp"))
                     .child(zoom_number_input(cx, &self.ui_zoom_input, language, "interfaceZoom")))
                 .child(

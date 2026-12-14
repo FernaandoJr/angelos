@@ -12,7 +12,26 @@ pub(crate) enum Appearance {
     System,
 }
 
-impl gpui_kit::Global for Appearance {}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedTheme {
+    pub base: Appearance,
+    pub colors: Colors,
+    pub terminal: TerminalPalette,
+    pub custom_terminal: bool,
+}
+
+impl gpui_kit::Global for ResolvedTheme {}
+
+impl ResolvedTheme {
+    pub fn builtin(base: Appearance) -> Self {
+        Self {
+            base,
+            colors: *base.colors(),
+            terminal: terminal_palette(Some(base)),
+            custom_terminal: false,
+        }
+    }
+}
 
 impl Appearance {
     pub(crate) const ALL: [Self; 4] = [Self::Light, Self::Dark, Self::HighContrast, Self::System];
@@ -44,6 +63,7 @@ impl Appearance {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Colors {
     pub canvas: u32,
     pub chrome: u32,
@@ -131,11 +151,17 @@ const HIGH_CONTRAST: Colors = Colors {
 };
 
 pub(crate) fn appearance(cx: &App) -> Appearance {
-    cx.try_global::<Appearance>().copied().unwrap_or_default()
+    resolved(cx).base
 }
 
-pub(crate) fn colors(cx: &App) -> &'static Colors {
-    appearance(cx).colors()
+pub(crate) fn colors(cx: &App) -> Colors {
+    resolved(cx).colors
+}
+
+fn resolved(cx: &App) -> ResolvedTheme {
+    cx.try_global::<ResolvedTheme>()
+        .copied()
+        .unwrap_or_else(|| ResolvedTheme::builtin(Appearance::Dark))
 }
 
 #[derive(Clone, Copy)]
@@ -204,14 +230,21 @@ pub(crate) mod spacing {
     pub(crate) const PAGE_INSET: Rems = rems(1.);
 }
 
-pub(crate) fn install(appearance: Appearance, cx: &mut App) {
-    let colors = appearance.colors();
-    cx.set_global(appearance);
+pub(crate) fn install(resolved: ResolvedTheme, cx: &mut App) {
+    let appearance = resolved.base;
+    let colors = resolved.colors;
+    let previous = cx.try_global::<ResolvedTheme>().copied();
+    if previous == Some(resolved) {
+        return;
+    }
     let mode = match appearance {
         Appearance::Light => ThemeMode::Light,
         Appearance::Dark | Appearance::HighContrast | Appearance::System => ThemeMode::Dark,
     };
-    Theme::change(mode, None, cx);
+    if previous.is_none_or(|previous| previous.base != appearance) {
+        Theme::change(mode, None, cx);
+    }
+    cx.set_global(resolved);
     let theme = Theme::global_mut(cx);
     theme.background = rgb(colors.canvas).into();
     theme.foreground = rgb(colors.text).into();
@@ -300,9 +333,14 @@ pub(crate) fn terminal_style(
         ),
         theme.mono_font_size * (f32::from(zoom) / 100.),
     )
-    .palette(terminal_palette(follow_appearance.then(|| appearance(cx))));
-    if follow_appearance && appearance(cx) == Appearance::Light {
-        style.light_prompt_background = Some(LIGHT.selected);
+    .palette(if follow_appearance {
+        resolved(cx).terminal
+    } else {
+        terminal_palette(None)
+    });
+    let active = resolved(cx);
+    if follow_appearance && (active.base == Appearance::Light || active.custom_terminal) {
+        style.light_prompt_background = active.terminal.selection;
         style.ensure_text_contrast = true;
     }
     style.proportional_font = family.is_some_and(|name| !is_monospace(name, cx));
@@ -316,7 +354,9 @@ fn terminal_palette(appearance: Option<Appearance>) -> TerminalPalette {
     ];
     let (foreground, background, selection, ansi) = match appearance {
         None => (0xf1f3f7, 0x000000, 0x344c72, dark_ansi),
-        Some(Appearance::Dark | Appearance::System) => (DARK.text, DARK.canvas, DARK.selected, dark_ansi),
+        Some(Appearance::Dark | Appearance::System) => {
+            (DARK.text, DARK.canvas, DARK.selected, dark_ansi)
+        }
         Some(Appearance::Light) => (
             LIGHT.text,
             LIGHT.canvas,
@@ -349,37 +389,36 @@ fn terminal_palette(appearance: Option<Appearance>) -> TerminalPalette {
 mod tests {
     use super::*;
 
-    fn contrast(first: u32, second: u32) -> f64 {
-        fn luminance(color: u32) -> f64 {
-            [(16, 0.2126), (8, 0.7152), (0, 0.0722)]
-                .into_iter()
-                .map(|(shift, weight)| {
-                    let srgb = f64::from((color >> shift) & 255) / 255.;
-                    let linear = if srgb <= 0.04045 {
-                        srgb / 12.92
-                    } else {
-                        ((srgb + 0.055) / 1.055).powf(2.4)
-                    };
-                    linear * weight
-                })
-                .sum()
-        }
-        let (first, second) = (luminance(first), luminance(second));
-        (first.max(second) + 0.05) / (first.min(second) + 0.05)
-    }
+    use crate::custom_themes::contrast;
 
     #[test]
     fn system_uses_the_window_appearance_and_explicit_modes_take_precedence() {
         use gpui_kit::WindowAppearance;
-        assert_eq!(Appearance::System.resolve(WindowAppearance::Light), Appearance::Light);
-        assert_eq!(Appearance::System.resolve(WindowAppearance::Dark), Appearance::Dark);
-        assert_eq!(Appearance::HighContrast.resolve(WindowAppearance::Light), Appearance::HighContrast);
-        assert_eq!(serde_json::to_string(&Appearance::System).unwrap(), r#""system""#);
+        assert_eq!(
+            Appearance::System.resolve(WindowAppearance::Light),
+            Appearance::Light
+        );
+        assert_eq!(
+            Appearance::System.resolve(WindowAppearance::Dark),
+            Appearance::Dark
+        );
+        assert_eq!(
+            Appearance::HighContrast.resolve(WindowAppearance::Light),
+            Appearance::HighContrast
+        );
+        assert_eq!(
+            serde_json::to_string(&Appearance::System).unwrap(),
+            r#""system""#
+        );
     }
 
     #[test]
     fn built_in_themes_keep_text_selection_focus_and_terminal_links_legible() {
-        for appearance in [Appearance::Light, Appearance::Dark, Appearance::HighContrast] {
+        for appearance in [
+            Appearance::Light,
+            Appearance::Dark,
+            Appearance::HighContrast,
+        ] {
             let colors = appearance.colors();
             for bg in [
                 colors.canvas,

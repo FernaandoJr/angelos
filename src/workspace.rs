@@ -211,6 +211,7 @@ pub(crate) struct Workspace {
     pub(crate) details: std::collections::HashMap<AccountId, SessionDetails>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) layout: WorkspaceState,
+    pub(crate) theme_preview: Option<crate::custom_themes::ThemeFile>,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
@@ -275,7 +276,7 @@ impl Workspace {
                 Some(UiError::context("accountsLoadFailed", error)),
             ),
         };
-        crate::theme::install(layout.appearance.resolve(window.appearance()), cx);
+        crate::theme::install(layout.custom_themes.resolve(layout.appearance, window.appearance()), cx);
         let account_name = cx.new(|cx| InputState::new(window, cx));
         let rename_account_name = cx.new(|cx| InputState::new(window, cx));
         let git_commit_message = cx.new(|cx| InputState::new(window, cx));
@@ -354,12 +355,8 @@ impl Workspace {
             .filter(|id| projects.iter().any(|project| project.id == *id));
         let entity = cx.new(|cx| {
             cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
-                if this.layout.appearance == crate::theme::Appearance::System {
-                    let resolved = this.layout.appearance.resolve(window.appearance());
-                    if resolved != crate::theme::appearance(cx) {
-                        crate::theme::install(resolved, cx);
-                        this.apply_terminal_preferences(cx);
-                    }
+                if this.layout.appearance == crate::theme::Appearance::System && this.theme_preview.is_none() {
+                    this.refresh_theme(window, cx);
                 }
             }).detach();
             cx.observe(&history_search, |_, _, cx| cx.notify()).detach();
@@ -367,6 +364,7 @@ impl Workspace {
                 .detach();
             cx.observe(&search, |_, _, cx| cx.notify()).detach();
             Self {
+                theme_preview: None,
                 terminal_checkout_guards: Default::default(),
                 expanded_projects: selected_project.into_iter().collect(),
                 show_archived: false,
@@ -1697,6 +1695,11 @@ impl Workspace {
     }
 
     pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
+        self.refresh_terminal_styles(cx);
+        self.persist(cx);
+    }
+
+    pub(crate) fn refresh_terminal_styles(&mut self, cx: &mut Context<Self>) {
         let style = self.terminal_view_style(cx);
         for terminal in self
             .agents
@@ -1714,7 +1717,7 @@ impl Workspace {
         {
             terminal.update(cx, |terminal, cx| terminal.set_style(style.clone(), cx));
         }
-        self.persist(cx);
+        cx.notify();
     }
 
     pub(crate) fn terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,0 +1,45 @@
+# Custom themes
+
+Custom themes extend the built-in appearance choices in Settings → Appearance. They use the same GPUI theme and terminal rendering path as the built-in palettes. An experimental preview only lives in memory. Saving commits the selected profile, and closing the editor restores the last saved appearance.
+
+## Interaction design
+
+- Keep the built-in previews at the top and the personal library below. Create theme opens a base-theme menu. Each library row shows a swatch and a single Apply action, with edit, duplicate, export, and delete in its menu.
+- Keep a sample workspace visible while the color form scrolls. The sample shows the sidebar, a tab, ANSI text, and terminal selection. Show the most frequently edited colors first. Put additional interface tokens and terminal overrides in separate collapsible sections.
+- Use GPUI Kit inputs, color pickers, menus, accordion, switch, and dialog controls. The pickers provide swatches and hex entry. Reset actions restore inherited interface colors and terminal colors. Try in app previews the draft on the real window without saving it.
+- Import opens the same editor for review. If a name already exists, Save a copy picks an available suffix and Replace theme updates the existing ID. Applied selections and System assignments refer to stable IDs. Removing a theme clears those references and falls back to the corresponding built-in theme.
+- In System mode, choose the light and dark slots independently. Light-compatible themes appear in the light slot, and dark and high-contrast themes appear in the dark slot. Terminals still honor their separate Follow app theme preference.
+
+The layout follows [Zed's Theme Builder](https://zed.dev/blog/theme-builder) in keeping a workspace preview close to the color controls. The optional terminal override follows [Orca's separate terminal theme settings](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/terminal.mdx). A future import adapter can convert Ghostty or Warp palettes to this model without expanding the native file format. Extensions, external format converters, and marketplace integration are separate milestones.
+
+## File format
+
+An Angelos theme is a UTF-8 JSON document up to 64 KiB. Colors are opaque sRGB values in `#RRGGBB` notation. Provide a name of 1–80 characters and a base of `light`, `dark`, or `high_contrast`. Omitted values inherit from the base. Unsupported versions, unknown fields or color tokens, malformed colors, and ANSI palettes with the wrong number of entries produce an import error.
+
+```json
+{
+  "version": 1,
+  "name": "Paper",
+  "base": "light",
+  "colors": {
+    "canvas": "#EDE8DF",
+    "chrome": "#E2DCD0",
+    "surface": "#FFFDF8",
+    "link": "#285189"
+  },
+  "terminal": {
+    "background": "#F7F2E8",
+    "foreground": "#2D2A26"
+  }
+}
+```
+
+The optional `terminal` object also accepts `cursor`, `selection`, and `ansi`. When present, `ansi` contains exactly sixteen colors in ANSI index order. The library and active selection are persisted together in the existing workspace settings. Export files carry the palette without local IDs, account details, or preferences.
+
+## Review checklist
+
+1. Create a custom theme from each built-in base. Edit a background, text, and focus color. Check the preview and reset individual fields.
+2. Try a draft in the app, then cancel through the button and through the window dialog controls. Confirm that the saved theme returns and open terminals retain their sessions, buffer, and per-pane zoom.
+3. Export and reimport a theme. Test a partial theme, a duplicate name, an invalid color, an unsupported version, and a malformed ANSI array. Confirm the import does not change the appearance until the user applies it.
+4. Assign separate custom palettes to System's light and dark slots. Change the OS appearance on Windows and on a Linux desktop that reports system appearance. Delete a theme used in a slot and verify the built-in fallback after restart.
+5. Try an independent terminal alongside a following terminal. Check that custom terminal colors apply only when Follow app theme is enabled and that low-contrast text remains legible.

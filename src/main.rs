@@ -15,6 +15,8 @@ mod project_dialog;
 mod projects;
 mod settings;
 mod theme;
+mod custom_themes;
+mod theme_editor;
 mod ui;
 mod updates;
 mod usage;
