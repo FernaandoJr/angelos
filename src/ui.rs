@@ -1385,7 +1385,7 @@ impl Workspace {
                     }
                     Tab::Terminal(id) => (
                         id.to_string(),
-                        self.terminals.iter().find(|row| row.0 == *id)?.1.clone(),
+                        self.terminals.iter().find(|row| row.0 == *id)?.1.localized(language),
                         None,
                     ),
                 };

@@ -23,6 +23,28 @@ use crate::{
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
 
+pub(crate) enum TerminalTitle {
+    Named(String),
+    Shell { key: &'static str, folder: Option<String> },
+}
+
+impl TerminalTitle {
+    pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
+        use crate::i18n::{message, translate};
+
+        match self {
+            Self::Named(name) => name.clone(),
+            Self::Shell { key, folder } => {
+                let shell = translate(language, key, None);
+                match folder {
+                    Some(folder) => message!(language, "terminalInFolder", shell = shell, folder = folder.as_str()),
+                    None => shell,
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ZoomSurface {
     Interface,
@@ -202,7 +224,7 @@ pub(crate) struct Workspace {
     pub(crate) terminal_find_error: Option<gpui_terminal::FindError>,
     pub(crate) terminal_match: Option<(usize, usize)>,
     pub(crate) split_terminals: Vec<TerminalSplit>,
-    pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, UiError>)>,
+    pub(crate) terminals: Vec<(Uuid, TerminalTitle, Result<Entity<Terminal>, UiError>)>,
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
     pub(crate) rename_account_name: Entity<InputState>,
@@ -535,7 +557,7 @@ impl Workspace {
                     && let Ok(program) = adapter.locate()
                 {
                     this.open_terminal(
-                        format!("{} {}", adapter.name(), index + 1),
+                        TerminalTitle::Named(format!("{} {}", adapter.name(), index + 1)),
                         adapter.interactive_terminal(home, &program),
                         window,
                         cx,
@@ -1335,7 +1357,7 @@ impl Workspace {
 
     pub(crate) fn open_terminal(
         &mut self,
-        name: String,
+        name: TerminalTitle,
         command: PtyCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1681,35 +1703,28 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         diagnostics::event("workspace.terminal_tab", json!({}));
-        let (label, command) = self.shell_command();
-        let (label, command) = match checkout {
-            Some(path) => {
-                let name = path
-                    .file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy();
-                (
-                    format!("{label} · {name}"),
-                    command.cwd(crate::platform::terminal_directory(&path)),
-                )
-            }
-            None => (label.into(), command),
+        let (key, mut command) = self.shell_command();
+        let folder = if let Some(path) = checkout {
+            command = command.cwd(crate::platform::terminal_directory(&path));
+            Some(path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned())
+        } else {
+            None
         };
-        self.open_terminal(label, command, window, cx);
+        self.open_terminal(TerminalTitle::Shell { key, folder }, command, window, cx);
     }
 
     fn shell_command(&self) -> (&'static str, PtyCommand) {
         #[cfg(windows)]
         let (label, command) = if self.layout.terminal_cmd {
-            ("Prompt de Comando", PtyCommand::new("cmd.exe").arg("/Q"))
+            ("commandPromptShell", PtyCommand::new("cmd.exe").arg("/Q"))
         } else {
             (
-                "PowerShell",
+                "powerShellName",
                 PtyCommand::new("powershell.exe").arg("-NoLogo"),
             )
         };
         #[cfg(not(windows))]
-        let (label, command) = ("Terminal", PtyCommand::new(crate::platform::shell()));
+        let (label, command) = ("terminal", PtyCommand::new(crate::platform::shell()));
         (label, command)
     }
 

@@ -553,3 +553,7 @@ selectExistingWorktree = Select an existing worktree
 terminalLinkCopy = Copy link
 terminalLinkSettings = Link settings
 newWorkspaceForProject = New workspace · { $project }
+
+commandPromptShell = Command Prompt
+powerShellName = PowerShell
+terminalInFolder = { $shell } · { $folder }
