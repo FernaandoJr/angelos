@@ -139,12 +139,29 @@ impl Catalog {
 pub(crate) fn translate(language: Language, key: &str, args: Option<&FluentArgs<'_>>) -> String {
     static BUNDLES: OnceLock<[Catalog; 5]> = OnceLock::new();
     let bundles = BUNDLES.get_or_init(|| Language::ALL.map(Catalog::new));
-    bundles[language as usize]
+    translate_with_fallback(
+        &bundles[language as usize],
+        &bundles[Language::English as usize],
+        language,
+        key,
+        args,
+    )
+}
+
+fn translate_with_fallback(
+    catalog: &Catalog,
+    fallback: &Catalog,
+    language: Language,
+    key: &str,
+    args: Option<&FluentArgs<'_>>,
+) -> String {
+    catalog
         .format(key, args)
         .unwrap_or_else(|| {
-            #[cfg(debug_assertions)]
-            eprintln!("Localization failed for {}: {key}", language.code());
-            bundles[Language::English as usize]
+            if cfg!(debug_assertions) {
+                eprintln!("Localization failed for {}: {key}", language.code());
+            }
+            fallback
                 .format(key, args)
                 .unwrap_or_else(|| key.to_owned())
         })
@@ -229,6 +246,22 @@ mod tests {
     use fluent_syntax::ast::{Entry, Expression, InlineExpression, Pattern, PatternElement};
 
     use super::*;
+
+    #[test]
+    fn missing_translation_preserves_named_arguments_in_the_fallback() {
+        let french = Catalog {
+            messages: FluentBundle::new_concurrent(vec!["fr".parse().unwrap()]),
+        };
+        let english = Catalog::new(Language::English);
+        let mut args = FluentArgs::new();
+        args.set("account", "Renée & Co");
+        let key = "confirmAccountDeletion";
+        let result = translate_with_fallback(
+            &french, &english, Language::French, key, Some(&args),
+        );
+        assert!(result.contains("Renée & Co"));
+        assert_eq!(Some(result), english.format(key, Some(&args)));
+    }
 
     fn inline_parameters(expression: &InlineExpression<&str>, names: &mut BTreeSet<String>) {
         match expression {
