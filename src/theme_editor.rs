@@ -672,17 +672,20 @@ impl ThemeEditor {
             .flex_col()
             .gap_2()
             .child(
-                Switch::new("theme-terminal-toggle")
-                    .small()
-                    .checked(self.terminal_enabled)
-                    .label(t(language, "themeTerminalColors"))
-                    .on_change(cx.listener(|this, checked: &bool, window, cx| {
-                        this.terminal_enabled = *checked;
-                        if this.live {
-                            this.update_live_preview(window, cx);
-                        }
-                        cx.notify();
-                    })),
+                // Leave room for the switch focus ring inside the accordion clip.
+                div().p_1().child(
+                    Switch::new("theme-terminal-toggle")
+                        .small()
+                        .checked(self.terminal_enabled)
+                        .label(t(language, "themeTerminalColors"))
+                        .on_change(cx.listener(|this, checked: &bool, window, cx| {
+                            this.terminal_enabled = *checked;
+                            if this.live {
+                                this.update_live_preview(window, cx);
+                            }
+                            cx.notify();
+                        })),
+                ),
             )
             .when(self.terminal_enabled, |panel| {
                 panel
