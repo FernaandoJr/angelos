@@ -281,12 +281,19 @@ mod tests {
                 let Entry::Message(message) = entry else {
                     return None;
                 };
+                let key = message.id.name;
+                assert!(
+                    key.starts_with(|character: char| character.is_ascii_lowercase())
+                        && key.bytes().all(|byte| byte.is_ascii_alphanumeric()),
+                    "expected a lower-camel-case key: {key}",
+                );
+                assert!(message.attributes.is_empty(), "expected a flat key: {key}");
                 let mut names = BTreeSet::new();
                 pattern_parameters(
                     message.value.as_ref().expect("message has a value"),
                     &mut names,
                 );
-                Some((message.id.name.to_owned(), names))
+                Some((key.to_owned(), names))
             })
             .collect()
     }
