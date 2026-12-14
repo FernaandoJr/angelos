@@ -317,18 +317,26 @@ mod tests {
 
     #[test]
     fn numeric_arguments_use_local_grouping_and_keep_plural_selection() {
-        for (language, number) in [
-            (Language::English, "12,345"),
-            (Language::Portuguese, "12.345"),
-            (Language::French, "12\u{202f}345"),
-            (Language::Italian, "12.345"),
-            (Language::Spanish, "12.345"),
+        for (language, number, spaced_percent, singular, plural) in [
+            (Language::English, "12,345", false, "token", "tokens"),
+            (Language::Portuguese, "12.345", false, "token", "tokens"),
+            (Language::French, "12\u{202f}345", true, "jeton", "jetons"),
+            (Language::Italian, "12.345", false, "token", "token"),
+            (Language::Spanish, "12.345", true, "token", "tokens"),
         ] {
             let text = message!(language, "tokenCount", count = 12_345);
             assert!(text.contains(number), "{}: {text}", language.code());
+            let percent = message!(language, "quotaPercent", value = 75);
+            assert!(percent.ends_with('%'));
+            assert_eq!(
+                percent.ends_with("\u{a0}%"),
+                spaced_percent,
+                "{}: {percent}",
+                language.code(),
+            );
+            assert!(message!(language, "tokenCount", count = 1).ends_with(singular));
+            assert!(message!(language, "tokenCount", count = 2).ends_with(plural));
         }
-        assert!(message!(Language::English, "tokenCount", count = 1).ends_with(" token"));
-        assert!(message!(Language::English, "tokenCount", count = 2).ends_with(" tokens"));
     }
 
     #[test]
