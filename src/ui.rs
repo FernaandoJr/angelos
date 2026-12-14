@@ -526,7 +526,9 @@ impl Workspace {
                     let workspace = workspace.clone();
                     let project = project.clone();
                     popup.item(
-                        PopupMenuItem::new(format!("Novo workspace · {}", project.name)).on_click(
+                        PopupMenuItem::new(crate::i18n::message!(
+                            language, "newWorkspaceForProject", project = project.name.as_str(),
+                        )).on_click(
                             move |_, window, cx| {
                                 let _ = workspace.update(cx, |this, cx| {
                                     this.begin_project_worktree(project.clone(), window, cx)

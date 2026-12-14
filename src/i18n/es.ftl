@@ -552,3 +552,4 @@ selectExistingWorktree = Seleccionar un worktree existente
 
 terminalLinkCopy = Copiar enlace
 terminalLinkSettings = Ajustes de enlaces
+newWorkspaceForProject = Nuevo espacio de trabajo · { $project }
