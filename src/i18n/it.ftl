@@ -581,3 +581,6 @@ acpFrameTooLarge = Il messaggio ACP è troppo grande.
 acpInvalidFrame = Frame ACP incompleto o troppo grande.
 invalidJsonRpcVersion = Versione JSON-RPC non valida.
 acpRequestFailed = L’operazione ACP { $method } non è riuscita (codice { $code }).
+
+providerCapabilityExplanation = { $capability } · { $reason }
+accountAndProvider = { $account } · { $provider }
