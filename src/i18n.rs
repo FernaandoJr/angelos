@@ -3,6 +3,18 @@ use std::sync::OnceLock;
 use fluent_bundle::{FluentArgs, FluentResource, concurrent::FluentBundle};
 use serde::{Deserialize, Serialize};
 
+macro_rules! message {
+    ($language:expr, $key:literal) => {
+        $crate::i18n::translate($language, $key, None)
+    };
+    ($language:expr, $key:literal, $($name:ident = $value:expr),+ $(,)?) => {{
+        let mut args = fluent_bundle::FluentArgs::new();
+        $(args.set(stringify!($name), $value);)+
+        $crate::i18n::translate($language, $key, Some(&args))
+    }};
+}
+pub(crate) use message;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Language {
     #[serde(rename = "en")]

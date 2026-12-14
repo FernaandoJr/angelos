@@ -1856,6 +1856,7 @@ impl Workspace {
             )
             .when(pane == Inspector::History, |panel| {
                 panel.child(crate::usage_ui::conversation_tokens(
+                    crate::i18n::Language::resolve(self.layout.language),
                     self.usage.get(id).and_then(|value| value.tokens.as_ref()),
                 ))
             })

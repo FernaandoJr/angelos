@@ -27,3 +27,30 @@ addProject = Adicionar projeto
 createWorkspace = Criar workspace
 previousWorkspace = Workspace anterior
 nextWorkspace = Próximo workspace
+agentUsage = Uso dos agentes
+agentUsageAndAccounts = Uso e contas dos agentes
+refreshUsage = Atualizar uso
+refreshingUsage = Atualizando uso…
+toggleUsageDisplay = Alternar entre uso restante e usado
+accounts = Contas
+noAgentsConfigured = Nenhum agente configurado
+manageAccounts = Gerenciar contas…
+usageUnavailable = Uso indisponível
+remainingQuota = Restante
+usedQuota = Usado
+noActiveWindow = Sem janela ativa
+quotaResetting = Renovando
+shortDays = { $count }d
+shortHours = { $count }h
+shortMinutes = { $count }m
+quotaPercent = { $value }%
+conversationTokens = Tokens da conversa
+waitingForProfileUsage = Aguardando dados de uso do perfil
+contextWindowSize = Janela de contexto · { $size }
+tokenTotals = { $total } no total · { $last } na última medição
+inputTokenTotals = { $input } entrada · { $cached } cache
+outputTokenTotals = { $output } saída · { $reasoning } raciocínio
+tokenCount = { $count ->
+    [one] { $count } token
+   *[other] { $count } tokens
+    }

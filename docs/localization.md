@@ -2,7 +2,7 @@
 
 Tracks [issue #2](https://github.com/FernaandoJr/angelos/issues/2).
 
-The first implementation slice covers the catalog and the language preference in Appearance. The remaining screens and full locale coverage are part of the migration below.
+Migrated so far: language preference, Settings navigation, workspace welcome screen, usage popover, and conversation token summary. Provider forms, project dialogs, remaining settings, notifications, and user-facing errors still need migration and review.
 
 ## Implementation plan
 
