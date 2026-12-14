@@ -595,3 +595,4 @@ terminalFilePathRejected = Impossible d’insérer le chemin du fichier.
 terminalImageLimit = La limite d’images de la session est atteinte.
 terminalPreparingImage = Préparation de l’image…
 terminalImageFailed = Impossible de préparer l’image.
+terminalInputFailed = Impossible d’envoyer la saisie au terminal.

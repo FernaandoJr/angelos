@@ -1663,6 +1663,7 @@ impl Workspace {
         style.image_limit = crate::i18n::message!(language, "terminalImageLimit").into();
         style.preparing_image = crate::i18n::message!(language, "terminalPreparingImage").into();
         style.image_failed = crate::i18n::message!(language, "terminalImageFailed").into();
+        style.input_failed = crate::i18n::message!(language, "terminalInputFailed").into();
         style.clipboard_writes = self.layout.terminal_clipboard_writes;
         style
     }

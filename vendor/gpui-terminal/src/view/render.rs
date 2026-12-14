@@ -114,7 +114,7 @@ impl<T: Transport> Render for TerminalView<T> {
                          super::entity::TerminalInputNotice::ImageFailed(detail) => {
                              format!("{} {detail}", self.style.image_failed).into()
                          }
-                         super::entity::TerminalInputNotice::External(detail) => detail.clone().into(),
+                         super::entity::TerminalInputNotice::External(detail) => format!("{} {detail}", self.style.input_failed).into(),
                      })
              }))
     }

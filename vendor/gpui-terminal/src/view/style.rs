@@ -37,6 +37,7 @@ pub struct TerminalStyle {
     pub image_limit: SharedString,
     pub preparing_image: SharedString,
     pub image_failed: SharedString,
+    pub input_failed: SharedString,
     pub clipboard_writes: bool,
     pub palette:     TerminalPalette,
 }
@@ -58,6 +59,7 @@ impl TerminalStyle {
                image_limit: "The session image limit was reached.".into(),
                preparing_image: "Preparing image…".into(),
                image_failed: "Could not prepare the image.".into(),
+               input_failed: "Could not send input to the terminal.".into(),
                clipboard_writes: false,
                palette: TerminalPalette::default() }
     }
