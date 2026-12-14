@@ -195,6 +195,7 @@ pub(crate) struct Workspace {
     usage_schedule_running: std::collections::HashSet<AccountId>,
     pub(crate) local_profile_name: Entity<InputState>,
     pub(crate) local_profile_email: Entity<InputState>,
+    local_profile_save: Option<Task<()>>,
     pub(crate) local_profile_photo: Option<std::sync::Arc<Image>>,
     pub(crate) local_profile_photo_pending: bool,
     pub(crate) local_profile_error: Option<crate::local_profile::ProfileError>,
@@ -421,6 +422,7 @@ impl Workspace {
                 usage_schedule_running: Default::default(),
                 local_profile_name,
                 local_profile_email,
+                local_profile_save: None,
                 local_profile_photo: crate::local_profile::load_photo(),
                 local_profile_photo_pending: false,
                 local_profile_error: None,
@@ -529,6 +531,24 @@ impl Workspace {
                 }
             })
             .detach();
+            for input in [this.local_profile_name.clone(), this.local_profile_email.clone()] {
+                cx.subscribe(&input, |this, _, event, cx| match event {
+                    InputEvent::Change => {
+                        this.local_profile_save = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(400))
+                                .await;
+                            let _ = this.update(cx, |this, cx| this.save_local_profile(cx));
+                        }));
+                    }
+                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                        this.local_profile_save = None;
+                        this.save_local_profile(cx);
+                    }
+                    _ => {}
+                })
+                .detach();
+            }
             let input = this.terminal_find.clone();
             cx.subscribe(&input, |this, _, event, cx| match event {
                 InputEvent::Change => this.find_terminal_text(false, true, cx),

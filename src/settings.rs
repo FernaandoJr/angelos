@@ -1297,14 +1297,6 @@ impl Workspace {
                 ),
             )
             .child(
-                div().flex().justify_end().child(
-                    crate::ui::action_button("save-local-profile")
-                        .small()
-                        .label(crate::i18n::message!(language, "save"))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_local_profile(cx))),
-                ),
-            )
-            .child(
                 setting_row(cx, crate::i18n::message!(language, "profilePhoto"), crate::i18n::message!(language, "profilePhotoHelp")).child(
                     div()
                         .flex()
@@ -1348,7 +1340,7 @@ impl Workspace {
             })
     }
 
-    fn save_local_profile(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_local_profile(&mut self, cx: &mut Context<Self>) {
         let name = self.local_profile_name.read(cx).value().trim().to_owned();
         let email = self.local_profile_email.read(cx).value().trim().to_owned();
         if !email.is_empty()
@@ -1359,6 +1351,13 @@ impl Workspace {
         {
             self.local_profile_error = Some(crate::local_profile::ProfileError::InvalidEmail);
             cx.notify();
+            return;
+        }
+        if name == self.layout.local_profile_name && email == self.layout.local_profile_email {
+            if matches!(self.local_profile_error, Some(crate::local_profile::ProfileError::InvalidEmail)) {
+                self.local_profile_error = None;
+                cx.notify();
+            }
             return;
         }
         let previous_name = std::mem::replace(&mut self.layout.local_profile_name, name);
