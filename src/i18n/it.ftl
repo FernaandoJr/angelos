@@ -532,3 +532,6 @@ accountNameTaken = Esiste già un agente con questo nome.
 invalidAccountId = Identificativo dell’account non valido.
 accountFolderOutsideRoot = La cartella del profilo si trova fuori dalla directory degli account.
 writeDirectoryUnavailable = La directory di destinazione non è disponibile.
+
+conversationProjectUnavailable = Il progetto di questa conversazione non è disponibile.
+incompatibleProjectCatalog = La versione del catalogo dei progetti è incompatibile.

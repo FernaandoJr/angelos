@@ -1209,7 +1209,7 @@ impl Workspace {
                             .find(|project| project.id == session.project)
                             .map(|project| (project.clone(), session.clone()))
                     })
-                    .ok_or_else(|| io::Error::other("O projeto da conversa está indisponível."))
+                    .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::NotFound, "conversationProjectUnavailable"))
             })
             .transpose();
         let id = id.clone();

@@ -882,9 +882,9 @@ fn load(directory: &Path) -> io::Result<Catalog> {
         Ok(bytes) => {
             let catalog: Catalog = serde_json::from_slice(&bytes)?;
             if catalog.version != 1 {
-                return Err(io::Error::new(
+                return Err(crate::i18n::io_message(
                     io::ErrorKind::InvalidData,
-                    "Versão do catálogo de projetos incompatível.",
+                    "incompatibleProjectCatalog",
                 ));
             }
             Ok(catalog)
