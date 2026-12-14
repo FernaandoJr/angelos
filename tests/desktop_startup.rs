@@ -37,6 +37,31 @@ fn startup_validation_uses_the_saved_language() -> Result<(), Box<dyn std::error
     Ok(())
 }
 
+#[test]
+fn missing_startup_directory_reports_the_original_path() -> Result<(), Box<dyn std::error::Error>> {
+    let data = tempfile::tempdir()?;
+    let accounts = data
+        .path()
+        .join(if cfg!(windows) { "Angelos" } else { "angelos" })
+        .join("accounts");
+    fs::create_dir_all(&accounts)?;
+    fs::write(accounts.join("workspace.json"), r#"{"language":"fr"}"#)?;
+    let missing = data.path().join("dossier-épreuve");
+    let output = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .env("LOCALAPPDATA", data.path())
+        .env("XDG_DATA_HOME", data.path())
+        .arg(&missing)
+        .output()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("Impossible d’ouvrir le dossier de démarrage"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&*missing.to_string_lossy()), "{stderr}");
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn startup_validation_resolves_system_language_without_a_saved_preference()

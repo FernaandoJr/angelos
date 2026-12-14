@@ -588,6 +588,7 @@ localAppDataUnavailable = LOCALAPPDATA non è disponibile.
 homeDirectoryUnavailable = La cartella personale non è disponibile.
 
 appOpenFailed = Impossibile aprire Angelos. { $detail }
+startupDirectoryUnavailable = Impossibile aprire la cartella di avvio { $path }. { $detail }
 invalidStartupDirectories = Indica al massimo due cartelle Codex distinte.
 
 usagePercentageDetail = { $mode } { $percentage }

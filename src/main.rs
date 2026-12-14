@@ -56,7 +56,19 @@ fn run_desktop(
     language: i18n::Language,
 ) -> io::Result<()> {
     let homes = args
-        .map(|path| PathBuf::from(path).canonicalize())
+        .map(|path| {
+            let path = PathBuf::from(path);
+            path.canonicalize().map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    i18n::UiError::context_with_args(
+                        "startupDirectoryUnavailable",
+                        error,
+                        [("path", path.display().to_string())],
+                    ),
+                )
+            })
+        })
         .collect::<io::Result<Vec<_>>>()?;
     if homes.len() > 2
         || homes.iter().any(|home| !home.is_dir())
