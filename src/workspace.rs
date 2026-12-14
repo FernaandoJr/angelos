@@ -1631,6 +1631,9 @@ impl Workspace {
             accounts::TerminalLinkClick::Open => gpui_terminal::LinkClick::Open,
             accounts::TerminalLinkClick::Modifier => gpui_terminal::LinkClick::Modifier,
         };
+        let language = crate::i18n::Language::resolve(self.layout.language);
+        style.link_browser_label = crate::i18n::message!(language, "terminalLinkBrowser").into();
+        style.link_modifier_hint = crate::i18n::message!(language, "terminalLinkCtrlClick").into();
         style.clipboard_writes = self.layout.terminal_clipboard_writes;
         style
     }

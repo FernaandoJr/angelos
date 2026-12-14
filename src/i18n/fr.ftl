@@ -535,3 +535,6 @@ writeDirectoryUnavailable = Le répertoire de destination est indisponible.
 
 conversationProjectUnavailable = Le projet associé à cette conversation est indisponible.
 incompatibleProjectCatalog = La version du catalogue de projets est incompatible.
+
+terminalLinkBrowser = Navigateur système
+terminalLinkCtrlClick = Ctrl+clic

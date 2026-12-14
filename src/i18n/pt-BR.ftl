@@ -535,3 +535,6 @@ writeDirectoryUnavailable = Diretório de gravação indisponível.
 
 conversationProjectUnavailable = O projeto da conversa está indisponível.
 incompatibleProjectCatalog = Versão do catálogo de projetos incompatível.
+
+terminalLinkBrowser = Navegador do sistema
+terminalLinkCtrlClick = Ctrl+clique

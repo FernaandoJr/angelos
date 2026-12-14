@@ -28,6 +28,8 @@ pub struct TerminalStyle {
     pub font_size:   Pixels,
     pub proportional_font: bool,
     pub link_click: LinkClick,
+    pub link_browser_label: SharedString,
+    pub link_modifier_hint: SharedString,
     pub clipboard_writes: bool,
     pub palette:     TerminalPalette,
 }
@@ -40,6 +42,8 @@ impl TerminalStyle {
                font_size,
                proportional_font: false,
                link_click: LinkClick::default(),
+               link_browser_label: "System browser".into(),
+               link_modifier_hint: "Ctrl+click".into(),
                clipboard_writes: false,
                palette: TerminalPalette::default() }
     }

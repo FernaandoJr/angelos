@@ -220,7 +220,7 @@ impl Workspace {
                                     let _ = owner.update(cx, |this, cx| {
                                         this.layout.language = choice;
                                         this.update_input_placeholders(window, cx);
-                                        this.persist(cx);
+                                        this.apply_terminal_preferences(cx);
                                     });
                                 }))
                         })

@@ -201,8 +201,8 @@ impl<T: Transport> TerminalView<T> {
                         .cursor_pointer()
                         .hover(move |item| item.bg(hover))
                         .child(link_icon(LucideIcon::ExternalLink, muted))
-                        .child(div().flex_1().child("Navegador do sistema"))
-                        .child(div().text_xs().text_color(muted).child("Ctrl+clique"))
+                        .child(div().flex_1().child(self.style.link_browser_label.clone()))
+                        .child(div().text_xs().text_color(muted).child(self.style.link_modifier_hint.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.open_url(&open);
                             this.link_menu = None;
