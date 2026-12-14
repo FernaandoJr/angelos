@@ -548,7 +548,7 @@ impl Workspace {
             .bg(rgb(CHROME))
             .border_r_1()
             .border_color(rgb(BORDER))
-            .child(div().p(spacing::SIDEBAR_INSET).child(Input::new(&self.search)))
+            .child(div().p(spacing::SIDEBAR_INSET).child(Input::new(&self.search).aria_label(crate::i18n::message!(language, "searchAgents"))))
             .child(
                 div()
                     .id("agent-list")
@@ -1648,7 +1648,7 @@ impl Workspace {
                 bar.child(
                     div()
                         .w(crate::theme::ui_rem(150.))
-                        .child(Input::new(&self.terminal_find)),
+                        .child(Input::new(&self.terminal_find).aria_label(crate::i18n::message!(language, "searchTerminal"))),
                 )
                 .child(
                     action_button("terminal-search-case")
@@ -2191,7 +2191,7 @@ impl Workspace {
         let language = Language::resolve(self.layout.language);
         v_form()
             .small()
-            .child(field().label(message!(language, "accountName")).child(Input::new(&self.account_name)))
+            .child(field().label(message!(language, "accountName")).child(Input::new(&self.account_name).aria_label(crate::i18n::message!(language, "accountName"))))
             .footer(
                 div().flex().items_center().gap_2()
                     .child(
@@ -2340,7 +2340,7 @@ impl Workspace {
                 field().label(message!(language, "accountName")).child(
                     div().flex().items_center().gap_2()
                         .child(div().w(crate::theme::ui_rem(180.)).min_w_0()
-                            .child(Input::new(&self.rename_account_name).small()))
+                            .child(Input::new(&self.rename_account_name).aria_label(crate::i18n::message!(language, "accountName")).small()))
                         .child(control("save-provider-account-name", message!(language, "save"))
                             .primary()
                             .on_click(cx.listener(move |this, _, window, cx| {

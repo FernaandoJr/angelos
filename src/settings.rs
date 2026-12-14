@@ -374,7 +374,7 @@ impl Workspace {
                         navigation_button("settings-back", LucideIcon::ArrowLeft, translate(language, "backToApp", None))
                             .on_click(cx.listener(|this, _, window, cx| this.settings(window, cx))),
                     )
-                    .child(Input::new(&self.settings_search))
+                    .child(Input::new(&self.settings_search).aria_label(crate::i18n::message!(language, "searchSettings")))
                     .child(
                         div()
                             .id("settings-nav")
@@ -512,7 +512,7 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.history_search)),
+                            .child(Input::new(&self.history_search).aria_label(crate::i18n::message!(language, "searchConversationOrProfile"))),
                     )
                     .child(
                         crate::ui::action_button("history-reload")
@@ -571,8 +571,8 @@ impl Workspace {
                                             .zip(self.project_preferences_inputs.iter())
                                             .map(
                                                 |((label, help), input)| {
-                                                    setting_row(label, help).child(
-                                                        div().w(crate::theme::ui_rem(240.)).child(Input::new(input)),
+                                                    setting_row(label.clone(), help).child(
+                                                        div().w(crate::theme::ui_rem(240.)).child(Input::new(input).aria_label(label)),
                                                     )
                                                 },
                                             ),
@@ -784,8 +784,8 @@ impl Workspace {
                     .text_color(rgb(MUTED))
                     .child(crate::i18n::message!(language, "terminalSnippetsHelp")),
             )
-            .child(Input::new(&self.snippet_name))
-            .child(Textarea::new(&self.snippet_text))
+            .child(Input::new(&self.snippet_name).aria_label(crate::i18n::message!(language, "snippetName")))
+            .child(Textarea::new(&self.snippet_text).aria_label(translate(language, "commandOrPrompt", None)))
             .child(
                 div()
                     .flex()
@@ -1070,7 +1070,7 @@ impl Workspace {
                         .when(changes.branch.divergence.is_some_and(|(ahead, behind)| ahead > 0 && behind > 0), |row| {
                             row.child(div().pt_2().text_sm().child(crate::i18n::message!(language, "divergedHistory")))
                         })
-                        .child(div().pt_2().child(Input::new(&self.git_commit_message)))
+                        .child(div().pt_2().child(Input::new(&self.git_commit_message).aria_label(crate::i18n::message!(language, "gitCommitMessage"))))
                         .child(
                             div()
                                 .flex()
@@ -1275,12 +1275,12 @@ impl Workspace {
         section(crate::i18n::message!(language, "profile"))
             .child(
                 setting_row(crate::i18n::message!(language, "profileName"), crate::i18n::message!(language, "profileNameHelp")).child(
-                    div().w(rems(12.)).child(Input::new(&self.local_profile_name)),
+                    div().w(rems(12.)).child(Input::new(&self.local_profile_name).aria_label(crate::i18n::message!(language, "profileName"))),
                 ),
             )
             .child(
                 setting_row(crate::i18n::message!(language, "profileEmail"), crate::i18n::message!(language, "profileEmailHelp")).child(
-                    div().w(rems(12.)).child(Input::new(&self.local_profile_email)),
+                    div().w(rems(12.)).child(Input::new(&self.local_profile_email).aria_label(crate::i18n::message!(language, "profileEmail"))),
                 ),
             )
             .child(
@@ -1483,8 +1483,8 @@ impl Workspace {
                 )
                 .children([crate::i18n::message!(language, "baseRef"), crate::i18n::message!(language, "worktreeFolder"), crate::i18n::message!(language, "branchPrefix")]
                     .into_iter().zip(&self.default_inputs).map(|(label, input)| {
-                        setting_row(label, crate::i18n::message!(language, "newWorkspaceDefault"))
-                            .child(div().w(crate::theme::ui_rem(245.)).child(Input::new(input)))
+                        setting_row(label.clone(), crate::i18n::message!(language, "newWorkspaceDefault"))
+                            .child(div().w(crate::theme::ui_rem(245.)).child(Input::new(input).aria_label(label)))
                     }))
                 .child(div().flex().justify_end().child(crate::ui::action_button("save-project-defaults")
                     .label(crate::i18n::message!(language, "saveDefaults")).small().on_click(cx.listener(|this, _, window, cx| {

@@ -151,7 +151,7 @@ impl Workspace {
                     self.clone_inputs
                         .iter()
                         .zip([message!(language, "repositoryUrl"), message!(language, "folderName")])
-                        .map(|(input, label)| field(label, Input::new(input).disabled(running))),
+                        .map(|(input, label)| field(label.clone(), Input::new(input).aria_label(label).disabled(running))),
                 )
                 .child(
                     footer()
@@ -212,7 +212,7 @@ impl Workspace {
             )
             .child(field(
                 message!(language, "workspaceName"),
-                Input::new(&self.worktree_name).disabled(locked),
+                Input::new(&self.worktree_name).aria_label(crate::i18n::message!(language, "workspaceName")).disabled(locked),
             ))
             .child(
                 div().flex().gap_1().children(
@@ -254,12 +254,12 @@ impl Workspace {
             )
             .child(field(
                 message!(language, "gitBranch"),
-                Input::new(&self.worktree_branch).disabled(locked),
+                Input::new(&self.worktree_branch).aria_label(crate::i18n::message!(language, "newBranch")).disabled(locked),
             ))
             .when(!self.use_existing_branch, |form| {
                 form.child(field(
                     message!(language, "baseRef"),
-                    Input::new(&self.worktree_base).disabled(locked),
+                    Input::new(&self.worktree_base).aria_label(crate::i18n::message!(language, "baseBranchOrCommit")).disabled(locked),
                 ))
             })
             .when_some(review, |form, r| {
