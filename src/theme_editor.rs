@@ -6,6 +6,7 @@ use gpui_kit::component::{
     color_picker::{ColorPicker, ColorPickerState},
     input::{Input, InputState},
     menu::{DropdownMenu, PopupMenuItem},
+    scroll::ScrollableElement,
     switch::Switch,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -812,10 +813,11 @@ impl Render for ThemeEditor {
             .child(preview)
             .child(
                 div()
-                    .id("theme-editor-scroll")
                     .max_h((window.viewport_size().height * 0.40).max(px(84.)))
-                    .overflow_y_scroll()
-                    .px_1()
+                    .overflow_y_scrollbar()
+                    .id("theme-editor-scroll")
+                    .pl_1()
+                    .pr_3()
                     .pb_1()
                     .flex()
                     .flex_col()
