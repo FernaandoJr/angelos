@@ -686,6 +686,14 @@ impl Workspace {
         })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn has_active_agent_turns(&self) -> bool {
+        self.agents.values().any(|state| matches!(
+            state,
+            AgentState::Ready { live, .. } if live.turn_status() == live::TurnStatus::Working
+        ))
+    }
+
     fn watch_turn_status(window: &Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             loop {

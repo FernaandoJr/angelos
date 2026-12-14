@@ -65,6 +65,7 @@ pub struct WorkspaceState {
     pub(crate) selected_checkout: Option<PathBuf>,
     pub(crate) project_defaults: crate::projects::ProjectPreferences,
     pub(crate) scan_workspaces: bool,
+    pub(crate) quit_on_close: bool,
     pub(crate) open_in_apps: Vec<EditorApp>,
     pub(crate) terminal_link_click: TerminalLinkClick,
     pub(crate) terminal_clipboard_writes: bool,
@@ -472,6 +473,7 @@ mod tests {
         assert_eq!(state.tabs, ["first"]);
         assert_eq!(state.active.as_deref(), Some("first"));
         assert_eq!(state.local_profile_name, "Alex");
+        assert!(!state.quit_on_close);
         Ok(())
     }
 
@@ -514,6 +516,7 @@ mod tests {
             appearance: crate::theme::Appearance::HighContrast,
             custom_themes: Default::default(),
             terminal_independent_palette: true,
+            quit_on_close: true,
             automatic_usage_windows: Default::default(),
             usage_window_targets: Default::default(),
             local_profile_name: "Alex".into(),
@@ -598,6 +601,7 @@ mod tests {
         assert_eq!(restored.terminal_font_size, Some(16));
         assert_eq!(restored.local_profile_name, "Alex");
         assert_eq!(restored.local_profile_email, "alex@example.com");
+        assert!(restored.quit_on_close);
         assert!(restored.start_without_unpinned_tabs);
         Ok(())
     }

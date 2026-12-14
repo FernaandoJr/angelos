@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Windows system tray.** Closing the window keeps Angelos and its agent sessions running by default. Open the same window again from the tray or the app shortcut. Change the close behavior in Settings > General.
+
 ## v0.3.0
 
 Design separate light and dark themes for Angelos and ask a connected agent to draft a palette.

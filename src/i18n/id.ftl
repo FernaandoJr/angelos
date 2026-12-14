@@ -693,3 +693,9 @@ themeAiBrief = Jelaskan tema
 themeAiNoAgents = Tambahkan profil yang mendukung Angelos MCP untuk membuat tema.
 themeAiGenerate = Buat tema
 themeCreateAction = Buat
+
+trayKeepRunning = Biarkan Angelos berjalan di baki sistem
+trayKeepRunningHelp = Menutup jendela akan membiarkan sesi agen dan terminal tetap berjalan.
+trayOpen = Buka Angelos
+trayQuit = Keluar dari Angelos
+trayQuitConfirm = Agen masih bekerja. Keluar dari Angelos?
