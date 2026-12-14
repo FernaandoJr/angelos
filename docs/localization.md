@@ -20,6 +20,14 @@ Pass numeric arguments to Fluent as numbers. The bundle uses a cached [ICU4X dec
 
 ## Verification
 
+| Issue #2 requirement | Current evidence |
+| --- | --- |
+| Five Fluent catalogs, named arguments, and plural rules | Catalog tests parse all resources, compare keys and argument sets, and render representative plural branches. |
+| System locale and English fallback | Startup integration tests cover recognized and unsupported system locales on Linux. A catalog test exercises a missing message with a named argument. |
+| Persisted language and live session continuity | Workspace persistence tests cover each preference. Native desktop smoke tests on Windows and Linux cover a live English-to-French switch and preserve the provider session. |
+| Common desktop flows across locales | French settings and live conversation were inspected on Windows and Linux. The remaining provider dialogs, workspace actions, and usage layouts need broader visual coverage. |
+| User-facing accessibility labels | The language selector, dialog dismissal actions, and zoom steppers use Fluent. GPUI Kit's toast close control still has a fixed English name. Its custom title-bar controls do not expose app-supplied names. |
+
 - At commit `5c5d00e`, Windows passed 106 unit tests and six MCP integration tests. Linux via WSL passed 105 unit tests and six MCP integration tests. On Windows, Cargo used a separate artifact directory for integration tests because the desktop application was running.
 
 - The Linux desktop executable reported invalid startup arguments in Spanish with an `es_ES.UTF-8` system locale and in English with unsupported `de_DE.UTF-8`. Both invocations used temporary app data and exited with status 1.
