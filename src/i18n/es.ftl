@@ -460,3 +460,6 @@ projectNameRequired = Introduce un nombre para el proyecto.
 primaryCheckoutRequired = Selecciona un repositorio con una copia de trabajo principal.
 invalidRepositoryUrlOrFolder = Introduce la dirección del repositorio y un nombre de carpeta válido.
 cloneRegistrationFailed = La clonación terminó, pero falló el registro. Usa Añadir proyecto y selecciona la carpeta clonada para volver a intentarlo.
+
+profileSessionLocked = Este perfil ya tiene una sesión abierta. { $detail }
+profileSessionAlreadyOpen = Este perfil ya tiene una sesión de Angelos abierta.

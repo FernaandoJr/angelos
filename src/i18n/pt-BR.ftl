@@ -460,3 +460,6 @@ projectNameRequired = Informe o nome do projeto.
 primaryCheckoutRequired = Selecione um repositório com checkout principal.
 invalidRepositoryUrlOrFolder = Informe o endereço do repositório e um nome de pasta válido.
 cloneRegistrationFailed = Clone concluído, mas o cadastro falhou. Use Adicionar projeto e selecione a pasta clonada para tentar novamente.
+
+profileSessionLocked = Este perfil já tem uma sessão aberta. { $detail }
+profileSessionAlreadyOpen = Este perfil já tem uma sessão Angelos aberta.

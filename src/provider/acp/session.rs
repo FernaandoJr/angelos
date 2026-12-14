@@ -67,7 +67,7 @@ pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
         .truncate(false)
         .open(home.join("angelos-session.lock"))?;
     lock.try_lock().map_err(|error| {
-        io::Error::other(format!("Este perfil já tem uma sessão aberta: {error}"))
+        io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
     })?;
     let checkout = request.checkout.as_ref();
     let canonical = checkout

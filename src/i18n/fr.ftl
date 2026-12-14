@@ -460,3 +460,6 @@ projectNameRequired = Saisissez le nom du projet.
 primaryCheckoutRequired = Sélectionnez un dépôt avec une copie de travail principale.
 invalidRepositoryUrlOrFolder = Saisissez l’adresse du dépôt et un nom de dossier valide.
 cloneRegistrationFailed = Le clonage est terminé, mais l’ajout a échoué. Utilisez Ajouter un projet et sélectionnez le dossier cloné pour réessayer.
+
+profileSessionLocked = Ce profil a déjà une session ouverte. { $detail }
+profileSessionAlreadyOpen = Ce profil a déjà une session Angelos ouverte.

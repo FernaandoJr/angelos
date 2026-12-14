@@ -1485,7 +1485,7 @@ impl Workspace {
                 || div().into_any_element(),
                 |row| match &row.2 {
                     Ok(terminal) => self.terminal_surface(terminal).into_any_element(),
-                    Err(error) => message(error.clone()).into_any_element(),
+                    Err(error) => message(error.localized(language)).into_any_element(),
                 },
             ),
             Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
@@ -1754,7 +1754,7 @@ impl Workspace {
             Some(AgentState::Failed(error)) => {
                 let retry_id = id.clone();
                 let recovery_id = id.clone();
-                message(error.clone())
+                message(error.localized(language))
                     .child(control("retry", crate::i18n::message!(language, "tryAgain")).on_click(cx.listener(
                         move |this, _, window, cx| this.start_agent(&retry_id, window, cx),
                     )))

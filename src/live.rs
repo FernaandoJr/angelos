@@ -182,18 +182,14 @@ impl LiveSession {
             .truncate(false)
             .open(home.join("angelos-session.lock"))?;
         profile_lock.try_lock().map_err(|error| {
-            io::Error::other(format!(
-                "Este perfil já tem uma sessão Angelos aberta: {error}"
-            ))
+            io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
         })?;
         let registration = home.join("angelos-live.json");
         if let Ok(previous) = read_endpoint(home)
             && !previous.tracked
             && Rpc::connect(&previous).is_ok()
         {
-            return Err(io::Error::other(
-                "Este perfil já tem uma sessão Angelos aberta.",
-            ));
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "profileSessionAlreadyOpen"));
         }
         let directory = tempfile::Builder::new()
             .prefix("angelos-")

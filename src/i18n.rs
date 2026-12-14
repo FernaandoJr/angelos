@@ -114,23 +114,35 @@ pub(crate) fn translate(language: Language, key: &str, args: Option<&FluentArgs<
 pub(crate) enum UiError {
     Message {
         key: &'static str,
-        detail: Option<String>,
+        argument: Option<(&'static str, String)>,
     },
+    Provider(crate::provider::Unavailable),
     External(String),
 }
 
 impl UiError {
+    pub(crate) fn with_arg(key: &'static str, name: &'static str, value: String) -> Self {
+        Self::Message {
+            key,
+            argument: Some((name, value)),
+        }
+    }
+
     pub(crate) fn localized(&self, language: Language) -> String {
         match self {
             Self::Message {
                 key,
-                detail: Some(detail),
+                argument: Some((name, value)),
             } => {
                 let mut args = FluentArgs::new();
-                args.set("detail", detail.as_str());
+                args.set(*name, value.as_str());
                 translate(language, key, Some(&args))
             }
-            Self::Message { key, detail: None } => translate(language, key, None),
+            Self::Message {
+                key,
+                argument: None,
+            } => translate(language, key, None),
+            Self::Provider(error) => error.localized(language),
             Self::External(detail) => detail.clone(),
         }
     }
@@ -146,6 +158,9 @@ impl std::error::Error for UiError {}
 
 impl From<std::io::Error> for UiError {
     fn from(error: std::io::Error) -> Self {
+        if let Some(reason) = crate::provider::unavailable_in(&error) {
+            return Self::Provider(reason.clone());
+        }
         error
             .get_ref()
             .and_then(|source| source.downcast_ref::<Self>())
@@ -155,7 +170,13 @@ impl From<std::io::Error> for UiError {
 }
 
 pub(crate) fn io_message(kind: std::io::ErrorKind, key: &'static str) -> std::io::Error {
-    std::io::Error::new(kind, UiError::Message { key, detail: None })
+    std::io::Error::new(
+        kind,
+        UiError::Message {
+            key,
+            argument: None,
+        },
+    )
 }
 
 #[cfg(test)]

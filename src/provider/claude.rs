@@ -118,9 +118,7 @@ impl ProviderAdapter for ClaudeAdapter {
             .truncate(false)
             .open(home.join(LOCK))?;
         lock.try_lock().map_err(|error| {
-            io::Error::other(format!(
-                "Este perfil já tem uma sessão Angelos aberta: {error}"
-            ))
+            io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
         })?;
         let binding = binding_path(home, request.checkout.as_ref().map(|checkout| checkout.id));
         // Claude keys transcripts by working directory, so the directory must be

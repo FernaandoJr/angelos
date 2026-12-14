@@ -13,6 +13,7 @@ use crate::{
     accounts::{self, Account, AccountId, WorkspaceState},
     automatic_window::{self, CheckRecord},
     chat::Timeline,
+    i18n::UiError,
     live::{self, Conversation},
     provider::{self, AgentSession, Capability, ProviderId},
     settings::SettingsPage,
@@ -93,7 +94,7 @@ pub(crate) enum AgentState {
         turn_status: live::TurnStatus,
         _subscription: Subscription,
     },
-    Failed(String),
+    Failed(UiError),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -201,7 +202,7 @@ pub(crate) struct Workspace {
     pub(crate) terminal_find_error: Option<String>,
     pub(crate) terminal_match: Option<(usize, usize)>,
     pub(crate) split_terminals: Vec<TerminalSplit>,
-    pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, String>)>,
+    pub(crate) terminals: Vec<(Uuid, String, Result<Entity<Terminal>, UiError>)>,
     pub(crate) account_name: Entity<InputState>,
     pub(crate) search: Entity<InputState>,
     pub(crate) rename_account_name: Entity<InputState>,
@@ -1232,7 +1233,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, window, cx| {
                     diagnostics::event("workspace.session.start_result", json!({"profile": id, "ok": result.is_ok(), "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind()))}));
                     let state = match result {
-                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), live.prompt_input(), crate::i18n::Language::resolve(this.layout.language), cx) {
+                        Ok(live) => match terminal(live.terminal(), this.terminal_view_style(cx), live.prompt_input(), cx) {
                             Ok(terminal) => {
                                 if this.settings_page.is_none() && this.active == Some(Tab::Agent(id.clone())) {
                                     terminal.focus_handle(cx).focus(window, cx);
@@ -1257,7 +1258,7 @@ impl Workspace {
                             }
                             Err(error) => AgentState::Failed(error),
                         },
-                        Err(error) => AgentState::Failed(error.to_string()),
+                        Err(error) => AgentState::Failed(error.into()),
                     };
                     this.agents.insert(id, state);
                     cx.notify();
@@ -1284,7 +1285,7 @@ impl Workspace {
                 let _ = this.update_in(cx, |this, _, cx| {
                     this.agents.insert(
                         id,
-                        AgentState::Failed(crate::i18n::message!(crate::i18n::Language::resolve(this.layout.language), "agentSessionEnded", name = name)),
+                        AgentState::Failed(UiError::with_arg("agentSessionEnded", "name", name)),
                     );
                     cx.notify();
                 });
@@ -1346,7 +1347,7 @@ impl Workspace {
         self.terminals.push((
             id,
             name,
-            terminal(command, self.terminal_view_style(cx), None, crate::i18n::Language::resolve(self.layout.language), cx),
+            terminal(command, self.terminal_view_style(cx), None, cx),
         ));
         self.tabs.push(Tab::Terminal(id));
         self.activate(Tab::Terminal(id), window, cx);
@@ -1385,13 +1386,13 @@ impl Workspace {
                     guard = Some(activity);
                 }
                 Err(error) => {
-                    self.error = Some(error.to_string());
+                    self.set_io_error(error);
                     cx.notify();
                     return;
                 }
             }
         }
-        match terminal(command, self.terminal_view_style(cx), None, crate::i18n::Language::resolve(self.layout.language), cx) {
+        match terminal(command, self.terminal_view_style(cx), None, cx) {
             Ok(view) => {
                 view.focus_handle(cx).focus(window, cx);
                 self.split_terminals.push(TerminalSplit {
@@ -1404,7 +1405,7 @@ impl Workspace {
                 });
                 self.error = None;
             }
-            Err(error) => self.error = Some(error),
+            Err(error) => self.error = Some(error.localized(crate::i18n::Language::resolve(self.layout.language))),
         }
         cx.notify();
     }
@@ -3598,9 +3599,8 @@ fn terminal(
     command: PtyCommand,
     style: gpui_terminal::TerminalStyle,
     prompt_input: Option<gpui_terminal::PromptInput>,
-    language: crate::i18n::Language,
     cx: &mut App,
-) -> Result<Entity<Terminal>, String> {
+) -> Result<Entity<Terminal>, UiError> {
     TerminalBuilder::new()
         .connect(|sink| PtyTransport::spawn(&command, sink))
         .map(|terminal| {
@@ -3613,7 +3613,7 @@ fn terminal(
                 }
             })
         })
-        .map_err(|error| crate::i18n::message!(language, "terminalOpenFailed", detail = error.to_string()))
+        .map_err(|error| UiError::with_arg("terminalOpenFailed", "detail", error.to_string()))
 }
 
 fn list_conversations(

@@ -460,3 +460,6 @@ projectNameRequired = Enter a project name.
 primaryCheckoutRequired = Select a repository with a primary checkout.
 invalidRepositoryUrlOrFolder = Enter the repository address and a valid folder name.
 cloneRegistrationFailed = Cloning finished, but registration failed. Use Add project and select the cloned folder to try again.
+
+profileSessionLocked = This profile already has an open session. { $detail }
+profileSessionAlreadyOpen = This profile already has an open Angelos session.

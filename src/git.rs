@@ -504,10 +504,7 @@ fn read_diff(
     if truncated {
         output.truncate(LIMIT as usize);
     } else if !status.success() {
-        return Err(io::Error::other(crate::i18n::UiError::Message {
-            key: "gitQueryFailed",
-            detail: Some(status.to_string()),
-        }));
+        return Err(io::Error::other(crate::i18n::UiError::with_arg("gitQueryFailed", "detail", status.to_string())));
     }
     let mut text = String::from_utf8_lossy(&output).into_owned();
     if truncated {
