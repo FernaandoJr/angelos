@@ -548,3 +548,4 @@ codexConversationCheckoutUnavailable = The conversation belongs to another check
 codexChooseConversation = There is more than one conversation in the history. Choose the conversation to resume.
 conversationChangedReloadHistory = The open conversation changed. Reload the history.
 gitPreviewTruncated = Preview truncated.
+selectExistingWorktree = Select an existing worktree

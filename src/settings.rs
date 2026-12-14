@@ -177,6 +177,8 @@ impl Workspace {
         let language = Language::resolve(self.layout.language);
         for (input, placeholder) in [
             (&self.account_name, translate(language, "accountName", None)),
+            (&self.local_profile_name, translate(language, "profileName", None)),
+            (&self.local_profile_email, translate(language, "profileEmail", None)),
             (&self.rename_account_name, translate(language, "accountName", None)),
             (&self.git_commit_message, translate(language, "gitCommitMessage", None)),
             (&self.clone_inputs[0], translate(language, "repositoryUrl", None)),

@@ -289,12 +289,12 @@ impl Workspace {
         let ui_zoom_input = new_zoom_input();
         let terminal_zoom_input = new_zoom_input();
         let local_profile_name = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Seu nome");
+            let mut input = InputState::new(window, cx);
             input.set_value(layout.local_profile_name.clone(), window, cx);
             input
         });
         let local_profile_email = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("seu@email.com");
+            let mut input = InputState::new(window, cx);
             input.set_value(layout.local_profile_email.clone(), window, cx);
             input
         });
@@ -2093,7 +2093,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Selecionar worktree existente".into()),
+            prompt: Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "selectExistingWorktree").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = match picker.await {

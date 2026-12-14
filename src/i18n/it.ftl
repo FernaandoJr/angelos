@@ -548,3 +548,4 @@ codexConversationCheckoutUnavailable = La conversazione appartiene a un’altra 
 codexChooseConversation = La cronologia contiene più conversazioni. Scegli quale riprendere.
 conversationChangedReloadHistory = La conversazione aperta è cambiata. Ricarica la cronologia.
 gitPreviewTruncated = Anteprima troncata.
+selectExistingWorktree = Seleziona un worktree esistente
