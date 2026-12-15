@@ -629,7 +629,8 @@ impl Workspace {
         });
         let expanded = self.expanded_projects.contains(&id);
         const PROJECT_ROW_GROUP: &str = "project-row";
-        let selected = self.layout.selected_project == Some(id);
+        let selected = self.selected_project == Some(id);
+        let disclosure_project = row_project.clone();
         let archive_count = self
             .archive_counts
             .get(&id)
@@ -660,6 +661,16 @@ impl Workspace {
                                     .items_center()
                                     .justify_center()
                                     .flex_shrink_0()
+                                    .id(SharedString::from(format!("project-disclosure-{id}")))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if !this.expanded_projects.remove(&id) {
+                                            this.expanded_projects.insert(id);
+                                            this.refresh_project(disclosure_project.clone(), window, cx);
+                                        }
+                                        cx.notify();
+                                    }))
                                     .child(
                                         Icon::default()
                                             .path(
@@ -682,11 +693,7 @@ impl Workspace {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.expanded_projects.remove(&id) {
-                            this.expanded_projects.insert(id);
-                            this.refresh_project(row_project.clone(), window, cx);
-                        }
-                        cx.notify();
+                        this.select_project(row_project.clone(), window, cx);
                     }))
                     .suffix(move |_, cx| {
                         let memberships = memberships.clone();
