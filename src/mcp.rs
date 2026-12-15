@@ -405,12 +405,17 @@ fn project_checkout(project: &crate::projects::Project, data: &std::path::Path, 
 }
 
 fn caller_chat(state: &crate::project_sessions::ProjectSessions, caller: &crate::accounts::Account) -> io::Result<Option<(uuid::Uuid, uuid::Uuid)>> {
-    let Some(id) = env::var("ANGELOS_PROJECT_CHAT").ok().filter(|id| !id.is_empty()) else {
+    let Some(id) = env::var_os("ANGELOS_PROJECT_CHAT").filter(|id| !id.is_empty()) else {
         return Ok(None);
     };
-    let id = uuid::Uuid::parse_str(&id).map_err(io::Error::other)?;
-    state.projects.iter().find_map(|(project, session)| {
-        session.chats.get(&id).filter(|chat| chat.account == caller.id && chat.enabled).map(|_| (*project, id))
+    let id = id.to_str().and_then(|id| uuid::Uuid::parse_str(id).ok()).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "Invalid caller project chat ID.")
+    })?;
+    let projects = crate::projects::list()?;
+    projects.iter().find_map(|project| {
+        state.projects.get(&project.id)?.chats.get(&id)
+            .filter(|chat| chat.account == caller.id && chat.enabled)
+            .map(|_| (project.id, id))
     }).map(Some).ok_or_else(|| io::Error::other("The caller project chat is no longer available."))
 }
 

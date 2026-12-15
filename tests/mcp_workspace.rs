@@ -460,6 +460,15 @@ fn check_delegation(sender_provider: &str, project_scope: bool) -> Result<(), Bo
         }
         assert_eq!(result["messages"], json!(["pong"]), "{result}");
     }
+    if project_scope {
+        let catalog = data.join("projects.json");
+        let mut project_catalog: Value = serde_json::from_slice(&fs::read(&catalog)?)?;
+        project_catalog["projects"][0]["hidden"] = json!(true);
+        fs::write(catalog, project_catalog.to_string())?;
+        let result = call("list_agents", json!({}));
+        assert_eq!(result["isError"], true);
+        assert!(result["content"][0]["text"].as_str().unwrap().contains("caller project chat"));
+    }
     drop(input);
     assert!(child.wait()?.success());
     server.join().unwrap();
