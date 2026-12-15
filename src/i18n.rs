@@ -189,7 +189,12 @@ fn translate_with_fallback(
 ) -> String {
     catalog.format(key, args).unwrap_or_else(|| {
         if cfg!(debug_assertions) {
-            eprintln!("Localization failed for {}: {key}", language.code());
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "Localization failed for {}: {key}",
+                language.code()
+            );
         }
         fallback.format(key, args).unwrap_or_else(|| key.to_owned())
     })
