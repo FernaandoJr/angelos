@@ -1,0 +1,190 @@
+//! Persistent project navigation and chat bindings.
+//!
+//! Provider credentials and live processes belong to their existing stores.
+
+use std::{collections::BTreeMap, fs, io, path::Path};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::accounts::AccountId;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct ProjectSessions {
+    pub selected_project: Option<Uuid>,
+    pub projects: BTreeMap<Uuid, ProjectSession>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct ProjectSession {
+    pub chats: BTreeMap<Uuid, ProjectChat>,
+    pub tabs: Vec<ProjectTab>,
+    pub active_tab: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ProjectChat {
+    pub account: AccountId,
+    pub enabled: bool,
+    pub worktree: Option<Uuid>,
+    pub thread: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct ProjectTab {
+    pub id: Uuid,
+    pub content: ProjectTabContent,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum ProjectTabContent {
+    Chat { chat: Uuid },
+    Terminal { worktree: Option<Uuid> },
+}
+
+impl ProjectSessions {
+    pub fn load(data: &Path) -> io::Result<Self> {
+        match fs::read(data.join("project-sessions.json")) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn save(&self, data: &Path) -> io::Result<()> {
+        crate::accounts::write_atomic(
+            &data.join("project-sessions.json"),
+            &serde_json::to_vec(self)?,
+        )
+    }
+}
+
+impl ProjectSession {
+    pub fn enable_account(&mut self, account: AccountId) -> Uuid {
+        if let Some((&id, chat)) = self
+            .chats
+            .iter_mut()
+            .find(|(_, chat)| chat.account == account)
+        {
+            chat.enabled = true;
+            return id;
+        }
+        let id = Uuid::new_v4();
+        self.chats.insert(
+            id,
+            ProjectChat {
+                account,
+                enabled: true,
+                worktree: None,
+                thread: None,
+            },
+        );
+        id
+    }
+
+    pub fn disable_chat(&mut self, id: Uuid) {
+        if let Some(chat) = self.chats.get_mut(&id) {
+            chat.enabled = false;
+            self.tabs
+                .retain(|tab| tab.content != ProjectTabContent::Chat { chat: id });
+            self.reconcile_active_tab();
+        }
+    }
+
+    pub fn open_chat(&mut self, id: Uuid) -> Option<Uuid> {
+        if !self.chats.get(&id)?.enabled {
+            return None;
+        }
+        let content = ProjectTabContent::Chat { chat: id };
+        if let Some(tab) = self.tabs.iter().find(|tab| tab.content == content) {
+            self.active_tab = Some(tab.id);
+            return Some(tab.id);
+        }
+        Some(self.open_tab(content))
+    }
+
+    pub fn open_terminal(&mut self, worktree: Option<Uuid>) -> Uuid {
+        self.open_tab(ProjectTabContent::Terminal { worktree })
+    }
+
+    fn open_tab(&mut self, content: ProjectTabContent) -> Uuid {
+        let id = Uuid::new_v4();
+        self.tabs.push(ProjectTab { id, content });
+        self.active_tab = Some(id);
+        id
+    }
+
+    pub fn close_tab(&mut self, id: Uuid) {
+        self.tabs.retain(|tab| tab.id != id);
+        self.reconcile_active_tab();
+    }
+
+    fn reconcile_active_tab(&mut self) {
+        if !self.tabs.iter().any(|tab| Some(tab.id) == self.active_tab) {
+            self.active_tab = self.tabs.last().map(|tab| tab.id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_account_keeps_independent_conversations_and_tabs_in_each_project() -> io::Result<()>
+    {
+        let data = tempfile::tempdir()?;
+        let backend = Uuid::new_v4();
+        let frontend = Uuid::new_v4();
+        let mut state = ProjectSessions::load(data.path())?;
+        let mut chat_ids = Vec::new();
+        for (project, thread, terminal_count) in
+            [(backend, "backend", 9), (frontend, "frontend", 1)]
+        {
+            let project = state.projects.entry(project).or_default();
+            let chat = project.enable_account("codex".into());
+            chat_ids.push(chat);
+            let worktree = Uuid::new_v4();
+            let binding = project.chats.get_mut(&chat).unwrap();
+            binding.thread = Some(thread.into());
+            binding.worktree = Some(worktree);
+            for _ in 0..terminal_count {
+                project.open_terminal(Some(worktree));
+            }
+            assert_eq!(project.open_chat(chat), project.open_chat(chat));
+        }
+        state.selected_project = Some(frontend);
+        state.save(data.path())?;
+        let restored = ProjectSessions::load(data.path())?;
+        assert_eq!(restored.selected_project, Some(frontend));
+        assert_ne!(chat_ids[0], chat_ids[1]);
+        for (index, (id, count, thread)) in [(backend, 10, "backend"), (frontend, 2, "frontend")]
+            .into_iter()
+            .enumerate()
+        {
+            let project = &restored.projects[&id];
+            let chat = chat_ids[index];
+            assert_eq!(project.tabs.len(), count);
+            assert_eq!(project.chats[&chat].thread.as_deref(), Some(thread));
+            assert_eq!(project.active_tab, project.tabs.last().map(|tab| tab.id));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn disabling_and_reenabling_an_account_preserves_the_chat_and_checkout() {
+        let mut project = ProjectSession::default();
+        let chat = project.enable_account("codex".into());
+        project.chats.get_mut(&chat).unwrap().thread = Some("saved".into());
+        let terminal = project.open_terminal(None);
+        project.open_chat(chat).unwrap();
+        project.disable_chat(chat);
+        assert!(project.open_chat(chat).is_none());
+        assert_eq!(project.active_tab, Some(terminal));
+        assert_eq!(project.enable_account("codex".into()), chat);
+        assert_eq!(project.chats[&chat].thread.as_deref(), Some("saved"));
+        project.close_tab(terminal);
+        assert_eq!(project.active_tab, None);
+    }
+}

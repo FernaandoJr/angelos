@@ -8,6 +8,70 @@ use std::{
 };
 
 #[test]
+fn project_discovery_returns_stable_ids_without_local_paths() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let (variable, app_dir) = if cfg!(windows) {
+        ("LOCALAPPDATA", "Angelos")
+    } else {
+        ("XDG_DATA_HOME", "angelos")
+    };
+    let data = fixture.path().join(app_dir);
+    let home = data.join("accounts").join("sender");
+    fs::create_dir_all(&home)?;
+    fs::write(home.join("account.json"), json!({"name": "Sender", "home": home, "provider": "codex"}).to_string())?;
+    let backend = uuid::Uuid::new_v4();
+    let frontend = uuid::Uuid::new_v4();
+    let chat = uuid::Uuid::new_v4();
+    fs::write(data.join("projects.json"), json!({
+        "version": 1,
+        "projects": [
+            {"id": backend, "name": "Backend", "primary_checkout": "/private/backend", "common_dir": "/private/backend/.git"},
+            {"id": frontend, "name": "Frontend", "primary_checkout": "/private/frontend", "common_dir": "/private/frontend/.git"}
+        ]
+    }).to_string())?;
+    fs::write(data.join("project-sessions.json"), json!({
+        "selected_project": backend,
+        "projects": {(backend.to_string()): {
+            "chats": {(chat.to_string()): {"account": "sender", "enabled": true}},
+            "tabs": []
+        }}
+    }).to_string())?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(variable, fixture.path())
+        .env("ANGELOS_AGENT", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    writeln!(input, "{}", json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "list_projects", "arguments": {"query": "BACK"}}
+    }))?;
+    writeln!(input, "{}", json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "list_agents", "arguments": {"project_id": backend}}
+    }))?;
+    drop(input);
+    let output = child.wait_with_output()?;
+    assert!(output.status.success());
+    let stdout = std::str::from_utf8(&output.stdout)?;
+    let mut lines = stdout.lines();
+    let response: Value = serde_json::from_str(lines.next().unwrap())?;
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let rows: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(rows, json!([{"project_id": backend, "name": "Backend", "chat_count": 1}]));
+    let response: Value = serde_json::from_str(lines.next().unwrap())?;
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let rows: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["chat_id"], json!(chat));
+    assert_eq!(rows[0]["project_id"], json!(backend));
+    assert_eq!(rows[0]["available"], false);
+    Ok(())
+}
+
+#[test]
 fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::error::Error>> {
     check_delegation("codex")
 }

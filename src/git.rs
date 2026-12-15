@@ -912,6 +912,26 @@ mod tests {
     }
 
     #[test]
+    fn project_chat_checkouts_are_private_and_reused_on_retry() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let project = fixture_project(fixture.path())?;
+        let chat = uuid::Uuid::new_v4();
+        let first = project.ensure_chat_checkout(&data, chat)?;
+        let second = project.ensure_chat_checkout(&data, uuid::Uuid::new_v4())?;
+        let retried = project.ensure_chat_checkout(&data, chat)?;
+        assert_eq!(first.id, chat);
+        assert_eq!(retried.path, first.path);
+        assert_ne!(first.path, second.path);
+        assert_ne!(first.branch, second.branch);
+        assert!(first.path.starts_with(data.canonicalize()?));
+        std::fs::write(first.path.join("draft.txt"), "private edit")?;
+        assert!(!second.path.join("draft.txt").exists());
+        assert!(!project.primary_checkout.join("draft.txt").exists());
+        Ok(())
+    }
+
+    #[test]
     fn reviewed_stage_rejects_a_new_file_and_detects_binary_content() -> io::Result<()> {
         let fixture = tempfile::tempdir()?;
         let data = fixture.path().join("data");

@@ -186,6 +186,17 @@ impl Project {
         base: Option<&str>,
         name: Option<&str>,
     ) -> io::Result<CheckoutCreation> {
+        self.plan_checkout(data, Uuid::new_v4(), branch, base, name)
+    }
+
+    fn plan_checkout(
+        &self,
+        data: &Path,
+        id: Uuid,
+        branch: &str,
+        base: Option<&str>,
+        name: Option<&str>,
+    ) -> io::Result<CheckoutCreation> {
         let state = self.checkout_state(data);
         let root = self
             .preferences
@@ -194,7 +205,6 @@ impl Project {
             .map_or_else(|| state.clone(), |root| root.join(self.id.to_string()));
         let repo = self.repository()?;
         let head = repo.resolve_creation(branch, base)?;
-        let id = Uuid::new_v4();
         let root = canonical_destination(&root)?;
         let workspace = ManagedCheckout {
             id,
@@ -214,6 +224,44 @@ impl Project {
             base: base.map(str::to_owned),
             workspace,
         })
+    }
+
+    /// Reserve a stable managed checkout for the chat, including when a launch
+    /// is retried after Git succeeded but the chat state was not yet saved.
+    #[cfg(test)]
+    pub(crate) fn ensure_chat_checkout(&self, data: &Path, chat: Uuid) -> io::Result<ManagedCheckout> {
+        let state = self.checkout_state(data);
+        crate::platform::create_data_dir(&state)?;
+        let _reservation = lock_file(&state.join(format!("chat-{chat}.lock")))?;
+        let branch = format!("angelos/chat/{chat}");
+        match ManagedCheckout::load(&state, chat) {
+            Ok(mut checkout) => {
+                let _lock = lock_file(&state.join("create.lock"))?;
+                self.reconcile_checkout(&state, &mut checkout)?;
+                if checkout.phase != CheckoutPhase::Ready
+                    || checkout.branch != format!("refs/heads/{branch}")
+                {
+                    return Err(crate::i18n::io_message(
+                        io::ErrorKind::Other,
+                        "workspaceCheckoutRecordNeedsReview",
+                    ));
+                }
+                self.resolve_checkout(&checkout.path)?;
+                Ok(checkout)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let plan = self.plan_checkout(
+                    data,
+                    chat,
+                    &branch,
+                    Some(self.preferences.base.as_deref().unwrap_or("HEAD")),
+                    None,
+                )?;
+                self.create_reviewed_checkout(data, plan)?;
+                ManagedCheckout::load(&state, chat)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn create_reviewed_checkout(
@@ -309,6 +357,10 @@ impl Project {
 
     fn checkout_state(&self, data: &Path) -> PathBuf {
         data.join("worktrees").join(self.id.to_string())
+    }
+
+    pub(crate) fn managed_checkout(&self, data: &Path, id: Uuid) -> io::Result<ManagedCheckout> {
+        ManagedCheckout::load(&self.checkout_state(data), id)
     }
 
     pub(crate) fn recovery_list(&self, data: &Path) -> io::Result<Vec<ManagedCheckout>> {
