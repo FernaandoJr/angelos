@@ -379,8 +379,44 @@ fn message_id() -> io::Result<String> {
 #[cfg(test)]
 #[test]
 fn usage_retries_only_the_read_after_a_gateway_timeout() -> io::Result<()> {
+    with_test_relay(
+        &[
+            ("GET /usage", "504 Gateway Timeout", ""),
+            ("GET /usage", "200 OK", r#"{"conversation":"ses_fixture","total":{"input":5,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}"#),
+        ],
+        |target| {
+            let observation = target.read_usage()?;
+            assert_eq!(observation.conversation, "ses_fixture");
+            assert_eq!(observation.total.expect("usage counter").input, 5);
+            Ok(())
+        },
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn delegation_retries_reply_read_without_resubmitting() -> io::Result<()> {
+    with_test_relay(
+        &[
+            ("GET /conversation", "200 OK", r#"{"conversation":"ses_fixture"}"#),
+            ("POST /submit", "202 Accepted", ""),
+            ("GET /reply?", "504 Gateway Timeout", ""),
+            ("GET /reply?", "200 OK", r#"["fixture response"]"#),
+        ],
+        |target| {
+            assert_eq!(Box::new(target).send("sender", "test message", None)?, ["fixture response"]);
+            Ok(())
+        },
+    )
+}
+
+#[cfg(test)]
+fn with_test_relay(
+    responses: &'static [(&str, &str, &str)],
+    exercise: impl FnOnce(Target) -> io::Result<()>,
+) -> io::Result<()> {
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Write},
         net::{Ipv4Addr, TcpListener},
     };
 
@@ -403,26 +439,31 @@ fn usage_retries_only_the_read_after_a_gateway_timeout() -> io::Result<()> {
             .timeout(Duration::from_secs(2))
             .build()
             .map_err(io::Error::other)?,
-        conversation: String::new(),
+        conversation: "ses_fixture".into(),
     };
     let relay = thread::spawn(move || -> io::Result<()> {
-        for (status, body) in [
-            ("504 Gateway Timeout", ""),
-            (
-                "200 OK",
-                r#"{"conversation":"ses_fixture","total":{"input":5,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}"#,
-            ),
-        ] {
+        for &(path, status, body) in responses {
             let (mut socket, _) = listener.accept()?;
             socket.set_read_timeout(Some(Duration::from_secs(2)))?;
             let mut request = BufReader::new(&socket);
             let mut line = String::new();
             request.read_line(&mut line)?;
-            assert_eq!(line.trim_end(), "GET /usage HTTP/1.1");
-            while !line.trim().is_empty() {
+            assert!(line.starts_with(path), "{line}");
+            let mut body_len = 0;
+            loop {
                 line.clear();
                 request.read_line(&mut line)?;
+                let line = line.trim();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((key, value)) = line.split_once(':')
+                    && key.eq_ignore_ascii_case("content-length")
+                {
+                    body_len = value.trim().parse().map_err(io::Error::other)?;
+                }
             }
+            request.read_exact(&mut vec![0; body_len])?;
             write!(
                 socket,
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -431,9 +472,7 @@ fn usage_retries_only_the_read_after_a_gateway_timeout() -> io::Result<()> {
         }
         Ok(())
     });
-    let observation = target.read_usage()?;
-    assert_eq!(observation.conversation, "ses_fixture");
-    assert_eq!(observation.total.expect("usage counter").input, 5);
+    exercise(target)?;
     relay.join().expect("fixture relay")?;
     Ok(())
 }
