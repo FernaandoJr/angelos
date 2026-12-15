@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Improved
+
+- **Window layout.** Session tabs share the title bar with the window controls. Use the history arrows to revisit open tabs and the title-bar button to toggle source control.
+
 ### Fixed
 
 - **Terminal background.** A full-screen terminal's background fills the panel, including the padding around the grid.

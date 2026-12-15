@@ -778,3 +778,5 @@ projectHiddenMarker = Nascosto
 projectSidebar = Barra laterale
 projectAvatarRequiresGithub = Configura un remoto origin su GitHub per usare il suo avatar.
 removeProjectChatDetail = Rimuovere questa chat dal progetto? Account, conversazione e file saranno conservati.
+navigationBack = Indietro
+navigationForward = Avanti

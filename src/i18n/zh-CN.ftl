@@ -766,3 +766,5 @@ projectHiddenMarker = 已隐藏
 projectSidebar = 侧栏
 projectAvatarRequiresGithub = 配置 GitHub 的 origin 远程仓库后即可使用所有者的头像。
 removeProjectChatDetail = 从项目中移除此对话？账号、对话记录和文件将保留。
+navigationBack = 后退
+navigationForward = 前进

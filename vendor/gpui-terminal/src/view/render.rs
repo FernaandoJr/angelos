@@ -142,6 +142,13 @@ impl<T: Transport> Render for TerminalView<T> {
     }
 }
 
+impl<T: Transport> TerminalView<T> {
+    /// The solid background used around the terminal grid.
+    pub fn background(&self) -> u32 {
+        self.terminal.with_grid(|grid| viewport_background(grid, &self.style.palette))
+    }
+}
+
 /// Full-screen programs may paint the entire grid with an explicit fill.
 /// Extend a uniform fill at the corners to the padding and fractional cells.
 fn viewport_background(grid: &Grid, colors: &TerminalPalette) -> u32 {

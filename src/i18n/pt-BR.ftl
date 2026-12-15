@@ -778,3 +778,5 @@ projectHiddenMarker = Oculto
 projectSidebar = Barra lateral
 projectAvatarRequiresGithub = Configure o remoto origin no GitHub para usar o avatar do dono do repositório.
 removeProjectChatDetail = Excluir este chat do projeto? A conta do provedor, a conversa salva e os arquivos da worktree serão preservados.
+navigationBack = Voltar
+navigationForward = Avançar

@@ -91,7 +91,7 @@ impl Render for Workspace {
                 .size_full()
                 .bg(rgb(colors(cx).chrome))
                 .text_color(rgb(colors(cx).text))
-                .child(self.title_bar(cx, ))
+                .child(self.title_bar(window, compact, cx))
                 .child(
                     div().flex().flex_1().min_h_0().child(self.app_rail(compact, cx)).child(
                         div().flex().flex_col().flex_1().min_w_0().min_h_0()
@@ -178,7 +178,6 @@ impl Render for Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(self.tab_bar(window, cx))
                     .children(self.error.iter().filter(|_| !self.project_dialog_open).map(
                         |error| {
                             div()
@@ -198,15 +197,14 @@ impl Render for Workspace {
             )
             .when(self.git_preview.is_some(), |root| {
                 root.child(self.git_sidebar(compact, cx))
-            })
-            .child(self.git_rail(cx));
+            });
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(rgb(colors(cx).chrome))
             .text_color(rgb(colors(cx).text))
-            .child(self.title_bar(cx, ))
+            .child(self.title_bar(window, compact, cx))
             .child(div().flex_1().min_h_0().child(workspace))
             .child(self.status_bar(cx))
             .into_any_element()
@@ -297,8 +295,15 @@ impl Workspace {
             )
     }
 
-    fn title_bar(&self, cx: &App) -> TitleBar {
-        TitleBar::new()
+    fn title_bar(&self, window: &Window, compact: bool, cx: &Context<Self>) -> Div {
+        let language = Language::resolve(self.layout.language);
+        let sidebar_width = crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.));
+        let tab_start = if compact || self.settings_page.is_some() {
+            RAIL_WIDTH
+        } else {
+            rems(RAIL_WIDTH.0 + sidebar_width.0) + crate::theme::ui_rem(4.)
+        };
+        let title_bar = TitleBar::new()
             .on_close_window(|_, window, cx| {
                 #[cfg(windows)]
                 if crate::tray::hide_on_close(window, cx) {
@@ -307,23 +312,60 @@ impl Workspace {
                 window.remove_window();
             })
             .flex_shrink_0()
+            .when(!cfg!(target_os = "macos"), |bar| bar.pl_0())
             .bg(rgb(colors(cx).chrome))
-            .border_color(rgb(colors(cx).border))
+            .border_b_0()
             .child(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .flex_1()
+                    .w(px(0.))
+                    .min_w_0()
                     .h_full()
-                    .px_2()
-                    .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(16.)))
                     .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Angelos"),
-                    ),
-            )
+                        div().w(RAIL_WIDTH).h_full().flex_shrink_0().flex()
+                            .items_center().justify_center()
+                            .border_r_1().border_color(rgb(colors(cx).border))
+                            .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(16.))),
+                    )
+                    .when(self.settings_page.is_none(), |bar| {
+                        bar.when(!compact, |bar| {
+                            bar.child(
+                                div()
+                                    .w(sidebar_width)
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .border_r_1().border_color(rgb(colors(cx).border))
+                                    .px_2()
+                                    .children([
+                                        (false, LucideIcon::ArrowLeft, message!(language, "navigationBack")),
+                                        (true, LucideIcon::ArrowRight, message!(language, "navigationForward")),
+                                    ].into_iter().map(|(forward, icon, label)| {
+                                        div().occlude().child(
+                                            icon_control(("tab-history", usize::from(forward)), icon, label.clone())
+                                                .tooltip(label)
+                                                .disabled(self.tab_history_index(forward).is_none())
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.navigate_tab_history(forward, window, cx);
+                                                })),
+                                        )
+                                    })),
+                            ).child(div().w(crate::theme::ui_rem(4.)).flex_shrink_0())
+                        })
+                        .child(self.tab_bar(window, cx))
+                        .child(div().w(crate::theme::ui_rem(32.)).h_full().flex_shrink_0())
+                        .child(div().flex_shrink_0().occlude().child(self.git_toggle(cx)))
+                    }),
+            );
+        div().relative().flex_shrink_0().child(title_bar).child(
+            div().absolute().left(tab_start).right_0().bottom_0()
+                .h(px(1.)).bg(rgb(colors(cx).border)),
+        )
     }
 
     pub(crate) fn local_profile_avatar(&self, cx: &App, size: Rems) -> Div {
@@ -489,12 +531,13 @@ impl Workspace {
             )
     }
 
-    fn git_rail(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn git_toggle(&self, cx: &Context<Self>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        navigation_rail(cx, "git-rail")
-            .border_l_1()
-            .child(
-                rail_button("rail-git", LucideIcon::GitBranch, crate::i18n::message!(language, "sourceControl"))
+        icon_control(
+            "toggle-git-panel",
+            if self.git_preview.is_some() { LucideIcon::PanelRightClose } else { LucideIcon::PanelRightOpen },
+            message!(language, "sourceControl"),
+        )
                     .selected(self.git_preview.is_some())
                     .tooltip(if self.selected_project.is_some() {
                         crate::i18n::message!(language, "sourceControl")
@@ -513,8 +556,7 @@ impl Workspace {
                             let path = project.current_checkout(path).to_owned();
                             this.inspect_checkout(project, path, window, cx);
                         }
-                    })),
-            )
+                    }))
     }
 
     fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1121,15 +1163,17 @@ impl Workspace {
         let title_width = TITLE_WIDTH.to_pixels(window.rem_size());
         div()
             .id("session-tabs")
-            .h(crate::theme::ui_rem(46.))
+            .h_full()
+            .flex_1()
+            .w(px(0.))
+            .min_w_0()
             .overflow_x_scroll()
             .flex()
             .items_center()
             .gap_1()
-            .px_2()
+            .pr_2()
+            .pt(crate::theme::ui_rem(4.))
             .bg(rgb(colors(cx).chrome))
-            .border_b_1()
-            .border_color(rgb(colors(cx).border))
             .children(self.visible_tabs().filter_map(|tab| {
                 let (id, name, account) = match tab {
                     Tab::ProjectChat { project, chat } => {
@@ -1208,7 +1252,7 @@ impl Workspace {
                                 ),
                     );
                 Some(
-                    ListItem::new((ElementId::from("select-tab"), id.clone()))
+                    div().occlude().flex_shrink_0().child(ListItem::new((ElementId::from("select-tab"), id.clone()))
                         .group(TAB_GROUP)
                         .accessibility_label(name.clone())
                         .when(truncated, |item| {
@@ -1226,13 +1270,13 @@ impl Workspace {
                         .child(content)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.activate(select.clone(), window, cx)
-                        })),
+                        }))),
                 )
             }))
             .child(
-                icon_control("add-terminal", LucideIcon::Plus, crate::i18n::message!(language, "openTerminal"))
+                div().occlude().flex_shrink_0().child(icon_control("add-terminal", LucideIcon::Plus, crate::i18n::message!(language, "openTerminal"))
                     .tooltip(crate::i18n::message!(language, "openTerminal"))
-                    .on_click(cx.listener(|this, _, window, cx| this.terminal_tab(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.terminal_tab(window, cx)))),
             )
     }
 
@@ -1260,35 +1304,30 @@ impl Workspace {
         let vertical = split.is_some_and(|split| split.direction == SplitDirection::Down);
         let expanded = split.and_then(|split| split.expanded);
         let ratio = split.map_or(0.5, |split| split.ratio);
+        let controls = |terminal: Option<&Entity<crate::workspace::Terminal>>| {
+            let terminal = terminal.cloned();
+            let fallback = colors(cx).canvas;
+            div()
+                .absolute()
+                .top(spacing::CONTROL_INSET)
+                .right(spacing::CONTROL_INSET)
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .occlude()
+                .child(
+                    canvas(|_, _, _| (), move |bounds, _, window, cx| {
+                        let background = terminal.as_ref()
+                            .map_or(fallback, |view| view.read(cx).background());
+                        window.paint_quad(fill(bounds, rgb(background)).corner_radii(px(4.)));
+                    }).absolute().size_full(),
+                )
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .border_b_1()
-                    .border_color(rgb(colors(cx).border))
-                    .p(spacing::CONTROL_INSET)
-                    .when(main.is_some() || split.is_some(), |bar| {
-                        bar.child(self.terminal_search(cx))
-                    })
-                    .when(split.is_none(), |bar| {
-                        bar.child(
-                            icon_control(
-                                "open-split-terminal",
-                                LucideIcon::PanelRightOpen,
-                                crate::i18n::message!(language, "splitTerminalRight"),
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.open_split_terminal(SplitDirection::Right, window, cx)
-                                },
-                            )),
-                        )
-                    }),
-            )
             .child(
                 div()
                     .size_full()
@@ -1324,6 +1363,7 @@ impl Workspace {
                     .when(expanded != Some(true), |row| {
                         row.child(
                             div()
+                                .relative()
                                 .min_w_0()
                                 .min_h_0()
                                 .overflow_hidden()
@@ -1333,7 +1373,25 @@ impl Workspace {
                                         .when(!vertical, |pane| pane.w(relative(ratio)))
                                 })
                                 .when(split.is_none() || expanded.is_some(), |pane| pane.flex_1())
-                                .child(content),
+                                .child(content)
+                                .when(main.is_some() || split.is_none(), |pane| {
+                                    pane.child(
+                                        controls(main)
+                                            .when(main.is_some(), |bar| bar.child(self.terminal_search(cx)))
+                                            .when(split.is_none(), |bar| {
+                                                bar.child(
+                                                    icon_control(
+                                                        "open-split-terminal",
+                                                        LucideIcon::Rows2,
+                                                        message!(language, "splitTerminalRight"),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.open_split_terminal(SplitDirection::Right, window, cx);
+                                                    })),
+                                                )
+                                            }),
+                                    )
+                                }),
                         )
                     })
                     .when_some(split.filter(|_| expanded != Some(false)), |row, split| {
@@ -1358,27 +1416,28 @@ impl Workspace {
                         })
                         .child(
                             div()
+                                .relative()
                                 .flex_1()
                                 .min_w_0()
                                 .min_h_0()
                                 .overflow_hidden()
-                                .flex()
-                                .flex_col()
+                                .child(self.terminal_surface(view))
                                 .child(
-                                    div().flex().justify_end().flex_shrink_0().px_2().child(
-                                        icon_control(
-                                            "close-split-terminal",
-                                            LucideIcon::X,
-                                            crate::i18n::message!(language, "closeSplitTerminal"),
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.close_split_terminal(window, cx)
-                                            }),
+                                    controls(Some(view))
+                                        .when(main.is_none() || expanded == Some(true), |bar| {
+                                            bar.child(self.terminal_search(cx))
+                                        })
+                                        .child(
+                                            icon_control(
+                                                "close-split-terminal",
+                                                LucideIcon::X,
+                                                message!(language, "closeSplitTerminal"),
+                                            )
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.close_split_terminal(window, cx);
+                                            })),
                                         ),
-                                    ),
-                                )
-                                .child(div().flex_1().min_h_0().child(self.terminal_surface(view))),
+                                ),
                         )
                     }),
             )
