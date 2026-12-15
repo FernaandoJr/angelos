@@ -87,6 +87,7 @@ actions!(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Tab {
     Agent(AccountId),
+    ProjectChat { project: Uuid, chat: Uuid },
     Terminal(Uuid),
 }
 
@@ -163,6 +164,8 @@ pub(crate) struct Workspace {
     pub(crate) git_diff_file: Option<PathBuf>,
     pub(crate) git_commit_message: Entity<InputState>,
     pub(crate) projects: Vec<crate::projects::Project>,
+    pub(crate) project_agents: std::collections::HashMap<Uuid, AgentState>,
+    project_chat_paths: std::collections::HashMap<Uuid, PathBuf>,
     pub(crate) project_sessions: Option<crate::project_sessions::ProjectSessions>,
     pub(crate) worktree_branch: Entity<InputState>,
     pub(crate) worktree_name: Entity<InputState>,
@@ -352,12 +355,8 @@ impl Workspace {
             });
             layout.active = layout.active.filter(|id| layout.tabs.contains(id));
         }
-        let tabs: Vec<_> = layout.tabs.iter().cloned().map(Tab::Agent).collect();
-        let active = layout
-            .active
-            .clone()
-            .map(Tab::Agent)
-            .or_else(|| tabs.first().cloned());
+        let tabs = Vec::new();
+        let active = None;
         let projects = crate::projects::list().unwrap_or_else(|error| {
             diagnostics::event(
                 "projects.load.failed",
@@ -429,6 +428,8 @@ impl Workspace {
                 project_checkouts: Default::default(),
                 projects,
                 project_sessions,
+                project_agents: Default::default(),
+                project_chat_paths: Default::default(),
                 focus: cx.focus_handle(),
                 settings_page: None,
                 terminal_font_picker: None,
@@ -610,9 +611,6 @@ impl Workspace {
                     this.refresh_git_preview(project, path, None, window, cx);
                 }
             }
-            for id in this.layout.tabs.clone() {
-                this.start_agent(&id, window, cx);
-            }
             for (index, home) in homes.iter().enumerate() {
                 let provider = this
                     .accounts
@@ -635,7 +633,7 @@ impl Workspace {
                 let active = this.visible_tabs().next().cloned();
                 this.active = active;
             }
-            this.restore_checkout_terminals(window, cx);
+            this.restore_project_tabs(window, cx);
             if this.active.is_none() {
                 this.focus.focus(window, cx);
             }
@@ -721,7 +719,7 @@ impl Workspace {
     }
 
     pub(crate) fn has_active_agent_turns(&self) -> bool {
-        self.agents.values().any(|state| matches!(
+        self.agents.values().chain(self.project_agents.values()).any(|state| matches!(
             state,
             AgentState::Ready { live, .. } if live.turn_status() == live::TurnStatus::Working
         ))
@@ -733,7 +731,7 @@ impl Workspace {
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                 if this.update_in(cx, |this, _, cx| {
                     let mut changed = false;
-                    for state in this.agents.values_mut() {
+                    for state in this.agents.values_mut().chain(this.project_agents.values_mut()) {
                         if let AgentState::Ready { live, turn_status, .. } = state {
                             let latest = live.turn_status();
                             changed |= *turn_status != latest;
@@ -758,11 +756,13 @@ impl Workspace {
                     this.tabs
                         .iter()
                         .filter_map(|tab| {
-                            let Tab::Agent(id) = tab else { return None };
-                            let AgentState::Ready { terminal, live, .. } = this.agents.get(id)? else {
-                                return None;
-                            };
-                            Some((id.clone(), terminal.entity_id(), live.conversation_title_source()?))
+                            let state = match tab {
+                                Tab::Agent(id) => this.agents.get(id),
+                                Tab::ProjectChat { chat, .. } => this.project_agents.get(chat),
+                                Tab::Terminal(_) => None,
+                            }?;
+                            let AgentState::Ready { terminal, live, .. } = state else { return None };
+                            Some((tab.clone(), terminal.entity_id(), live.conversation_title_source()?))
                         })
                         .collect::<Vec<_>>()
                 }) else {
@@ -782,9 +782,13 @@ impl Workspace {
                 }).await;
                 cached = next;
                 let _ = this.update_in(cx, |this, _, cx| {
-                    for (id, entity, title) in titles {
-                        if let Some(AgentState::Ready { terminal, conversation_title, .. }) =
-                            this.agents.get_mut(&id)
+                    for (tab, entity, title) in titles {
+                        let state = match &tab {
+                            Tab::Agent(id) => this.agents.get_mut(id),
+                            Tab::ProjectChat { chat, .. } => this.project_agents.get_mut(chat),
+                            Tab::Terminal(_) => None,
+                        };
+                        if let Some(AgentState::Ready { terminal, conversation_title, .. }) = state
                             && terminal.entity_id() == entity
                             && *conversation_title != title
                         {
@@ -1156,13 +1160,13 @@ impl Workspace {
             .iter()
             .filter_map(|tab| match tab {
                 Tab::Agent(id) => Some(id.clone()),
-                Tab::Terminal(_) => None,
+                Tab::Terminal(_) | Tab::ProjectChat { .. } => None,
             })
             .collect();
         self.layout.active = match &self.active {
             Some(Tab::Agent(id)) => Some(id.clone()),
             Some(Tab::Terminal(_)) => self.layout.active.clone(),
-            None => None,
+            Some(Tab::ProjectChat { .. }) | None => None,
         };
         accounts::save_workspace(&self.layout)
     }
@@ -1184,6 +1188,18 @@ impl Workspace {
         self.terminal_find_target = None;
         self.terminal_match = None;
         self.active = Some(tab.clone());
+        if let Tab::ProjectChat { project, chat } = &tab {
+            self.selected_project = Some(*project);
+            self.expanded_projects.insert(*project);
+            self.edit_project_sessions(|state| {
+                if let Some(session) = state.projects.get_mut(project) {
+                    session.open_chat(*chat);
+                }
+            });
+            if !self.project_agents.contains_key(chat) {
+                self.start_project_chat(*project, *chat, window, cx);
+            }
+        }
         self.sync_active_checkout(window, cx);
         self.active_project_tabs.insert(self.selected_project, tab.clone());
         if let Tab::Terminal(id) = &tab
@@ -1196,17 +1212,7 @@ impl Workspace {
                 }
             });
         }
-        let terminal = match &tab {
-            Tab::Agent(id) => match self.agents.get(id) {
-                Some(AgentState::Ready { terminal, .. }) => Some(terminal),
-                _ => None,
-            },
-            Tab::Terminal(id) => self
-                .terminals
-                .iter()
-                .find(|row| row.0 == *id)
-                .and_then(|row| row.2.as_ref().ok()),
-        };
+        let terminal = self.main_terminal(&tab);
         if let Some(terminal) = terminal {
             terminal.focus_handle(cx).focus(window, cx);
         } else {
@@ -1222,6 +1228,7 @@ impl Workspace {
 
     fn tab_checkout(&self, tab: &Tab) -> Option<(Uuid, &std::path::Path)> {
         match tab {
+            Tab::ProjectChat { project, chat } => self.project_chat_paths.get(chat).map(|path| (*project, path.as_path())),
             Tab::Terminal(id) => self
                 .terminal_checkout_guards
                 .get(id)
@@ -1242,12 +1249,22 @@ impl Workspace {
 
     pub(crate) fn visible_tabs(&self) -> impl Iterator<Item = &Tab> {
         self.tabs.iter().filter(|tab| {
-            self.tab_checkout(tab).map(|(id, _)| id) == self.selected_project
+            let project = match tab {
+                Tab::ProjectChat { project, .. } => Some(*project),
+                _ => self.tab_checkout(tab).map(|(id, _)| id),
+            };
+            project == self.selected_project
         })
     }
 
     fn sync_active_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let binding = self.active.as_ref().and_then(|tab| self.tab_checkout(tab));
+        if matches!(self.active, Some(Tab::ProjectChat { .. })) && binding.is_none() {
+            self.layout.selected_checkout = None;
+            self.git_preview = None;
+            self.git_diff_file = None;
+            return;
+        }
         if self.active.is_none() {
             self.layout.selected_checkout = None;
             self.git_preview = None;
@@ -1284,6 +1301,109 @@ impl Workspace {
             }
         } else {
             self.layout.selected_checkout = Some(path);
+        }
+    }
+
+    pub(crate) fn project_chat_account(&self, project: Uuid, chat: Uuid) -> Option<&Account> {
+        let binding = self.project_sessions.as_ref()?.projects.get(&project)?.chats.get(&chat)?;
+        if !binding.enabled || self.deleting_provider_account.as_ref() == Some(&binding.account) {
+            return None;
+        }
+        self.agent(&binding.account)
+    }
+
+    pub(crate) fn open_project_chat(&mut self, project: Uuid, chat: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_chat_account(project, chat).is_none() {
+            return;
+        }
+        let tab = Tab::ProjectChat { project, chat };
+        if !self.tabs.contains(&tab) {
+            self.tabs.push(tab.clone());
+        }
+        self.activate(tab, window, cx);
+    }
+
+    pub(crate) fn start_project_chat(&mut self, project: Uuid, chat: Uuid, window: &Window, cx: &mut Context<Self>) {
+        if self.archive_busy || matches!(self.project_agents.get(&chat), Some(AgentState::Starting { .. } | AgentState::Ready { .. })) {
+            return;
+        }
+        let Some(account) = self.project_chat_account(project, chat).cloned() else {
+            return;
+        };
+        let Some(repository) = self.projects.iter().find(|entry| entry.id == project).cloned() else {
+            return;
+        };
+        let repository = repository.with_defaults(&self.layout.project_defaults);
+        let binding = self.project_sessions.as_ref().unwrap().projects[&project].chats[&chat].clone();
+        let permissions = self.layout.agent_permission_mode;
+        let tab = Tab::ProjectChat { project, chat };
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                let data = crate::platform::data_dir()?;
+                let guard = repository.session_guard(&data)?;
+                let worktree = match binding.worktree {
+                    Some(id) => repository.managed_checkout(&data, id)?,
+                    None => repository.ensure_chat_checkout(&data, chat)?,
+                };
+                let path = repository.resolve_checkout(&worktree.path)?;
+                let previous = repository.previous_checkout_paths(&path);
+                let mut live = start_agent(&account, binding.thread.as_deref(), Some((&path, chat, previous)), permissions)?;
+                live.hold_checkout(guard);
+                Ok::<_, io::Error>((worktree.id, path, live))
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !this.projects.iter().any(|entry| entry.id == project) {
+                    this.stop_project_chat(chat, cx);
+                    cx.background_spawn(async move { drop(result) }).detach();
+                    return;
+                }
+                let state = match result {
+                    Ok((worktree, path, live)) => {
+                        this.edit_project_sessions(|state| {
+                            if let Some(binding) = state.projects.get_mut(&project).and_then(|session| session.chats.get_mut(&chat)) {
+                                binding.worktree = Some(worktree);
+                            }
+                        });
+                        this.project_chat_paths.insert(chat, path);
+                        match terminal(live.terminal(), this.terminal_view_style(cx), live.prompt_input(), cx) {
+                            Ok(terminal) => {
+                                if this.active.as_ref() == Some(&tab) && this.settings_page.is_none() {
+                                    this.sync_active_checkout(window, cx);
+                                    terminal.focus_handle(cx).focus(window, cx);
+                                }
+                                let subscription = cx.subscribe_in(&terminal, window, move |this, _, event, _, cx| {
+                                    if matches!(event, TerminalEvent::Exited(_)) {
+                                        this.stop_project_chat(chat, cx);
+                                        let name = crate::i18n::message!(crate::i18n::Language::resolve(this.layout.language), "genericAgent");
+                                        this.project_agents.insert(chat, AgentState::Failed(UiError::with_arg("agentSessionEnded", "name", name)));
+                                        cx.notify();
+                                    }
+                                });
+                                AgentState::Ready {
+                                    terminal,
+                                    turn_status: live.turn_status(),
+                                    live,
+                                    conversation_title: None,
+                                    _subscription: subscription,
+                                }
+                            }
+                            Err(error) => AgentState::Failed(error),
+                        }
+                    }
+                    Err(error) => AgentState::Failed(error.into()),
+                };
+                this.project_agents.insert(chat, state);
+                cx.notify();
+            });
+        });
+        self.project_agents.insert(chat, AgentState::Starting { _task: task });
+        cx.notify();
+    }
+
+    fn stop_project_chat(&mut self, chat: Uuid, cx: &mut Context<Self>) {
+        self.project_chat_paths.remove(&chat);
+        if let Some(AgentState::Ready { live, .. }) = self.project_agents.remove(&chat) {
+            cx.background_spawn(async move { drop(live) }).detach();
         }
     }
 
@@ -1459,6 +1579,18 @@ impl Workspace {
         self.tabs.remove(index);
         self.active_project_tabs.retain(|_, active| active != &tab);
         self.split_terminals.retain(|split| split.owner != tab);
+        if let Tab::ProjectChat { project, chat } = &tab {
+            self.edit_project_sessions(|state| {
+                if let Some(session) = state.projects.get_mut(project)
+                    && let Some(id) = session.tabs.iter().find_map(|tab| {
+                        (tab.content == crate::project_sessions::ProjectTabContent::Chat { chat: *chat }).then_some(tab.id)
+                    })
+                {
+                    session.close_tab(id);
+                }
+            });
+            self.stop_project_chat(*chat, cx);
+        }
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
             if let Some(terminal) = self.terminal_checkout_guards.remove(&id) {
@@ -1576,6 +1708,10 @@ impl Workspace {
 
     pub(crate) fn main_terminal(&self, tab: &Tab) -> Option<&Entity<Terminal>> {
         match tab {
+            Tab::ProjectChat { chat, .. } => match self.project_agents.get(chat) {
+                Some(AgentState::Ready { terminal, .. }) => Some(terminal),
+                _ => None,
+            },
             Tab::Agent(id) => match self.agents.get(id) {
                 Some(AgentState::Ready { terminal, .. }) => Some(terminal),
                 _ => None,
@@ -2219,16 +2355,22 @@ impl Workspace {
         &mut self,
         project: Uuid,
         account: AccountId,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.projects.iter().any(|entry| entry.id == project) || self.agent(&account).is_none() {
             return;
         }
+        let enabled = self.project_sessions.as_ref()
+            .and_then(|state| state.projects.get(&project))
+            .and_then(|session| session.chats.iter().find_map(|(id, chat)| {
+                (chat.account == account && chat.enabled).then_some(*id)
+            }));
+        if let Some(chat) = enabled {
+            self.close(Tab::ProjectChat { project, chat }, window, cx);
+        }
         self.edit_project_sessions(|state| {
             let session = state.projects.entry(project).or_default();
-            let enabled = session.chats.iter().find_map(|(id, chat)| {
-                (chat.account == account && chat.enabled).then_some(*id)
-            });
             if let Some(id) = enabled {
                 session.disable_chat(id);
             } else {
@@ -2720,7 +2862,7 @@ impl Workspace {
         }
         if restore.is_none()
             && (!self.terminals.is_empty()
-                || self.agents.values().any(|agent| {
+                || self.agents.values().chain(self.project_agents.values()).any(|agent| {
                     matches!(
                         agent,
                         AgentState::Starting { .. } | AgentState::Ready { .. }
@@ -3101,60 +3243,76 @@ impl Workspace {
         });
     }
 
-    fn restore_checkout_terminals(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn restore_project_tabs(&mut self, window: &Window, cx: &mut Context<Self>) {
         use crate::project_sessions::ProjectTabContent;
+
         let Some(state) = &self.project_sessions else {
             return;
         };
-        let terminals: Vec<_> = self.projects.iter().flat_map(|project| {
+        let descriptors: Vec<_> = self.projects.iter().flat_map(|project| {
             state.projects.get(&project.id).into_iter().flat_map(move |session| {
-                session.tabs.iter().filter_map(move |tab| match &tab.content {
-                    ProjectTabContent::Terminal { worktree, checkout } => {
-                        Some((project.clone(), tab.id, *worktree, checkout.clone()))
-                    }
-                    ProjectTabContent::Chat { .. } => None,
-                })
+                session.tabs.iter().cloned().map(move |tab| (project.clone(), tab))
             })
         }).collect();
 
-        if terminals.is_empty() {
+        if descriptors.is_empty() {
             return;
         }
         cx.spawn_in(window, async move |this, cx| {
             let results = cx.background_spawn(async move {
-                terminals.into_iter().map(|(project, id, worktree, checkout)| {
-                    let mut checkout = checkout.unwrap_or_else(|| project.primary_checkout.clone());
-                    let result = (|| {
-                        let data = crate::platform::data_dir()?;
-                        let guard = project.session_guard(&data)?;
-                        if let Some(id) = worktree {
-                            checkout = project.managed_checkout(&data, id)?.path;
+                descriptors.into_iter().map(|(project, tab)| {
+                    let terminal = match &tab.content {
+                        ProjectTabContent::Terminal { worktree, checkout } => {
+                            let mut checkout = checkout.clone().unwrap_or_else(|| project.primary_checkout.clone());
+                            let result = (|| {
+                                let data = crate::platform::data_dir()?;
+                                let guard = project.session_guard(&data)?;
+                                if let Some(id) = worktree {
+                                    checkout = project.managed_checkout(&data, *id)?.path;
+                                }
+                                let path = project.resolve_checkout(project.current_checkout(&checkout))?;
+                                Ok((path, guard))
+                            })();
+                            Some((checkout, result))
                         }
-                        let path = project.resolve_checkout(project.current_checkout(&checkout))?;
-                        Ok((path, guard))
-                    })();
-                    (project.id, id, checkout, result)
+                        ProjectTabContent::Chat { .. } => None,
+                    };
+                    (project.id, tab, terminal)
                 }).collect::<Vec<_>>()
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let existing_tabs = this.tabs.len();
-                for (project, id, checkout, result) in results {
-                    if this.projects.iter().any(|entry| entry.id == project) {
-                        this.install_checkout_terminal(id, project, checkout, result, cx);
+                let has_active_selection = this.active_project_tabs.contains_key(&this.selected_project);
+                for (project, descriptor, terminal) in results {
+                    let Some(session) = this.project_sessions.as_ref().and_then(|state| state.projects.get(&project)) else {
+                        continue;
+                    };
+                    if !this.projects.iter().any(|entry| entry.id == project)
+                        || !session.tabs.iter().any(|tab| tab.id == descriptor.id)
+                    {
+                        continue;
+                    }
+                    let selected = session.active_tab == Some(descriptor.id) || session.active_tab.is_none();
+                    let tab = match descriptor.content {
+                        ProjectTabContent::Chat { chat } if this.project_chat_account(project, chat).is_some() => {
+                            let tab = Tab::ProjectChat { project, chat };
+                            if !this.tabs.contains(&tab) {
+                                this.tabs.push(tab.clone());
+                            }
+                            tab
+                        }
+                        ProjectTabContent::Chat { .. } => continue,
+                        ProjectTabContent::Terminal { .. } => {
+                            let Some((checkout, result)) = terminal else { continue };
+                            this.install_checkout_terminal(descriptor.id, project, checkout, result, cx);
+                            Tab::Terminal(descriptor.id)
+                        }
+                    };
+                    if selected {
+                        this.active_project_tabs.entry(Some(project)).or_insert(tab);
                     }
                 }
                 this.tabs.rotate_left(existing_tabs);
-                let has_active_selection = this.active_project_tabs.contains_key(&this.selected_project);
-                if let Some(state) = &this.project_sessions {
-                    for (project, session) in &state.projects {
-                        let id = session.active_tab.or_else(|| session.tabs.first().map(|tab| tab.id));
-                        if let Some(id) = id
-                            && this.terminal_checkout_guards.get(&id).is_some_and(|terminal| terminal.project == *project)
-                        {
-                            this.active_project_tabs.entry(Some(*project)).or_insert(Tab::Terminal(id));
-                        }
-                    }
-                }
                 if !has_active_selection && this.settings_page.is_none()
                     && let Some(tab) = this.active_project_tabs.get(&this.selected_project).cloned()
                 {
@@ -3345,7 +3503,26 @@ impl Workspace {
                         this.projects = projects;
                         this.schedule_workspace_scans(cx);
                         this.error = None;
+                        let project_tabs: Vec<_> = this.tabs.iter().filter(|tab| match tab {
+                            Tab::ProjectChat { project, .. } => *project == id,
+                            Tab::Terminal(terminal) => this.terminal_checkout_guards.get(terminal).is_some_and(|terminal| terminal.project == id),
+                            Tab::Agent(_) => false,
+                        }).cloned().collect();
+                        for tab in &project_tabs {
+                            match tab {
+                                Tab::ProjectChat { chat, .. } => this.stop_project_chat(*chat, cx),
+                                Tab::Terminal(id) => {
+                                    this.terminals.retain(|row| row.0 != *id);
+                                    this.terminal_checkout_guards.remove(id);
+                                }
+                                Tab::Agent(_) => {}
+                            }
+                        }
+                        this.tabs.retain(|tab| !project_tabs.contains(tab));
+                        this.split_terminals.retain(|split| !project_tabs.contains(&split.owner));
+                        this.active_project_tabs.remove(&Some(id));
                         if this.selected_project == Some(id) {
+                            this.active = None;
                             this.selected_project = None;
                             this.layout.selected_checkout = None;
                             this.git_preview = None;
@@ -3388,6 +3565,11 @@ impl Workspace {
                 .or_else(|| self.visible_tabs().next())
                 .cloned();
             self.active = active;
+            if let Some(Tab::ProjectChat { project, chat }) = self.active.clone()
+                && !self.project_agents.contains_key(&chat)
+            {
+                self.start_project_chat(project, chat, window, cx);
+            }
             let checkout = self.active.as_ref()
                 .and_then(|tab| self.tab_checkout(tab))
                 .map_or_else(|| project.primary_checkout.clone(), |(_, path)| project.current_checkout(path).to_owned());
@@ -3590,6 +3772,10 @@ impl Workspace {
             return;
         }
         let Some(account) = self.agent(&id).cloned() else { return };
+        let chats: Vec<_> = self.project_sessions.iter().flat_map(|state| &state.projects)
+            .flat_map(|(project, session)| session.chats.iter().filter_map(|(chat, binding)| {
+                (binding.account == id).then_some((*project, *chat))
+            })).collect();
         self.deleting_provider_account = Some(id.clone());
         self.error = None;
         let tab = Tab::Agent(id.clone());
@@ -3600,16 +3786,23 @@ impl Workspace {
                 let Ok(ready) = this.update_in(cx, |this, _, _| {
                     if this.usage_poll_running
                         || matches!(this.agents.get(&id), Some(AgentState::Starting { .. }))
+                        || chats.iter().any(|(_, chat)| matches!(this.project_agents.get(chat), Some(AgentState::Starting { .. })))
                         || this.browser_logins.get(&id) == Some(&None)
                         || this.profile_checks.get(&id).is_some_and(Option::is_none)
                         || this.usage_schedule_running.contains(&id)
                     {
                         return None;
                     }
-                    Some(match this.agents.remove(&id) {
-                        Some(AgentState::Ready { live, .. }) => Some(live),
-                        _ => None,
-                    })
+                    let mut sessions = Vec::new();
+                    if let Some(AgentState::Ready { live, .. }) = this.agents.remove(&id) {
+                        sessions.push(live);
+                    }
+                    for (_, chat) in &chats {
+                        if let Some(AgentState::Ready { live, .. }) = this.project_agents.remove(chat) {
+                            sessions.push(live);
+                        }
+                    }
+                    Some(sessions)
                 }) else { return };
                 if let Some(live) = ready {
                     break live;
@@ -3626,6 +3819,14 @@ impl Workspace {
                     this.error = Some(UiError::with_arg("accountDeletionFailed", "detail", error.to_string()));
                     cx.notify();
                     return;
+                }
+                for (project, chat) in chats {
+                    this.close(Tab::ProjectChat { project, chat }, window, cx);
+                    this.edit_project_sessions(|state| {
+                        if let Some(session) = state.projects.get_mut(&project) {
+                            session.chats.remove(&chat);
+                        }
+                    });
                 }
                 this.accounts.retain(|account| account.id != id);
                 this.tabs.retain(|item| item != &tab);

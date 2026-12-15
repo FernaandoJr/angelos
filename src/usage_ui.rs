@@ -20,6 +20,7 @@ impl Workspace {
     fn usage_account(&self) -> Option<&Account> {
         match &self.active {
             Some(Tab::Agent(id)) => self.agent(id),
+            Some(Tab::ProjectChat { project, chat }) => self.project_chat_account(*project, *chat),
             _ => None,
         }
     }

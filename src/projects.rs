@@ -228,7 +228,6 @@ impl Project {
 
     /// Reserve a stable managed checkout for the chat, including when a launch
     /// is retried after Git succeeded but the chat state was not yet saved.
-    #[cfg(test)]
     pub(crate) fn ensure_chat_checkout(&self, data: &Path, chat: Uuid) -> io::Result<ManagedCheckout> {
         let state = self.checkout_state(data);
         crate::platform::create_data_dir(&state)?;

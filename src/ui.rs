@@ -589,21 +589,14 @@ impl Workspace {
                     .children(
                         self.projects
                             .iter()
-                            .filter(|project| project.name.to_lowercase().contains(&query))
+                            .filter(|project| {
+                                project.name.to_lowercase().contains(&query)
+                                    || self.project_sessions.as_ref().and_then(|state| state.projects.get(&project.id))
+                                        .is_some_and(|session| session.chats.keys().any(|chat| {
+                                            self.project_chat_account(project.id, *chat).is_some_and(|account| account.name.to_lowercase().contains(&query))
+                                        }))
+                            })
                             .map(|project| self.project_sidebar_row(project, cx)),
-                    )
-                    .child(
-                        div()
-                            .p(spacing::SIDEBAR_INSET)
-                            .text_xs()
-                            .text_color(rgb(colors(cx).muted))
-                            .child(crate::i18n::message!(language, "agents")),
-                    )
-                    .children(
-                        self.accounts
-                            .iter()
-                            .filter(|account| account.name.to_lowercase().contains(&query))
-                            .map(|account| self.agent_row(account, cx)),
                     ),
             )
     }
@@ -769,9 +762,9 @@ impl Workspace {
                                                             let target = membership_target.clone();
                                                             menu.item(PopupMenuItem::new(label.clone())
                                                                 .checked(*selected)
-                                                                .on_click(move |_, _, cx| {
+                                                                .on_click(move |_, window, cx| {
                                                                     let _ = target.update(cx, |this, cx| {
-                                                                        this.toggle_project_account(id, account.clone(), cx);
+                                                                        this.toggle_project_account(id, account.clone(), window, cx);
                                                                     });
                                                                 }))
                                                         })
@@ -891,6 +884,19 @@ impl Workspace {
                 row.child(
                     div()
                         .ml(spacing::SIDEBAR_INDENT)
+                        .children(self.project_sessions.as_ref().and_then(|state| state.projects.get(&id)).into_iter()
+                            .flat_map(|session| session.chats.keys().copied())
+                            .filter_map(|chat| {
+                                let account = self.project_chat_account(id, chat)?;
+                                let tab = Tab::ProjectChat { project: id, chat };
+                                Some(ListItem::new(SharedString::from(format!("project-chat-{chat}")))
+                                    .cursor_pointer()
+                                    .p(spacing::SIDEBAR_INSET)
+                                    .selected(self.active.as_ref() == Some(&tab))
+                                    .child(provider_title(cx, &account.provider, self.project_chat_turn_status(chat),
+                                        div().truncate().child(account.name.clone())))
+                                    .on_click(cx.listener(move |this, _, window, cx| this.open_project_chat(id, chat, window, cx))))
+                            }))
                         .children(match self.project_checkouts.get(&id) {
                             Some(Ok(checkouts)) => checkouts
                                 .iter()
@@ -1242,6 +1248,13 @@ impl Workspace {
             })
     }
 
+    fn project_chat_turn_status(&self, chat: uuid::Uuid) -> TurnStatus {
+        match self.project_agents.get(&chat) {
+            Some(AgentState::Ready { turn_status, .. }) => *turn_status,
+            _ => TurnStatus::Idle,
+        }
+    }
+
     fn agent_turn_status(&self, id: &AccountId) -> TurnStatus {
         match self.agents.get(id) {
             Some(AgentState::Ready { turn_status, .. }) => *turn_status,
@@ -1439,6 +1452,14 @@ impl Workspace {
                         };
                         (format!("agent-{id}"), label, Some(account))
                     }
+                    Tab::ProjectChat { project, chat } => {
+                        let account = self.project_chat_account(*project, *chat)?;
+                        let name = match self.project_agents.get(chat) {
+                            Some(AgentState::Ready { conversation_title: Some(title), .. }) => title.trim().to_owned(),
+                            _ => account.name.clone(),
+                        };
+                        (format!("project-chat-{chat}"), name, Some(account))
+                    }
                     Tab::Terminal(id) => (
                         id.to_string(),
                         self.terminals.iter().find(|row| row.0 == *id)?.1.localized(language),
@@ -1468,7 +1489,10 @@ impl Workspace {
                     Some(account) => provider_title(
                         cx,
                         &account.provider,
-                        self.agent_turn_status(&account.id),
+                        match tab {
+                            Tab::ProjectChat { chat, .. } => self.project_chat_turn_status(*chat),
+                            _ => self.agent_turn_status(&account.id),
+                        },
                         title,
                     ),
                     None => title,
@@ -1548,6 +1572,17 @@ impl Workspace {
                 },
             ),
             Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
+            Tab::ProjectChat { project, chat } => match self.project_agents.get(chat) {
+                Some(AgentState::Ready { terminal, .. }) => self.terminal_surface(terminal).into_any_element(),
+                Some(AgentState::Failed(error)) => {
+                    let (project, chat) = (*project, *chat);
+                    message(cx, error.localized(language))
+                        .child(control("retry-project-chat", crate::i18n::message!(language, "tryAgain"))
+                            .on_click(cx.listener(move |this, _, window, cx| this.start_project_chat(project, chat, window, cx))))
+                        .into_any_element()
+                }
+                _ => message(cx, crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
+            },
         };
         let main = self.main_terminal(tab);
         let split = self
