@@ -232,6 +232,7 @@ pub struct CheckoutRequest<'a> {
 
 pub struct SessionRequest<'a> {
     pub(crate) permission_mode: crate::accounts::AgentPermissionMode,
+    pub(crate) terminal_appearance: Option<crate::theme::Appearance>,
     pub account: &'a Account,
     /// Conversation to open; `None` resumes the saved one or starts fresh.
     pub conversation: Option<&'a str>,

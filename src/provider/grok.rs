@@ -113,10 +113,19 @@ impl ProviderAdapter for Grok {
             crate::accounts::AgentPermissionMode::Ask => "default",
             crate::accounts::AgentPermissionMode::Yolo => "bypassPermissions",
         };
-        let terminal = self
+        let mut terminal = self
             .interactive_terminal(home, program)
             .arg("--permission-mode")
             .arg(mode);
+        if let Some(appearance) = request.terminal_appearance {
+            use crate::theme::Appearance;
+            let theme = match appearance {
+                Appearance::Light => "grokday",
+                Appearance::Dark | Appearance::HighContrast => "groknight",
+                Appearance::System => "auto",
+            };
+            terminal = terminal.env("GROK_THEME", theme);
+        }
         // Register MCP before either the ACP session or its terminal starts.
         let registration = mcp::configure(program, home, executable, &crate::platform::data_dir()?);
         crate::diagnostics::event(
@@ -194,7 +203,8 @@ fn is_override(key: &OsStr) -> bool {
         || key.starts_with("CURSOR_")
         || matches!(
             key.as_str(),
-            "OPENAI_API_KEY"
+            "LC_GROK_THEME"
+                | "OPENAI_API_KEY"
                 | "ANTHROPIC_API_KEY"
                 | "GEMINI_API_KEY"
                 | "GOOGLE_API_KEY"
@@ -301,6 +311,7 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(parse_identity(&output.stdout)?, LoginState::LoggedOut);
         let request = SessionRequest {
+            terminal_appearance: None,
             permission_mode: Default::default(),
             account: &account,
             conversation: None,
@@ -349,6 +360,7 @@ mod tests {
         let start = |conversation| {
             Grok.start_session(
                 SessionRequest {
+                    terminal_appearance: None,
                     permission_mode: Default::default(),
                     account: &account,
                     conversation,

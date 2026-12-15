@@ -391,6 +391,7 @@ mod tests {
         )?;
         let session = start_managed_session(
             SessionRequest {
+                terminal_appearance: None,
                 permission_mode: Default::default(),
                 account: &profile,
                 conversation: None,
@@ -567,6 +568,7 @@ mod tests {
         let start = |account, conversation| {
             OpenCode.start_session(
                 SessionRequest {
+                    terminal_appearance: None,
                     permission_mode: Default::default(),
                     account,
                     conversation,

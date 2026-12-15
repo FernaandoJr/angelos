@@ -531,6 +531,7 @@ mod tests {
         for home in [first.path(), second.path()] {
             let session = ClaudeAdapter.start_session(
                 SessionRequest {
+                    terminal_appearance: None,
                     permission_mode: Default::default(),
                     account: &account(home),
                     conversation: None,
@@ -559,6 +560,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let account = account(home.path());
         let request = || SessionRequest {
+            terminal_appearance: None,
             permission_mode: Default::default(),
             account: &account,
             conversation: None,
