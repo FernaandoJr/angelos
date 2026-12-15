@@ -205,6 +205,11 @@ pub(crate) struct Workspace {
     pub(crate) local_profile_photo_pending: bool,
     pub(crate) local_profile_error: Option<crate::local_profile::ProfileError>,
     pub(crate) update_check: UpdateCheck,
+    pub(crate) update_transfer: updates::Transfer,
+    pub(crate) update_target: Option<updates::install::Target>,
+    pub(crate) update_feedback: Option<&'static str>,
+    pub(crate) update_restart_args: Vec<std::ffi::OsString>,
+    update_exit_gate: Option<std::process::ChildStdin>,
     pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<Result<ProfileHealth, UiError>>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
@@ -433,6 +438,11 @@ impl Workspace {
                 local_profile_photo_pending: false,
                 local_profile_error: None,
                 update_check: UpdateCheck::default(),
+                update_transfer: updates::Transfer::default(),
+                update_target: None,
+                update_feedback: None,
+                update_restart_args: Vec::new(),
+                update_exit_gate: None,
                 history_search,
                 history_loading: false,
                 history_rows: Vec::new(),
@@ -693,7 +703,6 @@ impl Workspace {
         })
     }
 
-    #[cfg(windows)]
     pub(crate) fn has_active_agent_turns(&self) -> bool {
         self.agents.values().any(|state| matches!(
             state,
@@ -1112,6 +1121,13 @@ impl Workspace {
     }
 
     pub(crate) fn persist(&mut self, cx: &mut Context<Self>) {
+        if let Err(error) = self.save_layout() {
+            self.error = Some(UiError::context("workspaceSaveFailed", error));
+        }
+        cx.notify();
+    }
+
+    fn save_layout(&mut self) -> std::io::Result<()> {
         self.layout.git_panel_open = Some(self.git_panel_open);
         self.layout.selected_project = self.selected_project;
         self.layout.tabs = self
@@ -1127,10 +1143,7 @@ impl Workspace {
             Some(Tab::Terminal(_)) => self.layout.active.clone(),
             None => None,
         };
-        if let Err(error) = accounts::save_workspace(&self.layout) {
-            self.error = Some(UiError::context("workspaceSaveFailed", error));
-        }
-        cx.notify();
+        accounts::save_workspace(&self.layout)
     }
 
     pub(crate) fn activate(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1810,18 +1823,23 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.update_check, UpdateCheck::Checking) {
+        if matches!(self.update_check, UpdateCheck::Checking)
+            || !matches!(self.update_transfer, updates::Transfer::Idle)
+        {
             return;
         }
         self.update_check = UpdateCheck::Checking;
         diagnostics::event("workspace.updates.check", json!({"startup": source == UpdateCheckSource::Startup}));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async { updates::check() }).await;
+            let (result, target) = cx
+                .background_spawn(async { (updates::check(), updates::install::Target::detect().ok()) })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 use gpui_kit::component::{WindowExt, notification::Notification};
 
                 let language = crate::i18n::Language::resolve(this.layout.language);
+                this.update_target = target;
                 this.update_check = match result {
                     Ok(Some(release)) => {
                         diagnostics::event(
@@ -1830,6 +1848,7 @@ impl Workspace {
                         );
                         if source != UpdateCheckSource::Settings {
                             let workspace = cx.weak_entity();
+                            let can_download = target.is_some_and(|target| release.package(target).is_some());
                             window.push_notification(
                                 Notification::info(crate::i18n::message!(language, "versionAvailable", version = release.tag_name.as_str()))
                                 .title(crate::i18n::message!(language, "angelosUpdate"))
@@ -1840,7 +1859,7 @@ impl Workspace {
                                         .unwrap_or(language);
                                     let workspace = workspace.clone();
                                     crate::ui::action_button("view-available-update")
-                                        .label(crate::i18n::message!(language, "viewUpdate"))
+                                        .label(crate::i18n::translate(language, if can_download { "updateDownload" } else { "viewUpdate" }, None))
                                         .on_click(cx.listener(move |toast, _, window, cx| {
                                             let _ = workspace.update(cx, |this, cx| {
                                                 this.show_settings_page(
@@ -1848,6 +1867,9 @@ impl Workspace {
                                                     window,
                                                     cx,
                                                 );
+                                                if can_download {
+                                                    this.download_update(window, cx);
+                                                }
                                             });
                                             toast.dismiss(window, cx);
                                         }))
@@ -1880,6 +1902,166 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn download_update(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use std::sync::{Arc, atomic::Ordering};
+
+        if !matches!(self.update_transfer, updates::Transfer::Idle) {
+            return;
+        }
+        let (UpdateCheck::Available(release), Some(target)) =
+            (&self.update_check, self.update_target)
+        else {
+            return;
+        };
+        let Some(asset) = release.package(target) else {
+            return;
+        };
+        let tag = release.tag_name.clone();
+        let progress = Arc::new(updates::install::Progress::new(asset.size()));
+        self.update_feedback = None;
+        self.update_transfer = updates::Transfer::Downloading(progress.clone());
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(250))
+                    .await;
+                if !this
+                    .update_in(cx, |this, _, cx| {
+                        let active =
+                            matches!(this.update_transfer, updates::Transfer::Downloading(_));
+                        if active {
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let worker = progress.clone();
+            let result = cx
+                .background_spawn(async move {
+                    updates::install::download(&tag, asset, target, &worker)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                this.update_transfer = updates::Transfer::Idle;
+                if !progress.cancelled.load(Ordering::Relaxed) {
+                    match result {
+                        Ok(staged) => this.update_transfer = updates::Transfer::Ready(staged),
+                        Err(error) => {
+                            diagnostics::event(
+                                "workspace.updates.download.failed",
+                                json!({"error": error.to_string()}),
+                            );
+                            this.update_feedback = Some("updateDownloadFailed");
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.update_transfer, updates::Transfer::Ready(_)) {
+            return;
+        }
+        if self.has_active_agent_turns() {
+            let language = crate::i18n::Language::resolve(self.layout.language);
+            let warning = crate::i18n::message!(language, "updateActiveAgents");
+            let install = crate::i18n::message!(language, "updateInstall");
+            let cancel = crate::i18n::message!(language, "cancel");
+            let answer = window.prompt(
+                PromptLevel::Warning,
+                &warning,
+                None,
+                &[install.as_str(), cancel.as_str()],
+                cx,
+            );
+            cx.spawn_in(window, async move |this, cx| {
+                if answer.await == Ok(0) {
+                    let _ = this.update_in(cx, |this, window, cx| this.begin_update(window, cx));
+                }
+            })
+            .detach();
+        } else {
+            self.begin_update(window, cx);
+        }
+    }
+
+    fn begin_update(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use std::io::Write;
+
+        let updates::Transfer::Ready(_) = self.update_transfer else {
+            return;
+        };
+        let updates::Transfer::Ready(staged) =
+            std::mem::replace(&mut self.update_transfer, updates::Transfer::Installing)
+        else {
+            unreachable!()
+        };
+        let args = self.update_restart_args.clone();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move { staged.start(args) }).await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                let result = result.and_then(|mut gate| {
+                    this.save_layout()?;
+                    gate.write_all(&[1])?;
+                    this.update_exit_gate = Some(gate);
+                    Ok(())
+                });
+                match result {
+                    Ok(()) => cx.quit(),
+                    Err(error) => {
+                        diagnostics::event(
+                            "workspace.updates.handoff.failed",
+                            json!({"error": error.to_string()}),
+                        );
+                        this.update_transfer = updates::Transfer::Idle;
+                        this.update_feedback = Some("updateInstallFailed");
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn show_update_result(
+        &mut self,
+        success: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_kit::component::{WindowExt, notification::Notification};
+        let language = crate::i18n::Language::resolve(self.layout.language);
+        let message = crate::i18n::translate(
+            language,
+            if success {
+                "updateInstalled"
+            } else {
+                "updateInstallFailed"
+            },
+            None,
+        );
+        let toast = if success {
+            Notification::success(message)
+        } else {
+            Notification::warning(message)
+        };
+        window.push_notification(toast, cx);
     }
 
     pub(crate) fn check_profile(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {

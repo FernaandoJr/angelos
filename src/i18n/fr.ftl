@@ -733,3 +733,12 @@ appIconDefault = Par défaut
 usageWindowWeekly = Hebdo
 usageWindowMonthly = Mensuel
 usageWindowQuota = Quota
+
+updateDownload = Télécharger la mise à jour
+updateDownloading = Téléchargement de la mise à jour… { $percent } %
+updateInstall = Installer et redémarrer
+updateInstalling = Préparation de l’installation…
+updateDownloadFailed = Téléchargement ou vérification impossible. Réessayez.
+updateInstallFailed = Installation impossible. Consultez le journal de diagnostic.
+updateInstalled = Angelos a été mis à jour.
+updateActiveAgents = Un agent travaille encore. Installer et redémarrer maintenant ?

@@ -733,3 +733,12 @@ appIconDefault = Default
 usageWindowWeekly = Weekly
 usageWindowMonthly = Monthly
 usageWindowQuota = Quota
+
+updateDownload = Download update
+updateDownloading = Downloading update… { $percent }%
+updateInstall = Install and restart
+updateInstalling = Preparing to install…
+updateDownloadFailed = Could not download or verify the update. Try again.
+updateInstallFailed = Could not install the update. See the diagnostic log for details.
+updateInstalled = Angelos was updated.
+updateActiveAgents = An agent is still working. Install the update and restart now?
