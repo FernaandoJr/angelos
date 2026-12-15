@@ -318,6 +318,10 @@ pub trait ActivityFeed: Send + Sync {
 }
 
 pub trait ProviderAdapter: Send + Sync {
+    fn can_move_conversation(&self) -> bool {
+        false
+    }
+
     fn id(&self) -> ProviderId;
     fn name(&self) -> &'static str;
     /// One sentence for the Providers settings page.

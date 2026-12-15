@@ -1341,6 +1341,14 @@ impl Workspace {
         if target.is_some() && target == binding.worktree {
             return;
         }
+        if target.is_some() && binding.worktree.is_some()
+            && !provider::registry().resolve(&account.provider)
+                .is_ok_and(|adapter| adapter.can_move_conversation())
+        {
+            self.error = Some(UiError::message("projectChatResumeUnsupported"));
+            cx.notify();
+            return;
+        }
         let tab = Tab::ProjectChat { project, chat };
         self.split_terminals.retain(|split| split.owner != tab);
         let previous_live = match self.project_agents.remove(&chat) {

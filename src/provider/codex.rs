@@ -25,6 +25,10 @@ const PROMPT_INPUT: PromptInput = PromptInput {
 pub(crate) struct CodexAdapter;
 
 impl ProviderAdapter for CodexAdapter {
+    fn can_move_conversation(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId::CODEX
     }
