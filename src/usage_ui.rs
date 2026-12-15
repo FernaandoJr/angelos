@@ -348,6 +348,13 @@ impl Workspace {
             .child(menu)
             .when_some(active, |panels, provider| {
                 let selected = self.usage_account();
+                let columns = quota_columns(
+                    self.accounts
+                        .iter()
+                        .filter(|account| account.provider == provider)
+                        .filter_map(|account| self.usage.get(&account.id)?.limits.as_ref())
+                        .flat_map(|limits| limits.windows()),
+                );
                 panels.child(
                     surface()
                         .w(if side_by_side {
@@ -383,6 +390,23 @@ impl Workspace {
                                 .flex_col()
                                 .max_h(max_height)
                                 .overflow_y_scroll()
+                                .when(!columns.is_empty(), |list| {
+                                    list.child(
+                                        div()
+                                            .flex()
+                                            .justify_end()
+                                            .gap_2()
+                                            .px_1()
+                                            .text_xs()
+                                            .text_color(rgb(colors(cx).muted))
+                                            .children(columns.iter().map(|&duration| {
+                                                div()
+                                                    .w(LIMIT_COLUMN)
+                                                    .text_right()
+                                                    .child(quota_column_label(language, duration))
+                                            })),
+                                    )
+                                })
                                 .children(
                                     self.accounts
                                         .iter()
@@ -406,6 +430,7 @@ impl Workspace {
                                                     selected.is_some_and(|active| {
                                                         active.id == account.id
                                                     }),
+                                                    &columns,
                                                 ),
                                             )
                                             .on_click(move |_, window, cx| {
@@ -423,7 +448,13 @@ impl Workspace {
             })
     }
 
-    fn usage_row(&self, cx: &App, account: &Account, selected: bool) -> impl IntoElement {
+    fn usage_row(
+        &self,
+        cx: &App,
+        account: &Account,
+        selected: bool,
+        columns: &[Option<u64>],
+    ) -> impl IntoElement {
         let language = Language::resolve(self.layout.language);
         let supported = provider::registry().supports(&account.provider, Capability::Usage);
         let data = self.usage.get(&account.id);
@@ -452,15 +483,6 @@ impl Workspace {
         };
         let stale = data.is_some_and(|usage| usage.error.is_some())
             || limits.is_some_and(|limits| limits.stale(self.usage_now));
-        let mut windows: Vec<_> = limits
-            .into_iter()
-            .flat_map(|limits| limits.windows())
-            .collect();
-        windows.sort_by_key(|window| window.window_duration_mins.unwrap_or(u64::MAX));
-        let short = windows.first().copied();
-        let short_idle = short
-            .zip(limits)
-            .is_some_and(|(window, limits)| window.is_idle_estimate(limits.observed_at));
         div().w_full().child(
             div()
                 .w_full()
@@ -511,24 +533,25 @@ impl Workspace {
                         }),
                 )
                 .when(supported && tokens_without_limits.is_none(), |row| {
-                    row.child(usage_window(
-                        cx,
-                        language,
-                        short,
-                        self.usage_now,
-                        self.layout.usage_display,
-                        stale,
-                        short_idle,
-                    ))
-                    .child(usage_window(
-                        cx,
-                        language,
-                        windows.get(1).copied(),
-                        self.usage_now,
-                        self.layout.usage_display,
-                        stale,
-                        false,
-                    ))
+                    row.children(columns.iter().map(|&duration| {
+                        let window = limits.and_then(|limits| {
+                            limits
+                                .windows()
+                                .find(|window| window.window_duration_mins == duration)
+                        });
+                        let idle = window.zip(limits).is_some_and(|(window, limits)| {
+                            window.is_idle_estimate(limits.observed_at)
+                        });
+                        usage_window(
+                            cx,
+                            language,
+                            window,
+                            self.usage_now,
+                            self.layout.usage_display,
+                            stale,
+                            idle,
+                        )
+                    }))
                 })
                 .when_some(tokens_without_limits, |row, tokens| {
                     row.child(
@@ -588,6 +611,23 @@ fn usage_color(cx: &App, used: i32, stale: bool) -> u32 {
 }
 
 const LIMIT_COLUMN: Rems = rems(5.75);
+
+fn quota_columns<'a>(windows: impl Iterator<Item = &'a LimitWindow>) -> Vec<Option<u64>> {
+    let mut columns: Vec<_> = windows.map(|window| window.window_duration_mins).collect();
+    columns.sort_unstable_by_key(|duration| duration.unwrap_or(u64::MAX));
+    columns.dedup();
+    columns.truncate(2);
+    columns
+}
+
+fn quota_column_label(language: Language, duration: Option<u64>) -> String {
+    match duration {
+        Some(10_080) => message!(language, "usageWindowWeekly"),
+        Some(43_200) => message!(language, "usageWindowMonthly"),
+        Some(minutes) if minutes > 0 => short_duration(language, minutes.saturating_mul(60)),
+        _ => message!(language, "usageWindowQuota"),
+    }
+}
 
 fn plan_label(language: Language, plan: &str) -> String {
     if plan.eq_ignore_ascii_case("free") {
@@ -756,4 +796,29 @@ pub(crate) fn conversation_tokens(
                     .child(message!(language, "waitingForProfileUsage")),
             )
         })
+}
+
+#[cfg(test)]
+mod quota_column_tests {
+    use super::{quota_column_label, quota_columns};
+    use crate::{i18n::Language, usage::LimitWindow};
+
+    #[test]
+    fn quota_columns_align_accounts_by_reported_duration() {
+        let window = |duration| LimitWindow {
+            window_duration_mins: duration,
+            ..LimitWindow::default()
+        };
+        let windows = [
+            window(Some(10_080)),
+            window(Some(300)),
+            window(Some(10_080)),
+        ];
+        assert_eq!(quota_columns(windows.iter()), [Some(300), Some(10_080)]);
+        assert_eq!(quota_columns([window(None)].iter()), [None]);
+        assert_eq!(
+            quota_column_label(Language::English, Some(43_200)),
+            "Monthly"
+        );
+    }
 }

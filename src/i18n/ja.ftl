@@ -717,3 +717,7 @@ appIconPink = ピンク
 appIconPrevious = 前のアイコン
 appIconNext = 次のアイコン
 appIconDefault = 既定
+
+usageWindowWeekly = 週間
+usageWindowMonthly = 月間
+usageWindowQuota = 上限
