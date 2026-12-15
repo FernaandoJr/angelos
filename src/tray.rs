@@ -17,9 +17,13 @@ use windows_sys::Win32::{
     System::Threading::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
     },
-    UI::WindowsAndMessaging::{
-        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, SW_HIDE, SW_SHOW,
-        SendMessageW, ShowWindowAsync, WM_SETICON,
+    UI::{
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        WindowsAndMessaging::{
+            DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LoadImageW, SM_CXICON,
+            SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_SHOW, SendMessageW, ShowWindowAsync,
+            WM_SETICON,
+        },
     },
 };
 
@@ -142,25 +146,57 @@ fn tray_image(selection: u8) -> Result<Icon, Box<dyn std::error::Error>> {
     Ok(Icon::from_rgba(image.into_raw(), 32, 32)?)
 }
 
-pub(crate) fn apply_app_icon(selection: u8, window: &Window, cx: &App) {
+struct WindowIcons {
+    dpi: u32,
+    handles: [HICON; 2],
+}
+
+impl Global for WindowIcons {}
+
+impl Drop for WindowIcons {
+    fn drop(&mut self) {
+        for icon in self.handles {
+            if !icon.is_null() {
+                unsafe { DestroyIcon(icon) };
+            }
+        }
+    }
+}
+
+fn window_dpi(hwnd: HWND) -> u32 {
+    match unsafe { GetDpiForWindow(hwnd) } {
+        0 => 96,
+        dpi => dpi,
+    }
+}
+
+pub(crate) fn apply_app_icon(selection: u8, window: &Window, cx: &mut App) {
     if let Some(hwnd) = hwnd(window) {
-        // Shared handles are owned by Windows for the lifetime of the process.
-        unsafe {
-            let module = GetModuleHandleW(ptr::null());
-            if !module.is_null() {
-                for (kind, size) in [(ICON_SMALL, 16), (ICON_BIG, 32)] {
-                    let icon = LoadImageW(
-                        module,
-                        usize::from(crate::app_icon::resource_id(selection)) as *const u16,
-                        IMAGE_ICON,
-                        size,
-                        size,
-                        LR_SHARED | LR_DEFAULTSIZE,
-                    );
-                    if !icon.is_null() {
-                        SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+        let dpi = window_dpi(hwnd);
+        let sizes = [(SM_CXSMICON, SM_CYSMICON), (SM_CXICON, SM_CYICON)];
+        let module = unsafe { GetModuleHandleW(ptr::null()) };
+        if !module.is_null() {
+            let resource = usize::from(crate::app_icon::resource_id(selection)) as *const u16;
+            let icons = WindowIcons {
+                dpi,
+                handles: sizes.map(|(x, y)| unsafe {
+                    let mut width = GetSystemMetricsForDpi(x, dpi);
+                    let mut height = GetSystemMetricsForDpi(y, dpi);
+                    // Explorer can use ICON_SMALL for a 24 logical pixel taskbar slot.
+                    if x == SM_CXSMICON {
+                        let taskbar_size = ((24 * dpi + 48) / 96) as i32;
+                        width = width.max(taskbar_size);
+                        height = height.max(taskbar_size);
                     }
+                    LoadImageW(module, resource, IMAGE_ICON, width, height, 0)
+                }),
+            };
+            if icons.handles.iter().all(|icon| !icon.is_null()) {
+                // Keep both handles alive until Windows has accepted their replacements.
+                for (kind, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(icons.handles) {
+                    unsafe { SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize) };
                 }
+                cx.set_global(icons);
             }
         }
     }
@@ -218,6 +254,17 @@ fn restore(window: &Window) {
 }
 
 fn poll(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(hwnd) = hwnd(window)
+        && cx
+            .try_global::<WindowIcons>()
+            .is_some_and(|icons| icons.dpi != window_dpi(hwnd))
+    {
+        apply_app_icon(
+            crate::app_icon::selected(workspace.layout.app_icon),
+            window,
+            cx,
+        );
+    }
     let language = Language::resolve(workspace.layout.language);
     let tray = cx.global_mut::<DesktopTray>();
     if tray.language != language {
