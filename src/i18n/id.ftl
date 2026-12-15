@@ -721,3 +721,12 @@ appIconDefault = Bawaan
 usageWindowWeekly = Mingguan
 usageWindowMonthly = Bulanan
 usageWindowQuota = Kuota
+
+updateDownload = Unduh pembaruan
+updateDownloading = Mengunduh pembaruan… { $percent }%
+updateInstall = Instal dan mulai ulang
+updateInstalling = Menyiapkan penginstalan…
+updateDownloadFailed = Pembaruan tidak dapat diunduh atau diverifikasi. Coba lagi.
+updateInstallFailed = Pembaruan tidak dapat diinstal. Lihat log diagnostik.
+updateInstalled = Angelos telah diperbarui.
+updateActiveAgents = Agen masih bekerja. Instal pembaruan dan mulai ulang sekarang?

@@ -721,3 +721,12 @@ appIconDefault = 默认
 usageWindowWeekly = 每周
 usageWindowMonthly = 每月
 usageWindowQuota = 配额
+
+updateDownload = 下载更新
+updateDownloading = 正在下载更新… { $percent }%
+updateInstall = 安装并重启
+updateInstalling = 正在准备安装…
+updateDownloadFailed = 无法下载或验证更新。请重试。
+updateInstallFailed = 无法安装更新。详情请查看诊断日志。
+updateInstalled = Angelos 已更新。
+updateActiveAgents = 代理仍在工作。要立即安装更新并重启吗？
