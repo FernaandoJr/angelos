@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## v0.6.0
+
+### Added
+
+- **In-app updates for Windows and Linux.** Download stable releases from Settings or the update notification, see progress, and cancel before installation. Angelos verifies the package size and SHA-256 before offering to install and restart.
+- **Portable update recovery.** Windows ZIP and Linux tar.gz installations restore the previous executable if the new version fails to start. Windows installer builds update through Inno Setup.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
+
+Install v0.6.0 manually if your current version predates the in-app updater.
+
 ## v0.5.4
 
 ### Fixed
