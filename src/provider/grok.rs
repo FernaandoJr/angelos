@@ -115,24 +115,28 @@ impl ProviderAdapter for Grok {
             .interactive_terminal(home, program)
             .arg("--permission-mode")
             .arg(mode);
-        let session =
-            acp::session::open(request, command, terminal, "--resume", |initialization| {
-                if initialization.agent_capabilities.load_session
-                    && initialization
-                        .auth_methods
-                        .iter()
-                        .any(|method| method.id == "grok.com")
-                {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Este conector requer a CLI unificada do Grok com ACP.",
-                    ))
-                }
-            })?;
-        mcp::configure(program, home, executable, &crate::platform::data_dir()?)?;
-        Ok(session)
+        // Register MCP before either the ACP session or its terminal starts.
+        let registration = mcp::configure(program, home, executable, &crate::platform::data_dir()?);
+        crate::diagnostics::event(
+            "provider.grok.mcp",
+            serde_json::json!({"ok": registration.is_ok(), "error": registration.as_ref().err().map(ToString::to_string)}),
+        );
+        registration?;
+        acp::session::open(request, command, terminal, "--resume", |initialization| {
+            if initialization.agent_capabilities.load_session
+                && initialization
+                    .auth_methods
+                    .iter()
+                    .any(|method| method.id == "grok.com")
+            {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Este conector requer a CLI unificada do Grok com ACP.",
+                ))
+            }
+        })
     }
 }
 
@@ -145,10 +149,11 @@ fn profile_command(program: &Path, home: &Path) -> Command {
     command
 }
 
-fn profile_environment(home: &Path) -> [(&'static str, &OsStr); 4] {
+fn profile_environment(home: &Path) -> [(&'static str, &OsStr); 5] {
     [
         ("GROK_HOME", home.as_os_str()),
         ("GROK_DISABLE_AUTOUPDATER", OsStr::new("1")),
+        ("GROK_CLAUDE_HOOKS_ENABLED", OsStr::new("0")),
         ("GROK_CLAUDE_MCPS_ENABLED", OsStr::new("0")),
         ("GROK_CURSOR_MCPS_ENABLED", OsStr::new("0")),
     ]
@@ -206,6 +211,9 @@ mod tests {
                 .get_envs()
                 .any(|(key, value)| key == "GROK_HOME" && value == Some(home.as_os_str()))
         );
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "GROK_CLAUDE_HOOKS_ENABLED" && value == Some(OsStr::new("0"))
+        }));
         for name in [
             "XAI_API_KEY",
             "grok_home",
