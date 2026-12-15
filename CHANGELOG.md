@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.5.4
+
+### Fixed
+
+- **Grok Build conversation titles.** Tabs show the title saved by Grok Build and update after a conversation is renamed.
+
 ## v0.5.3
 
 ### Fixed
