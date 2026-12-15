@@ -251,7 +251,6 @@ mod tests {
         let start = |account, conversation, permission_mode| {
             Copilot.start_session(
                 SessionRequest {
-                    terminal_appearance: None,
                     permission_mode,
                     account,
                     conversation,

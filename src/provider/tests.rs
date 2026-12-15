@@ -291,7 +291,6 @@ mod fake_provider {
 
         // Shared session start resolves the adapter from the account.
         let session = registry.start_session(SessionRequest {
-            terminal_appearance: None,
             permission_mode: Default::default(),
             account: &stored[0],
             conversation: None,
@@ -344,7 +343,6 @@ mod fake_provider {
         let account = accounts::create_account(&registry, root.path(), &ID, "Fake two")?;
         let error = registry
             .start_session(SessionRequest {
-                terminal_appearance: None,
                 permission_mode: Default::default(),
                 account: &account,
                 conversation: None,

@@ -4,8 +4,6 @@
 
 ### Fixed
 
-- **Grok Build terminal.** New and resumed sessions follow Angelos's light or dark appearance when the terminal follows the app theme.
-
 - **Codex light terminal.** Sent messages use the same background as the input field.
 
 ## v0.6.1

@@ -1293,8 +1293,6 @@ impl Workspace {
             return;
         };
         let permission_mode = self.layout.agent_permission_mode;
-        let terminal_appearance = (!self.layout.terminal_independent_palette)
-            .then(|| crate::theme::appearance(cx));
         let binding = self
             .layout
             .active_checkouts
@@ -1323,11 +1321,11 @@ impl Workspace {
                             let guard = project.session_guard(&crate::platform::data_dir()?)?;
                             let path = project.resolve_checkout(project.current_checkout(&session.path))?;
                             let previous = project.previous_checkout_paths(&path);
-                            let mut live = start_agent(&account, thread.as_deref(), Some((&path, session.id, previous)), permission_mode, terminal_appearance)?;
+                            let mut live = start_agent(&account, thread.as_deref(), Some((&path, session.id, previous)), permission_mode)?;
                             live.hold_checkout(guard);
                             Ok(live)
                         } else {
-                            start_agent(&account, thread.as_deref(), None, permission_mode, terminal_appearance)
+                            start_agent(&account, thread.as_deref(), None, permission_mode)
                         }
                     })
                     .await;
@@ -3857,12 +3855,10 @@ fn start_agent(
     thread: Option<&str>,
     checkout: Option<(&std::path::Path, Uuid, &[PathBuf])>,
     permission_mode: accounts::AgentPermissionMode,
-    terminal_appearance: Option<crate::theme::Appearance>,
 ) -> io::Result<Box<dyn AgentSession>> {
     provider::registry().start_session(provider::SessionRequest {
         account,
         permission_mode,
-        terminal_appearance,
         conversation: thread,
         checkout: checkout.map(|(path, id, previous)| provider::CheckoutRequest {
             path,
