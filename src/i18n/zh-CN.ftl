@@ -730,3 +730,10 @@ updateDownloadFailed = 无法下载或验证更新。请重试。
 updateInstallFailed = 无法安装更新。详情请查看诊断日志。
 updateInstalled = Angelos 已更新。
 updateActiveAgents = 代理仍在工作。要立即安装更新并重启吗？
+
+projectChatPrivateWorktree = 私有工作树
+projectChatMoveWorktree = 将聊天移至工作树
+projectChatNewInWorktree = 在工作树中开始新聊天
+projectChatWaitForIdle = 请等待代理完成后再切换工作树。
+projectChatMoveFailed = 无法移动聊天，已保留原工作树。 { $detail }
+projectChatResumeUnsupported = 此提供商无法确认在另一工作树中恢复聊天。你可以在那里开始新聊天。

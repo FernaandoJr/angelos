@@ -184,6 +184,7 @@ pub(crate) struct Workspace {
     pub(crate) archive_counts: std::collections::HashMap<Uuid, usize>,
     scan_task: Option<Task<()>>,
     project_refreshes: std::collections::HashMap<Uuid, Uuid>,
+    pub(crate) project_worktrees: std::collections::HashMap<Uuid, Vec<crate::projects::ManagedCheckout>>,
     pub(crate) project_checkouts:
         std::collections::HashMap<Uuid, Result<Vec<crate::git::Checkout>, String>>,
     pub(crate) history_search: Entity<InputState>,
@@ -426,6 +427,7 @@ impl Workspace {
                 worktree_creating: false,
                 project_refreshes: Default::default(),
                 project_checkouts: Default::default(),
+                project_worktrees: Default::default(),
                 projects,
                 project_sessions,
                 project_agents: Default::default(),
@@ -1324,7 +1326,40 @@ impl Workspace {
     }
 
     pub(crate) fn start_project_chat(&mut self, project: Uuid, chat: Uuid, window: &Window, cx: &mut Context<Self>) {
-        if self.archive_busy || matches!(self.project_agents.get(&chat), Some(AgentState::Starting { .. } | AgentState::Ready { .. })) {
+        self.launch_project_chat(project, chat, None, window, cx);
+    }
+
+    pub(crate) fn move_project_chat(&mut self, project: Uuid, chat: Uuid, worktree: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.launch_project_chat(project, chat, Some(worktree), window, cx);
+        if matches!(self.project_agents.get(&chat), Some(AgentState::Starting { .. })) {
+            self.open_project_chat(project, chat, window, cx);
+        }
+    }
+
+    pub(crate) fn new_chat_in_worktree(&mut self, project: Uuid, chat: Uuid, worktree: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.project_chat_account(project, chat).map(|account| account.id.clone()) else {
+            return;
+        };
+        let mut new_chat = None;
+        let saved = self.edit_project_sessions(|state| {
+            new_chat = state.projects.get_mut(&project).map(|session| session.new_chat(account, Some(worktree)));
+        });
+        if saved && let Some(chat) = new_chat {
+            self.open_project_chat(project, chat, window, cx);
+        }
+    }
+
+    fn launch_project_chat(&mut self, project: Uuid, chat: Uuid, target: Option<Uuid>, window: &Window, cx: &mut Context<Self>) {
+        let busy = match self.project_agents.get(&chat) {
+            Some(AgentState::Starting { .. }) => true,
+            Some(AgentState::Ready { live, .. }) => target.is_none() || live.turn_status() == live::TurnStatus::Working,
+            _ => false,
+        };
+        if self.archive_busy || busy {
+            if target.is_some() {
+                self.error = Some(UiError::message("projectChatWaitForIdle"));
+                cx.notify();
+            }
             return;
         }
         let Some(account) = self.project_chat_account(project, chat).cloned() else {
@@ -1335,19 +1370,40 @@ impl Workspace {
         };
         let repository = repository.with_defaults(&self.layout.project_defaults);
         let binding = self.project_sessions.as_ref().unwrap().projects[&project].chats[&chat].clone();
-        let permissions = self.layout.agent_permission_mode;
+        if target.is_some() && target == binding.worktree {
+            return;
+        }
         let tab = Tab::ProjectChat { project, chat };
+        self.split_terminals.retain(|split| split.owner != tab);
+        let previous_live = match self.project_agents.remove(&chat) {
+            Some(AgentState::Ready { live, .. }) => Some(live),
+            _ => None,
+        };
+        self.project_chat_paths.remove(&chat);
+        let permissions = self.layout.agent_permission_mode;
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move {
                 let data = crate::platform::data_dir()?;
                 let guard = repository.session_guard(&data)?;
-                let worktree = match binding.worktree {
-                    Some(id) => repository.managed_checkout(&data, id)?,
-                    None => repository.ensure_chat_checkout(&data, chat)?,
+                let worktree = match target.or(binding.worktree) {
+                    Some(id) if target != Some(chat) => repository.managed_checkout(&data, id)?,
+                    _ => repository.ensure_chat_checkout(&data, chat)?,
                 };
+                if worktree.phase != crate::projects::CheckoutPhase::Ready {
+                    return Err(crate::i18n::io_message(io::ErrorKind::NotFound, "gitCheckoutUnavailable"));
+                }
                 let path = repository.resolve_checkout(&worktree.path)?;
-                let previous = repository.previous_checkout_paths(&path);
-                let mut live = start_agent(&account, binding.thread.as_deref(), Some((&path, chat, previous)), permissions)?;
+                let mut previous = repository.previous_checkout_paths(&path).to_vec();
+                if target.is_some()
+                    && let Some(old) = binding.worktree
+                {
+                    previous.push(repository.managed_checkout(&data, old)?.path);
+                }
+                drop(previous_live);
+                let mut live = start_agent(&account, binding.thread.as_deref(), Some((&path, chat, &previous)), permissions)?;
+                if target.is_some() && binding.worktree.is_some() {
+                    live.confirm_checkout_move()?;
+                }
                 live.hold_checkout(guard);
                 Ok::<_, io::Error>((worktree.id, path, live))
             }).await;
@@ -1359,14 +1415,25 @@ impl Workspace {
                 }
                 let state = match result {
                     Ok((worktree, path, live)) => {
-                        this.edit_project_sessions(|state| {
-                            if let Some(binding) = state.projects.get_mut(&project).and_then(|session| session.chats.get_mut(&chat)) {
-                                binding.worktree = Some(worktree);
-                            }
-                        });
-                        this.project_chat_paths.insert(chat, path);
                         match terminal(live.terminal().env("ANGELOS_PROJECT_CHAT", chat.to_string()), this.terminal_view_style(cx), live.prompt_input(), cx) {
                             Ok(terminal) => {
+                                let saved = this.edit_project_sessions(|state| {
+                                    if let Some(binding) = state.projects.get_mut(&project).and_then(|session| session.chats.get_mut(&chat)) {
+                                        binding.worktree = Some(worktree);
+                                    }
+                                });
+                                if !saved {
+                                    drop(terminal);
+                                    cx.background_spawn(async move { drop(live) }).detach();
+                                    let error = this.error.clone().unwrap_or_else(|| UiError::message("conversationProjectUnavailable"));
+                                    this.project_agents.insert(chat, AgentState::Failed(error));
+                                    cx.notify();
+                                    return;
+                                }
+                                this.project_chat_paths.insert(chat, path);
+                                if let Some(entry) = this.projects.iter().find(|entry| entry.id == project).cloned() {
+                                    this.refresh_project(entry, window, cx);
+                                }
                                 if this.active.as_ref() == Some(&tab) && this.settings_page.is_none() {
                                     this.sync_active_checkout(window, cx);
                                     terminal.focus_handle(cx).focus(window, cx);
@@ -1392,6 +1459,15 @@ impl Workspace {
                     }
                     Err(error) => AgentState::Failed(error.into()),
                 };
+                if target.is_some() && let AgentState::Failed(error) = state {
+                    this.project_agents.remove(&chat);
+                    this.error = Some(UiError::context("projectChatMoveFailed", error));
+                    if this.tabs.contains(&tab) {
+                        this.start_project_chat(project, chat, window, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 this.project_agents.insert(chat, state);
                 cx.notify();
             });
@@ -2361,36 +2437,46 @@ impl Workspace {
         if !self.projects.iter().any(|entry| entry.id == project) || self.agent(&account).is_none() {
             return;
         }
-        let enabled = self.project_sessions.as_ref()
+        let enabled: Vec<_> = self.project_sessions.as_ref()
             .and_then(|state| state.projects.get(&project))
-            .and_then(|session| session.chats.iter().find_map(|(id, chat)| {
-                (chat.account == account && chat.enabled).then_some(*id)
-            }));
-        if let Some(chat) = enabled {
-            self.close(Tab::ProjectChat { project, chat }, window, cx);
-        }
-        self.edit_project_sessions(|state| {
+            .into_iter().flat_map(|session| &session.chats)
+            .filter_map(|(id, chat)| (chat.account == account && chat.enabled).then_some(*id))
+            .collect();
+        let saved = self.edit_project_sessions(|state| {
             let session = state.projects.entry(project).or_default();
-            if let Some(id) = enabled {
-                session.disable_chat(id);
-            } else {
+            if enabled.is_empty() {
                 session.enable_account(account);
+            } else {
+                for id in &enabled {
+                    session.disable_chat(*id);
+                }
             }
         });
+        if saved {
+            for chat in enabled {
+                self.close(Tab::ProjectChat { project, chat }, window, cx);
+            }
+        }
         cx.notify();
     }
 
     fn edit_project_sessions(
         &mut self,
         edit: impl FnOnce(&mut crate::project_sessions::ProjectSessions),
-    ) {
+    ) -> bool {
         let Some(mut next) = self.project_sessions.clone() else {
-            return;
+            return false;
         };
         edit(&mut next);
         match crate::platform::data_dir().and_then(|data| next.save(&data)) {
-            Ok(()) => self.project_sessions = Some(next),
-            Err(error) => self.set_io_error(error),
+            Ok(()) => {
+                self.project_sessions = Some(next);
+                true
+            }
+            Err(error) => {
+                self.set_io_error(error);
+                false
+            }
         }
     }
 
@@ -2675,6 +2761,7 @@ impl Workspace {
                         crate::platform::data_dir()
                             .and_then(|data| project.visible_checkouts(&data)),
                         archived,
+                        crate::platform::data_dir().and_then(|data| project.managed_checkouts(&data)),
                     )
                 })
                 .await;
@@ -2683,6 +2770,13 @@ impl Workspace {
                     return;
                 }
                 this.project_refreshes.remove(&id);
+                match result.2 {
+                    Ok(worktrees) => { this.project_worktrees.insert(id, worktrees); }
+                    Err(error) => {
+                        this.project_worktrees.remove(&id);
+                        diagnostics::event("projects.worktree_catalog_failed", json!({"project": id, "error": error.to_string()}));
+                    }
+                }
                 match result.0 {
                     Ok(rows) => {
                         this.project_checkouts.insert(id, Ok(rows));

@@ -742,3 +742,10 @@ updateDownloadFailed = No se pudo descargar o verificar la actualización. Inté
 updateInstallFailed = No se pudo instalar la actualización. Consulta el registro de diagnóstico.
 updateInstalled = Angelos se ha actualizado.
 updateActiveAgents = Un agente sigue trabajando. ¿Instalar la actualización y reiniciar ahora?
+
+projectChatPrivateWorktree = Worktree privada
+projectChatMoveWorktree = Mover chat a una worktree
+projectChatNewInWorktree = Nuevo chat en la worktree
+projectChatWaitForIdle = Espera a que termine el agente antes de cambiar de worktree.
+projectChatMoveFailed = No se pudo mover el chat. Se conservó la worktree anterior. { $detail }
+projectChatResumeUnsupported = Este proveedor no puede verificar la reanudación del chat en otra worktree. Puedes iniciar un chat nuevo allí.

@@ -456,6 +456,24 @@ impl LiveSession {
         Ok(live)
     }
 
+    pub(crate) fn confirm_checkout_move(&self) -> io::Result<()> {
+        let Some(thread) = &self.resume_thread else { return Ok(()) };
+        let Some(cwd) = &self.cwd else {
+            return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationFolderChanged"));
+        };
+        let mut rpc = Rpc::connect(&self.endpoint)?;
+        let response = rpc.call("thread/resume", json!({
+            "threadId": thread,
+            "cwd": crate::platform::terminal_directory(cwd),
+        }))?;
+        if response["thread"]["id"].as_str() != Some(thread)
+            || !thread_in_checkout(&response["thread"], cwd)
+        {
+            return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "conversationFolderChanged"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn take_new_approvals(&self) -> Vec<&'static str> {
         self.approvals
             .lock()

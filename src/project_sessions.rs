@@ -66,23 +66,24 @@ impl ProjectSessions {
 
 impl ProjectSession {
     pub fn enable_account(&mut self, account: AccountId) -> Uuid {
-        if let Some((&id, chat)) = self
-            .chats
-            .iter_mut()
-            .find(|(_, chat)| chat.account == account)
-        {
-            chat.enabled = true;
+        let mut first = None;
+        for (&id, chat) in &mut self.chats {
+            if chat.account == account {
+                chat.enabled = true;
+                first.get_or_insert(id);
+            }
+        }
+        if let Some(id) = first {
             return id;
         }
+        self.new_chat(account, None)
+    }
+
+    pub fn new_chat(&mut self, account: AccountId, worktree: Option<Uuid>) -> Uuid {
         let id = Uuid::new_v4();
         self.chats.insert(
             id,
-            ProjectChat {
-                account,
-                enabled: true,
-                worktree: None,
-                thread: None,
-            },
+            ProjectChat { account, enabled: true, worktree, thread: None },
         );
         id
     }
@@ -202,6 +203,23 @@ mod tests {
             checkout: Some(checkout),
         });
         Ok(())
+    }
+
+    #[test]
+    fn new_chat_can_share_a_worktree_without_replacing_an_existing_conversation() {
+        let worktree = Uuid::new_v4();
+        let mut session = ProjectSession::default();
+        let first = session.new_chat("account".into(), Some(worktree));
+        session.chats.get_mut(&first).unwrap().thread = Some("original".into());
+        let second = session.new_chat("account".into(), Some(worktree));
+        assert_ne!(first, second);
+        assert_eq!(session.chats[&second].worktree, Some(worktree));
+        assert_eq!(session.chats[&second].thread, None);
+        session.disable_chat(first);
+        session.disable_chat(second);
+        session.enable_account("account".into());
+        assert!(session.chats[&first].enabled && session.chats[&second].enabled);
+        assert_eq!(session.chats[&first].thread.as_deref(), Some("original"));
     }
 
     #[test]

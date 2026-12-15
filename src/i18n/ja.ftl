@@ -730,3 +730,10 @@ updateDownloadFailed = アップデートのダウンロードまたは検証に
 updateInstallFailed = アップデートをインストールできませんでした。診断ログを確認してください。
 updateInstalled = Angelos を更新しました。
 updateActiveAgents = エージェントが作業中です。今すぐインストールして再起動しますか？
+
+projectChatPrivateWorktree = 専用ワークツリー
+projectChatMoveWorktree = チャットをワークツリーに移動
+projectChatNewInWorktree = ワークツリーで新しいチャット
+projectChatWaitForIdle = ワークツリーを切り替える前に、エージェントの処理が終わるまでお待ちください。
+projectChatMoveFailed = チャットを移動できませんでした。以前のワークツリーを維持しました。 { $detail }
+projectChatResumeUnsupported = このプロバイダーは別のワークツリーでのチャット再開を確認できません。そこで新しいチャットを開始できます。

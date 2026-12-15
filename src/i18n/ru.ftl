@@ -750,3 +750,10 @@ updateDownloadFailed = Не удалось скачать или провери�
 updateInstallFailed = Не удалось установить обновление. Подробности в журнале диагностики.
 updateInstalled = Angelos обновлён.
 updateActiveAgents = Один из агентов ещё работает. Установить обновление и перезапустить сейчас?
+
+projectChatPrivateWorktree = Личное рабочее дерево
+projectChatMoveWorktree = Перенести чат в рабочее дерево
+projectChatNewInWorktree = Новый чат в рабочем дереве
+projectChatWaitForIdle = Дождитесь завершения работы агента перед сменой рабочего дерева.
+projectChatMoveFailed = Не удалось перенести чат. Предыдущее рабочее дерево сохранено. { $detail }
+projectChatResumeUnsupported = Поставщик не может подтвердить продолжение чата в другом рабочем дереве. Там можно создать новый чат.

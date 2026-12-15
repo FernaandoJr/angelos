@@ -181,6 +181,10 @@ pub(crate) fn session_options(home: &Path, executable: &Path) -> io::Result<[Str
 }
 
 impl AgentSession for live::LiveSession {
+    fn confirm_checkout_move(&self) -> io::Result<()> {
+        live::LiveSession::confirm_checkout_move(self)
+    }
+
     fn terminal(&self) -> PtyCommand {
         live::LiveSession::terminal(self)
     }

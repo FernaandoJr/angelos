@@ -265,6 +265,11 @@ pub trait AgentSession: Send {
         None
     }
 
+    /// Confirms that this provider resumed the selected conversation in its new checkout.
+    fn confirm_checkout_move(&self) -> io::Result<()> {
+        Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "projectChatResumeUnsupported"))
+    }
+
     /// Holds the checkout lock for as long as the session lives.
     fn hold_checkout(&mut self, guard: ActivityGuard);
 }

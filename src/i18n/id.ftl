@@ -730,3 +730,10 @@ updateDownloadFailed = Pembaruan tidak dapat diunduh atau diverifikasi. Coba lag
 updateInstallFailed = Pembaruan tidak dapat diinstal. Lihat log diagnostik.
 updateInstalled = Angelos telah diperbarui.
 updateActiveAgents = Agen masih bekerja. Instal pembaruan dan mulai ulang sekarang?
+
+projectChatPrivateWorktree = Worktree privat
+projectChatMoveWorktree = Pindahkan chat ke worktree
+projectChatNewInWorktree = Chat baru di worktree
+projectChatWaitForIdle = Tunggu agen selesai sebelum mengganti worktree.
+projectChatMoveFailed = Chat gagal dipindahkan. Worktree sebelumnya dipertahankan. { $detail }
+projectChatResumeUnsupported = Penyedia ini tidak dapat memverifikasi kelanjutan chat di worktree lain. Anda dapat memulai chat baru di sana.

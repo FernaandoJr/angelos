@@ -385,6 +385,7 @@ mod tests {
         }
         let checkout = fixture.path().join("workspace");
         fs::create_dir(&checkout)?;
+        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&checkout).status()?.success());
         let profile = crate::accounts::create_account(
             &Registry::builtin(),
             &data.join("accounts"),
@@ -568,6 +569,7 @@ mod tests {
             })?);
         let checkout = fixture.path().join("workspace with spaces");
         fs::create_dir(&checkout)?;
+        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&checkout).status()?.success());
         let checkout_id = uuid::Uuid::new_v4();
         let registry = Registry::builtin();
         let first = crate::accounts::create_account(&registry, fixture.path(), &ID, "OpenCode A")?;

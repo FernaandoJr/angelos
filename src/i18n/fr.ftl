@@ -742,3 +742,10 @@ updateDownloadFailed = Téléchargement ou vérification impossible. Réessayez.
 updateInstallFailed = Installation impossible. Consultez le journal de diagnostic.
 updateInstalled = Angelos a été mis à jour.
 updateActiveAgents = Un agent travaille encore. Installer et redémarrer maintenant ?
+
+projectChatPrivateWorktree = Copie de travail privée
+projectChatMoveWorktree = Déplacer la conversation vers une copie de travail
+projectChatNewInWorktree = Nouvelle conversation dans la copie de travail
+projectChatWaitForIdle = Attendez la fin du travail de l’agent avant de changer de copie de travail.
+projectChatMoveFailed = Impossible de déplacer la conversation. La copie de travail précédente est conservée. { $detail }
+projectChatResumeUnsupported = Ce fournisseur ne peut pas vérifier la reprise dans une autre copie de travail. Vous pouvez y ouvrir une nouvelle conversation.
