@@ -193,7 +193,7 @@ impl Workspace {
                 .border_1()
                 .border_color(rgb(colors(cx).border))
                 .bg(rgb(colors(cx).surface))
-                .shadow(crate::theme::Shadow::Md.layers(cx))
+                .shadow(crate::theme::Shadow::Sm.layers(cx))
         };
         let menu = surface()
             .w(menu_width)
@@ -205,31 +205,50 @@ impl Workspace {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .min_w_0()
+                            .truncate()
                             .child(message!(language, "agentUsage")),
                     )
-                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh")),
+                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh"))
+                    .child(
+                        crate::ui::action_button("usage-display-toggle")
+                            .ml_auto()
+                            .flex_shrink_0()
+                            .ghost()
+                            .small()
+                            .compact()
+                            .accessibility_label(message!(language, "toggleUsageDisplay"))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(self.layout.usage_display.label(language))
+                                    .child(
+                                        Icon::default()
+                                            .path(LucideIcon::ArrowUpDown.asset_path())
+                                            .size(crate::theme::ui_rem(12.))
+                                            .text_color(rgb(colors(cx).muted)),
+                                    ),
+                            )
+                            .tooltip(message!(language, "toggleUsageDisplay"))
+                            .on_click(move |_, _, cx| {
+                                let _ = mode.update(cx, |this, cx| {
+                                    this.layout.usage_display = match this.layout.usage_display {
+                                        UsageDisplay::Remaining => UsageDisplay::Used,
+                                        UsageDisplay::Used => UsageDisplay::Remaining,
+                                    };
+                                    this.persist(cx);
+                                    crate::diagnostics::event(
+                                        "workspace.usage.display",
+                                        serde_json::json!({"display": this.layout.usage_display}),
+                                    );
+                                });
+                                let _ = redraw.update(cx, |_, cx| cx.notify());
+                            }),
+                    ),
             )
-            .child(
-                crate::ui::action_button("usage-display-toggle")
-                    .ghost()
-                    .small()
-                    .label(self.layout.usage_display.label(language))
-                    .tooltip(message!(language, "toggleUsageDisplay"))
-                    .on_click(move |_, _, cx| {
-                        let _ = mode.update(cx, |this, cx| {
-                            this.layout.usage_display = match this.layout.usage_display {
-                                UsageDisplay::Remaining => UsageDisplay::Used,
-                                UsageDisplay::Used => UsageDisplay::Remaining,
-                            };
-                            this.persist(cx);
-                            crate::diagnostics::event(
-                                "workspace.usage.display",
-                                serde_json::json!({"display": this.layout.usage_display}),
-                            );
-                        });
-                        let _ = redraw.update(cx, |_, cx| cx.notify());
-                    }),
-            )
+            .child(div().border_t_1().border_color(rgb(colors(cx).border)))
             .child(
                 div()
                     .id("usage-providers")
@@ -294,6 +313,7 @@ impl Workspace {
                             )
                     })),
             )
+            .child(div().border_t_1().border_color(rgb(colors(cx).border)))
             .child(
                 crate::ui::action_button("usage-manage-accounts")
                     .ghost()
