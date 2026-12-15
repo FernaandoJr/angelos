@@ -3,7 +3,7 @@ use gpui_icons::LucideIcon;
 use gpui_kit::component::{
     Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
-    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    popover::{Popover, PopoverState},
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -102,6 +102,7 @@ impl Workspace {
                     ),
             );
         let weak = cx.entity().downgrade();
+        let reset = weak.clone();
         div()
             .id("usage-bar")
             .h_full()
@@ -109,14 +110,28 @@ impl Workspace {
             .items_center()
             .gap_1()
             .child(
-                title.dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
-                    if let Some(workspace) = weak.upgrade() {
-                        let accounts = workspace.read(cx).accounts.clone();
-                        Self::usage_menu(menu, window, cx, &weak, &accounts)
-                    } else {
-                        menu
-                    }
-                }),
+                Popover::new("agent-usage")
+                    .anchor(Anchor::BottomLeft)
+                    .offset(px(8.))
+                    .appearance(false)
+                    .trigger(title)
+                    .on_open_change(move |open, _, cx| {
+                        if !open {
+                            let _ = reset.update(cx, |this, cx| {
+                                if this.usage_provider.take().is_some() {
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .content(move |_, window, cx| {
+                        let popover = cx.entity().downgrade();
+                        weak.read_with(cx, |this, cx| {
+                            this.usage_menu(window, cx, &weak, &popover)
+                                .into_any_element()
+                        })
+                        .unwrap_or_else(|_| div().into_any_element())
+                    }),
             )
             .child(self.usage_refresh_button(cx.entity().downgrade(), "usage-footer-refresh"))
     }
@@ -143,38 +158,64 @@ impl Workspace {
     }
 
     fn usage_menu(
-        menu: PopupMenu,
-        window: &mut Window,
-        cx: &mut Context<PopupMenu>,
+        &self,
+        window: &Window,
+        cx: &App,
         workspace: &WeakEntity<Self>,
-        accounts: &[Account],
-    ) -> PopupMenu {
-        let language = workspace
-            .read_with(cx, |this, _| Language::resolve(this.layout.language))
-            .unwrap_or(Language::English);
-        let refresh = workspace.clone();
+        popover: &WeakEntity<PopoverState>,
+    ) -> impl IntoElement {
+        let language = Language::resolve(self.layout.language);
+        let mut providers: Vec<_> = self
+            .accounts
+            .iter()
+            .map(|account| &account.provider)
+            .collect();
+        providers.sort_unstable();
+        providers.dedup();
+        providers.sort_by_cached_key(|id| provider::display_name(id));
+        let active = self.usage_provider.clone();
+        let viewport = window.viewport_size();
+        let side_by_side = viewport.width >= px(600.);
+        let menu_width = (viewport.width - px(32.)).clamp(px(170.), px(244.));
+        let detail_width = (viewport.width - menu_width - px(48.)).clamp(px(220.), px(430.));
+        let max_height = viewport.height * if side_by_side { 0.48 } else { 0.31 };
         let mode = workspace.clone();
-        let mut menu = menu
-            .min_w(px(220.))
-            .label(message!(language, "agentUsage"))
-            .item(
-                PopupMenuItem::new(message!(language, "refreshUsage"))
-                    .icon(Icon::default().path(LucideIcon::RefreshCw.asset_path()))
-                    .on_click(move |_, _, cx| {
-                        let _ = refresh.update(cx, |this, cx| this.request_usage_refresh(cx));
-                    }),
+        let redraw = popover.clone();
+        let manage = workspace.clone();
+        let dismiss = popover.clone();
+        let surface = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(colors(cx).border))
+                .bg(rgb(colors(cx).surface))
+                .shadow(crate::theme::Shadow::Md.layers(cx))
+        };
+        let menu = surface()
+            .w(menu_width)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(message!(language, "agentUsage")),
+                    )
+                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh")),
             )
-            .item(
-                PopupMenuItem::element(move |_, cx| {
-                    let label = mode
-                        .read_with(cx, |this, _| this.layout.usage_display.label(language))
-                        .unwrap_or_default();
-                    div().child(label)
-                })
-                .accessibility_label(message!(language, "toggleUsageDisplay"))
-                .on_click({
-                    let mode = workspace.clone();
-                    move |_, _, cx| {
+            .child(
+                crate::ui::action_button("usage-display-toggle")
+                    .ghost()
+                    .small()
+                    .label(self.layout.usage_display.label(language))
+                    .tooltip(message!(language, "toggleUsageDisplay"))
+                    .on_click(move |_, _, cx| {
                         let _ = mode.update(cx, |this, cx| {
                             this.layout.usage_display = match this.layout.usage_display {
                                 UsageDisplay::Remaining => UsageDisplay::Used,
@@ -186,90 +227,153 @@ impl Workspace {
                                 serde_json::json!({"display": this.layout.usage_display}),
                             );
                         });
-                    }
-                }),
+                        let _ = redraw.update(cx, |_, cx| cx.notify());
+                    }),
             )
-            .separator();
-
-        let mut groups = std::collections::BTreeMap::<&ProviderId, Vec<_>>::new();
-        for account in accounts {
-            groups.entry(&account.provider).or_default().push(account);
-        }
-        let mut groups: Vec<_> = groups
-            .into_iter()
-            .map(|(id, accounts)| (provider::display_name(id), id, accounts))
-            .collect();
-        groups.sort_by(|(left, ..), (right, ..)| left.cmp(right));
-        if groups.is_empty() {
-            menu = menu.label(message!(language, "noAgentsConfigured"));
-        }
-        for (name, provider, accounts) in groups {
-            let icon = provider::registry()
-                .resolve(provider)
-                .ok()
-                .map_or(LucideIcon::Bot.asset_path(), |adapter| adapter.icon().path);
-            let icon = Some(Icon::default().path(icon));
-            let accounts: Vec<_> = accounts
-                .into_iter()
-                .map(|account| (account.id.clone(), account.name.clone()))
-                .collect();
-            let workspace = workspace.clone();
-            let width = (window.viewport_size().width * 0.65).clamp(px(190.), px(430.));
-            menu = menu.submenu_with_icon(icon, name, window, cx, move |submenu, _, _| {
-                accounts.iter().fold(
-                    submenu.min_w(width).max_w(width).scrollable(true),
-                    |submenu, (id, name)| {
+            .child(
+                div()
+                    .id("usage-providers")
+                    .flex()
+                    .flex_col()
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .when(providers.is_empty(), |list| {
+                        list.child(message!(language, "noAgentsConfigured"))
+                    })
+                    .children(providers.into_iter().map(|id| {
+                        let provider = id.clone();
                         let owner = workspace.clone();
-                        let render_id = id.clone();
-                        let open_id = id.clone();
-                        let open_owner = workspace.clone();
-                        submenu.item(
-                            PopupMenuItem::element(move |_, cx| {
-                                owner
-                                    .read_with(cx, |this, cx| {
-                                        this.accounts
-                                            .iter()
-                                            .find(|account| account.id == render_id)
-                                            .map(|account| {
-                                                this.usage_row(
+                        let popover = popover.clone();
+                        let select = move |cx: &mut App| {
+                            let changed = owner
+                                .update(cx, |this, cx| {
+                                    if this.usage_provider.as_ref() == Some(&provider) {
+                                        return false;
+                                    }
+                                    this.usage_provider = Some(provider.clone());
+                                    cx.notify();
+                                    true
+                                })
+                                .unwrap_or(false);
+                            if changed {
+                                let _ = popover.update(cx, |_, cx| cx.notify());
+                            }
+                        };
+                        let hover = select.clone();
+                        let label = provider::display_name(id);
+                        div()
+                            .id(SharedString::from(format!("usage-provider:{id}")))
+                            .on_hover(move |inside, _, cx| {
+                                if *inside {
+                                    hover(cx);
+                                }
+                            })
+                            .child(
+                                crate::ui::action_button(SharedString::from(format!(
+                                    "usage-open-provider:{id}"
+                                )))
+                                .ghost()
+                                .w_full()
+                                .toggled(active.as_ref() == Some(id))
+                                .accessibility_label(label.clone())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .w_full()
+                                        .gap_2()
+                                        .child(usage_icon(cx, Some(id)))
+                                        .child(div().flex_1().text_left().child(label))
+                                        .child(
+                                            Icon::default()
+                                                .path(LucideIcon::ChevronRight.asset_path())
+                                                .xsmall(),
+                                        ),
+                                )
+                                .on_click(move |_, _, cx| select(cx)),
+                            )
+                    })),
+            )
+            .child(
+                crate::ui::action_button("usage-manage-accounts")
+                    .ghost()
+                    .small()
+                    .label(message!(language, "manageAccounts"))
+                    .on_click(move |_, window, cx| {
+                        let _ = dismiss.update(cx, |state, cx| state.dismiss(window, cx));
+                        let _ = manage.update(cx, |this, cx| {
+                            this.show_settings_page(
+                                crate::settings::SettingsPage::Providers,
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+            );
+        div()
+            .flex()
+            .items_end()
+            .when(!side_by_side, |panels| panels.flex_col_reverse())
+            .child(menu)
+            .when_some(active, |panels, provider| {
+                let selected = self.usage_account();
+                panels.child(
+                    surface()
+                        .w(if side_by_side {
+                            detail_width
+                        } else {
+                            menu_width
+                        })
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(provider::display_name(&provider)),
+                        )
+                        .child(
+                            div()
+                                .id("usage-provider-accounts")
+                                .flex()
+                                .flex_col()
+                                .max_h(max_height)
+                                .overflow_y_scroll()
+                                .children(
+                                    self.accounts
+                                        .iter()
+                                        .filter(|account| account.provider == provider)
+                                        .map(|account| {
+                                            let owner = workspace.clone();
+                                            let dismiss = popover.clone();
+                                            let id = account.id.clone();
+                                            crate::ui::action_button(SharedString::from(format!(
+                                                "usage-open:{id}"
+                                            )))
+                                            .ghost()
+                                            .w_full()
+                                            .h_auto()
+                                            .p_1()
+                                            .accessibility_label(account.name.clone())
+                                            .child(
+                                                self.usage_row(
                                                     cx,
                                                     account,
-                                                    this.usage_account().is_some_and(|active| {
+                                                    selected.is_some_and(|active| {
                                                         active.id == account.id
                                                     }),
-                                                )
-                                                .into_any_element()
+                                                ),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                let _ = dismiss.update(cx, |state, cx| {
+                                                    state.dismiss(window, cx)
+                                                });
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.open_agent(id.clone(), window, cx)
+                                                });
                                             })
-                                            .unwrap_or_else(|| div().into_any_element())
-                                    })
-                                    .unwrap_or_else(|_| div().into_any_element())
-                            })
-                            .accessibility_label(name.clone())
-                            .on_click(move |_, window, cx| {
-                                let _ = open_owner.update(cx, |this, cx| {
-                                    this.open_agent(open_id.clone(), window, cx)
-                                });
-                            }),
-                        )
-                    },
+                                        }),
+                                ),
+                        ),
                 )
-            });
-        }
-
-        let workspace = workspace.clone();
-        menu.separator().item(
-            PopupMenuItem::new(message!(language, "manageAccounts")).on_click(
-                move |_, window, cx| {
-                    let _ = workspace.update(cx, |this, cx| {
-                        this.show_settings_page(
-                            crate::settings::SettingsPage::Providers,
-                            window,
-                            cx,
-                        );
-                    });
-                },
-            ),
-        )
+            })
     }
 
     fn usage_row(&self, cx: &App, account: &Account, selected: bool) -> impl IntoElement {
