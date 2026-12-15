@@ -88,7 +88,9 @@ impl ProviderAdapter for Grok {
     }
 
     fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
-        let mut command = PtyCommand::new(program);
+        let mut command = PtyCommand::new(program)
+            .arg("--rules")
+            .arg(AGENT_INSTRUCTIONS);
         for key in inherited_overrides() {
             command = command.env_remove(key);
         }
