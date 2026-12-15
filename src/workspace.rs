@@ -174,6 +174,7 @@ pub(crate) struct Workspace {
     pub(crate) worktree_creating: bool,
     pub(crate) editing_project: Option<Uuid>,
     pub(crate) project_preferences_inputs: [Entity<InputState>; 4],
+    pub(crate) project_identity_inputs: [Entity<InputState>; 3],
     pub(crate) saving_project: bool,
     pub(crate) default_inputs: [Entity<InputState>; 3],
     pub(crate) hide_external_worktrees: Option<bool>,
@@ -189,6 +190,7 @@ pub(crate) struct Workspace {
     pub(crate) history_loading: bool,
     pub(crate) history_rows: Vec<(AccountId, Result<Vec<Conversation>, UiError>)>,
     pub(crate) settings_page: Option<SettingsPage>,
+    pub(crate) project_identity: crate::project_identity::Editor,
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
     pub(crate) ui_zoom_input: Entity<InputState>,
@@ -297,6 +299,7 @@ impl Workspace {
         let git_commit_message = cx.new(|cx| InputState::new(window, cx));
         let clone_inputs = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
         let project_preferences_inputs = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
+        let project_identity_inputs = std::array::from_fn(|_| cx.new(|cx| InputState::new(window, cx)));
         if let Some(family) = &layout.terminal_font_family
             && !cx.text_system().all_font_names().contains(family)
         {
@@ -392,6 +395,7 @@ impl Workspace {
                 selected_project,
                 editing_project: None,
                 project_preferences_inputs,
+                project_identity_inputs,
                 saving_project: false,
                 default_inputs,
                 hide_external_worktrees: None,
@@ -422,6 +426,7 @@ impl Workspace {
                 project_chat_paths: Default::default(),
                 focus: cx.focus_handle(),
                 settings_page: None,
+                project_identity: Default::default(),
                 terminal_font_picker: None,
                 settings_search,
                 ui_zoom_input,
@@ -3131,9 +3136,10 @@ impl Workspace {
         let Some(state) = &self.project_sessions else {
             return;
         };
+        let terminals = &self.terminals;
         let descriptors: Vec<_> = self.projects.iter().flat_map(|project| {
             state.projects.get(&project.id).into_iter().flat_map(move |session| {
-                session.tabs.iter().cloned().map(move |tab| (project.clone(), tab))
+                session.tabs.iter().filter(move |tab| !terminals.iter().any(|(id, _, _)| *id == tab.id)).cloned().map(move |tab| (project.clone(), tab))
             })
         }).collect();
 
@@ -3376,49 +3382,50 @@ impl Workspace {
         .detach();
     }
 
-    pub(crate) fn hide_project(&mut self, id: Uuid, window: &Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { crate::projects::hide(id) })
-                .await;
-            let _ = this.update_in(cx, |this, _, cx| {
-                match result {
-                    Ok(projects) => {
-                        this.projects = projects;
-                        this.schedule_workspace_scans(cx);
-                        this.error = None;
-                        let project_tabs: Vec<_> = this.tabs.iter().filter(|tab| match tab {
-                            Tab::ProjectChat { project, .. } => *project == id,
-                            Tab::Terminal(terminal) => this.terminal_checkout_guards.get(terminal).is_some_and(|terminal| terminal.project == id),
-                        }).cloned().collect();
-                        for tab in &project_tabs {
-                            match tab {
-                                Tab::ProjectChat { chat, .. } => this.stop_project_chat(*chat, cx),
-                                Tab::Terminal(id) => {
-                                    this.terminals.retain(|row| row.0 != *id);
-                                    this.terminal_checkout_guards.remove(id);
-                                }
-                            }
-                        }
-                        this.tabs.retain(|tab| !project_tabs.contains(tab));
-                        this.split_terminals.retain(|split| !project_tabs.contains(&split.owner));
-                        this.active_project_tabs.remove(&Some(id));
-                        if this.selected_project == Some(id) {
-                            this.active = None;
-                            this.selected_project = None;
-                            this.layout.selected_checkout = None;
-                            this.git_preview = None;
-                            this.archive_confirmation = None;
-                            this.archived_checkouts.clear();
-                            this.persist(cx);
-                        }
+    pub(crate) fn apply_project_visibility(
+        &mut self,
+        id: Uuid,
+        projects: Vec<crate::projects::Project>,
+        removed: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let became_visible = projects.iter().any(|project| project.id == id)
+            && !self.projects.iter().any(|project| project.id == id);
+        self.projects = projects;
+        if self.selected_project == Some(id) && !self.projects.iter().any(|project| project.id == id) {
+            if let Some(active) = self.active.take() {
+                self.active_project_tabs.insert(Some(id), active);
+            }
+            self.selected_project = None;
+            self.layout.selected_checkout = None;
+            self.git_preview = None;
+            self.edit_project_sessions(|sessions| sessions.selected_project = None);
+            self.persist(cx);
+        }
+        if removed {
+            let project_tabs: Vec<_> = self.tabs.iter().filter(|tab| match tab {
+                Tab::ProjectChat { project, .. } => *project == id,
+                Tab::Terminal(terminal) => self.terminal_checkout_guards.get(terminal)
+                    .is_some_and(|terminal| terminal.project == id),
+            }).cloned().collect();
+            for tab in &project_tabs {
+                match tab {
+                    Tab::ProjectChat { chat, .. } => self.stop_project_chat(*chat, cx),
+                    Tab::Terminal(id) => {
+                        self.terminals.retain(|row| row.0 != *id);
+                        self.terminal_checkout_guards.remove(id);
                     }
-                    Err(error) => this.error = Some(error.into()),
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            self.tabs.retain(|tab| !project_tabs.contains(tab));
+            self.split_terminals.retain(|split| !project_tabs.contains(&split.owner));
+            self.active_project_tabs.remove(&Some(id));
+        }
+        if became_visible {
+            self.restore_project_tabs(window, cx);
+        }
+        self.schedule_workspace_scans(cx);
     }
 
     pub(crate) fn select_project(
@@ -3530,7 +3537,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings_page = Some(page);
-        if page == SettingsPage::Terminal {
+        if page == SettingsPage::Projects {
+            self.load_project_settings(window, cx);
+        } else if page == SettingsPage::Terminal {
             self.prepare_terminal_font_picker(window, cx);
         } else if page == SettingsPage::Providers {
             self.refresh_provider_cli(window, cx);

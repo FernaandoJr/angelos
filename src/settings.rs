@@ -21,6 +21,7 @@ use crate::{
 pub(crate) enum SettingsPage {
     LocalProfile,
     General,
+    Projects,
     Providers,
     Permissions,
     Appearance,
@@ -37,6 +38,7 @@ impl SettingsPage {
         match self {
             Self::LocalProfile => "profile",
             Self::General => "general",
+            Self::Projects => "projectSettings",
             Self::Providers => "providers",
             Self::Permissions => "permissions",
             Self::Appearance => "appearance",
@@ -71,6 +73,7 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
                 LucideIcon::SlidersHorizontal,
                 "generalSearch",
             ),
+            (SettingsPage::Projects, LucideIcon::Folder, "projects"),
             (
                 SettingsPage::Appearance,
                 LucideIcon::Palette,
@@ -314,6 +317,10 @@ impl Workspace {
                         navigation_button(cx, item.title(), *icon, translate(language, item.title(), None))
                             .selected(item == page)
                             .on_click(cx.listener(move |this, _, window, cx| {
+                                if item == SettingsPage::Projects {
+                                    this.project_identity.target = None;
+                                    this.load_project_settings(window, cx);
+                                }
                                 if item == SettingsPage::History {
                                     this.load_history(window, cx);
                                 }
@@ -408,7 +415,14 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(colors(cx).muted))
-                                    .child(format!("{}  /  {}", translate(language, "settings", None), translate(language, page.title(), None))),
+                                    .child({
+                                        let path = format!("{}  /  {}", translate(language, "settings", None), translate(language, page.title(), None));
+                                        if page == SettingsPage::Projects && let Some(name) = self.project_settings_name() {
+                                            format!("{path}  /  {name}  /  {}", translate(language, "general", None))
+                                        } else {
+                                            path
+                                        }
+                                    }),
                             )
                             .child(
                                 crate::ui::icon_control(
@@ -1498,6 +1512,7 @@ impl Workspace {
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
         let language = Language::resolve(self.layout.language);
         match page {
+            SettingsPage::Projects => self.project_identity_settings(cx).into_any_element(),
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
             SettingsPage::Permissions => section(translate(language, "permissions", None))
                 .child(

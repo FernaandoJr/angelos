@@ -15,6 +15,7 @@ mod mcp;
 mod platform;
 mod provider;
 mod project_dialog;
+mod project_identity;
 mod project_sessions;
 mod projects;
 mod settings;

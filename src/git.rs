@@ -119,7 +119,7 @@ fn command(cwd: &Path, args: &[impl AsRef<OsStr>]) -> Command {
     command
 }
 
-fn run(cwd: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<Vec<u8>> {
+pub(crate) fn run(cwd: &Path, args: &[impl AsRef<OsStr>]) -> io::Result<Vec<u8>> {
     let output = command(cwd, args).output()?;
     if output.status.success() {
         Ok(output.stdout)
