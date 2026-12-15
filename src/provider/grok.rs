@@ -124,22 +124,42 @@ impl ProviderAdapter for Grok {
             serde_json::json!({"ok": registration.is_ok(), "error": registration.as_ref().err().map(ToString::to_string)}),
         );
         registration?;
-        acp::session::open(request, command, terminal, "--resume", |initialization| {
-            if initialization.agent_capabilities.load_session
-                && initialization
-                    .auth_methods
-                    .iter()
-                    .any(|method| method.id == "grok.com")
-            {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "Este conector requer a CLI unificada do Grok com ACP.",
-                ))
-            }
-        })
+        acp::session::open(
+            request,
+            command,
+            terminal,
+            "--resume",
+            Some(conversation_title),
+            |initialization| {
+                if initialization.agent_capabilities.load_session
+                    && initialization
+                        .auth_methods
+                        .iter()
+                        .any(|method| method.id == "grok.com")
+                {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "Este conector requer a CLI unificada do Grok com ACP.",
+                    ))
+                }
+            },
+        )
     }
+}
+
+fn conversation_title(home: &Path, id: &str) -> Option<ConversationTitleSource> {
+    // The native store names session directories by UUID.
+    uuid::Uuid::parse_str(id).ok()?;
+    Some(ConversationTitleSource::SessionMetadata {
+        id: id.to_owned(),
+        path: home
+            .join("agent-host")
+            .join("sessions")
+            .join(id)
+            .join("meta.json"),
+    })
 }
 
 fn profile_command(program: &Path, home: &Path) -> Command {
@@ -233,6 +253,32 @@ mod tests {
             LoginState::LoggedIn
         );
         assert!(parse_identity(br#"{}"#).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn title_follows_the_native_metadata_for_the_bound_session() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let source = conversation_title(home.path(), &id).unwrap();
+        let ConversationTitleSource::SessionMetadata { path, .. } = &source else {
+            unreachable!();
+        };
+        let mut state = crate::live::ConversationTitle::default();
+        source.refresh(&mut state)?;
+        assert!(state.title.is_none());
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        for title in ["First title", "Renamed conversation"] {
+            std::fs::write(
+                path,
+                serde_json::to_vec(&serde_json::json!({
+                    "sessionId": id, "title": title
+                }))?,
+            )?;
+            source.refresh(&mut state)?;
+            assert_eq!(state.title.as_deref(), Some(title));
+        }
+        assert!(conversation_title(home.path(), "../other").is_none());
         Ok(())
     }
 

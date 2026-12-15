@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::{Client, Initialization};
 use crate::{
-    accounts, platform,
+    accounts, live::ConversationTitleSource, platform,
     projects::ActivityGuard,
     provider::{AgentSession, SessionRequest},
 };
@@ -23,9 +23,11 @@ pub(in crate::provider) fn open(
     mut command: Command,
     terminal: PtyCommand,
     resume_arg: &str,
+    title_source: Option<fn(&Path, &str) -> Option<ConversationTitleSource>>,
     compatible: impl FnOnce(&Initialization) -> io::Result<()>,
 ) -> io::Result<Box<dyn AgentSession>> {
-    open_terminal(request, terminal, |cwd, saved| {
+    let home = &request.account.home;
+    open_bound_with_title(request, |cwd, saved| {
         let mut client = Client::spawn(command.current_dir(cwd))?;
         let initialization = client.initialize(TIMEOUT)?;
         compatible(&initialization)?;
@@ -40,7 +42,8 @@ pub(in crate::provider) fn open(
             }
             None => create_session(&mut client, cwd),
         }?;
-        Ok((resume_arg, id))
+        let source = title_source.and_then(|source| source(home, &id));
+        Ok((id.clone(), terminal.cwd(cwd).arg(resume_arg).arg(id), (), source))
     })
 }
 
@@ -59,6 +62,16 @@ pub(in crate::provider) fn open_terminal<'a>(
 pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
     request: SessionRequest<'_>,
     launch: impl FnOnce(&Path, Option<&str>) -> io::Result<(String, PtyCommand, Resource)>,
+) -> io::Result<Box<dyn AgentSession>> {
+    open_bound_with_title(request, |cwd, saved| {
+        let (id, terminal, resource) = launch(cwd, saved)?;
+        Ok((id, terminal, resource, None))
+    })
+}
+
+fn open_bound_with_title<Resource: Send + 'static>(
+    request: SessionRequest<'_>,
+    launch: impl FnOnce(&Path, Option<&str>) -> io::Result<(String, PtyCommand, Resource, Option<ConversationTitleSource>)>,
 ) -> io::Result<Box<dyn AgentSession>> {
     let home = &request.account.home;
     let lock = fs::OpenOptions::new()
@@ -94,7 +107,7 @@ pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
     {
         return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationFolderChanged"));
     }
-    let (id, terminal, resource) = launch(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
+    let (id, terminal, resource, title_source) = launch(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
     if id.is_empty() || id.starts_with('-') {
         return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidCliSession"));
     }
@@ -108,6 +121,7 @@ pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
     Ok(Box::new(TerminalSession {
         terminal,
         _resource: resource,
+        title_source,
         _profile: lock,
         checkout: None,
     }))
@@ -136,6 +150,7 @@ pub(in crate::provider) struct Binding {
 struct TerminalSession<Resource> {
     terminal: PtyCommand,
     _resource: Resource,
+    title_source: Option<ConversationTitleSource>,
     _profile: ProfileLock,
     checkout: Option<ActivityGuard>,
 }
@@ -153,6 +168,10 @@ impl Drop for ProfileLock {
 impl<Resource: Send> AgentSession for TerminalSession<Resource> {
     fn terminal(&self) -> PtyCommand {
         self.terminal.clone()
+    }
+
+    fn conversation_title_source(&self) -> Option<ConversationTitleSource> {
+        self.title_source.clone()
     }
 
     fn hold_checkout(&mut self, guard: ActivityGuard) {
