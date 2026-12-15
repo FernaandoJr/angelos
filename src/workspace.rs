@@ -3043,8 +3043,15 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let guard = project.session_guard(&crate::platform::data_dir()?)?;
-                    Ok::<_, io::Error>((project.resolve_checkout(&path)?, guard))
+                    let data = crate::platform::data_dir()?;
+                    let guard = project.session_guard(&data)?;
+                    let path = project.resolve_checkout(&path)?;
+                    let worktree = path.file_name().and_then(|name| name.to_str())
+                        .and_then(|name| Uuid::parse_str(name).ok())
+                        .filter(|id| project.managed_checkout(&data, *id).is_ok_and(|record| {
+                            record.phase == crate::projects::CheckoutPhase::Ready && record.path == path
+                        }));
+                    Ok::<_, io::Error>((path, guard, worktree))
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -3052,7 +3059,7 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok((path, guard)) if !this.archive_busy => {
+                    Ok((path, guard, worktree)) if !this.archive_busy => {
                         let take_focus = this.selected_project == previous_project
                             || this.selected_project == Some(project_id);
                         if reuse
@@ -3069,7 +3076,7 @@ impl Workspace {
                         this.error = None;
                         this.install_checkout_terminal(id, project_id, checkout.clone(), Ok((path, guard)), cx);
                         this.edit_project_sessions(|state| {
-                            state.projects.entry(project_id).or_default().record_terminal(id, None, Some(checkout));
+                            state.projects.entry(project_id).or_default().record_terminal(id, worktree, Some(checkout));
                         });
                         if take_focus {
                             this.activate(Tab::Terminal(id), window, cx);
