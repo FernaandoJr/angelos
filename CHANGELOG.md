@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.6.1
+
+### Maintenance
+
+- Patch release for testing in-app updates from v0.6.0 on Windows and Linux.
+
 ## v0.6.0
 
 ### Added
