@@ -106,14 +106,14 @@ struct Endpoint {
     workspace_session: Option<Uuid>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-struct CheckoutIdentity {
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct CheckoutIdentity {
     root: PathBuf,
     git_dir: PathBuf,
 }
 
 impl CheckoutIdentity {
-    fn capture(path: &Path) -> io::Result<Self> {
+    pub(crate) fn capture(path: &Path) -> io::Result<Self> {
         let repo = crate::git::Repository::discover(path)?;
         Ok(Self {
             root: repo.root,
@@ -121,7 +121,7 @@ impl CheckoutIdentity {
         })
     }
 
-    fn validate(&self) -> io::Result<()> {
+    pub(crate) fn validate(&self) -> io::Result<()> {
         let current = Self::capture(&self.root)?;
         if current.root != self.root || current.git_dir != self.git_dir {
             return Err(io::Error::other("O checkout da delegação mudou."));
@@ -1633,6 +1633,15 @@ impl Destination {
             info["head"] = json!(row.head);
         }
         Ok(info)
+    }
+
+    pub(crate) fn check_workspace(&self, chat: Uuid, path: &Path) -> io::Result<()> {
+        if self.endpoint.workspace_session != Some(chat)
+            || self.endpoint.checkout.as_ref() != Some(&CheckoutIdentity::capture(path)?)
+        {
+            return Err(io::Error::other("The live Codex conversation belongs to a different checkout or chat."));
+        }
+        Ok(())
     }
 
     pub(crate) fn check_thread(&self, expected: Option<&str>) -> io::Result<()> {

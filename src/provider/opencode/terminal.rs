@@ -27,6 +27,10 @@ pub(super) struct Terminal {
 struct Address {
     port_file: PathBuf,
     token: String,
+    #[serde(default)]
+    workspace_session: Option<uuid::Uuid>,
+    #[serde(default)]
+    checkout: Option<crate::live::CheckoutIdentity>,
 }
 
 impl Terminal {
@@ -35,6 +39,7 @@ impl Terminal {
         server: server::Server,
         terminal: PtyCommand,
         directory: &Path,
+        checkout: Option<(uuid::Uuid, &Path)>,
     ) -> io::Result<(PtyCommand, Self)> {
         let runtime = tempfile::Builder::new()
             .prefix("angelos-tui-")
@@ -51,6 +56,8 @@ impl Terminal {
         let address = Address {
             port_file: runtime.path().join("port"),
             token: uuid::Uuid::new_v4().simple().to_string(),
+            workspace_session: checkout.map(|(chat, _)| chat),
+            checkout: checkout.map(|(_, path)| crate::live::CheckoutIdentity::capture(path)).transpose()?,
         };
         let terminal = terminal
             .env("HOME", runtime.path())
@@ -127,6 +134,9 @@ impl Target {
         path: &str,
         body: Option<Value>,
     ) -> io::Result<gpui_pre_reqwest::blocking::Response> {
+        if let Some(checkout) = &self.address.checkout {
+            checkout.validate()?;
+        }
         if read_address(&self.active)? != self.address {
             return Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeTerminalReopened"));
         }
@@ -180,7 +190,16 @@ impl DelegationTarget for Target {
 
     fn context(&self) -> io::Result<Value> {
         self.check_conversation(None)?;
-        Ok(json!({"thread_id": self.conversation}))
+        Ok(json!({"thread_id": self.conversation, "workspace_session": self.address.workspace_session}))
+    }
+
+    fn check_workspace(&self, chat: uuid::Uuid, path: &Path) -> io::Result<()> {
+        if self.address.workspace_session != Some(chat)
+            || self.address.checkout.as_ref() != Some(&crate::live::CheckoutIdentity::capture(path)?)
+        {
+            return Err(io::Error::other("The live OpenCode conversation belongs to a different checkout or chat."));
+        }
+        Ok(())
     }
 
     fn check_conversation(&self, expected: Option<&str>) -> io::Result<()> {
@@ -366,6 +385,8 @@ fn usage_retries_only_the_read_after_a_gateway_timeout() -> io::Result<()> {
     let address = Address {
         port_file: fixture.path().join("port"),
         token: "fixture".into(),
+        workspace_session: None,
+        checkout: None,
     };
     fs::write(&active, serde_json::to_vec(&address)?)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;

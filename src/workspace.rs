@@ -1365,7 +1365,7 @@ impl Workspace {
                             }
                         });
                         this.project_chat_paths.insert(chat, path);
-                        match terminal(live.terminal(), this.terminal_view_style(cx), live.prompt_input(), cx) {
+                        match terminal(live.terminal().env("ANGELOS_PROJECT_CHAT", chat.to_string()), this.terminal_view_style(cx), live.prompt_input(), cx) {
                             Ok(terminal) => {
                                 if this.active.as_ref() == Some(&tab) && this.settings_page.is_none() {
                                     this.sync_active_checkout(window, cx);

@@ -97,28 +97,28 @@ fn project_discovery_returns_stable_ids_without_local_paths() -> Result<(), Box<
 
 #[test]
 fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("codex")
+    check_delegation("codex", false)
 }
 
 #[test]
 fn claude_can_delegate_to_codex_and_is_reported_as_unavailable_for_inbound_tasks()
 -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("claude")
+    check_delegation("claude", false)
 }
 
 #[test]
 fn opencode_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("opencode")
+    check_delegation("opencode", false)
 }
 
 #[test]
 fn grok_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("grok-build")
+    check_delegation("grok-build", false)
 }
 
 #[test]
 fn copilot_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("github-copilot")
+    check_delegation("github-copilot", false)
 }
 
 #[test]
@@ -220,7 +220,12 @@ fn copilot_mcp_reports_live_session_tokens_without_account_limits()
     Ok(())
 }
 
-fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Error>> {
+#[test]
+fn project_delegation_requires_the_exact_cross_project_chat() -> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("codex", true)
+}
+
+fn check_delegation(sender_provider: &str, project_scope: bool) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
     let data = fixture
         .path()
@@ -250,6 +255,37 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
             .success()
     );
     let root = repo.canonicalize()?;
+    let source_project = uuid::Uuid::new_v4();
+    let peer_project = uuid::Uuid::new_v4();
+    let source_chat = uuid::Uuid::new_v4();
+    let peer_chat = uuid::Uuid::new_v4();
+    let other_chat = uuid::Uuid::new_v4();
+    let worktree = uuid::Uuid::new_v4();
+    if project_scope {
+        fs::write(data.join("projects.json"), json!({
+            "version": 1,
+            "projects": [
+                {"id": source_project, "name": "Backend", "primary_checkout": "/unused", "common_dir": "/unused/.git"},
+                {"id": peer_project, "name": "Frontend", "primary_checkout": root, "common_dir": root.join(".git")}
+            ]
+        }).to_string())?;
+        fs::write(data.join("project-sessions.json"), json!({
+            "projects": {
+                (source_project.to_string()): {"chats": {
+                    (source_chat.to_string()): {"account": "sender", "enabled": true},
+                    (other_chat.to_string()): {"account": "receiver", "enabled": true}
+                }, "tabs": []},
+                (peer_project.to_string()): {"chats": {
+                    (peer_chat.to_string()): {"account": "receiver", "enabled": true, "worktree": worktree}
+                }, "tabs": []}
+            }
+        }).to_string())?;
+        let managed = data.join("worktrees").join(peer_project.to_string());
+        fs::create_dir_all(&managed)?;
+        fs::write(managed.join(format!("{worktree}.json")), json!({
+            "id": worktree, "path": root, "branch": "refs/heads/topic", "phase": "ready"
+        }).to_string())?;
+    }
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let token = receiver.join("token");
     fs::write(&token, "fixture")?;
@@ -258,7 +294,8 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
         receiver.join("angelos-live.json"),
         json!({
             "address":format!("ws://{}",listener.local_addr()?), "token_file":token,
-            "checkout":{"root":root,"git_dir":root.join(".git")}
+            "checkout":{"root":root,"git_dir":root.join(".git")},
+            "workspace_session": project_scope.then_some(peer_chat)
         })
         .to_string(),
     )?;
@@ -325,6 +362,7 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
         .env("LOCALAPPDATA", fixture.path())
         .env("XDG_DATA_HOME", fixture.path())
         .env("ANGELOS_AGENT", sender)
+        .env("ANGELOS_PROJECT_CHAT", if project_scope { source_chat.to_string() } else { String::new() })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -384,30 +422,32 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     assert_eq!(own["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(own["profiles"][0]["is_self"], true);
     let agents = call("list_agents", json!({}));
-    assert_eq!(agents[0]["branch"], "topic");
-    assert_eq!(agents[0]["agent"], "receiver");
-    assert_eq!(agents[0]["thread_id"], "current");
-    assert_eq!(agents[1]["agent"], "z-claude");
-    assert_eq!(agents[1]["can_use_angelos_mcp"], true);
-    assert_eq!(agents[1]["available"], false);
-    assert!(agents[1]["unavailable_reason"].is_string());
-    assert_eq!(
-        call(
-            "send_to_agent",
-            json!({"agent":"z-claude", "message":"test"})
-        )["isError"],
-        true
-    );
+    let (selector, thread) = if project_scope {
+        assert_eq!(agents.as_array().unwrap().len(), 2);
+        assert!(agents.as_array().unwrap().iter().all(|row| row["project_id"] == json!(source_project)));
+        assert_eq!(call("send_to_agent", json!({"agent": "receiver", "message": "ping"}))["isError"], true);
+        let target = call("get_agent", json!({"chat_id": peer_chat}));
+        assert_eq!(target["available"], true, "{target}");
+        assert_eq!(target["project_id"], json!(peer_project));
+        (json!({"chat_id": peer_chat}), target["thread_id"].clone())
+    } else {
+        assert_eq!(agents[0]["branch"], "topic");
+        assert_eq!(agents[0]["agent"], "receiver");
+        assert_eq!(agents[0]["thread_id"], "current");
+        assert_eq!(agents[1]["agent"], "z-claude");
+        assert_eq!(agents[1]["can_use_angelos_mcp"], true);
+        assert_eq!(agents[1]["available"], false);
+        assert!(agents[1]["unavailable_reason"].is_string());
+        assert_eq!(call("send_to_agent", json!({"agent":"z-claude", "message":"test"}))["isError"], true);
+        (json!({"agent": "receiver"}), agents[0]["thread_id"].clone())
+    };
     for tool in ["send_to_agent", "queue_delegation"] {
-        let stale = call(
-            tool,
-            json!({"agent":"receiver","message":"ping","thread_id":"old"}),
-        );
-        assert_eq!(stale["isError"], true);
-        let mut result = call(
-            tool,
-            json!({"agent":"receiver","message":"ping","thread_id":agents[0]["thread_id"]}),
-        );
+        let mut args = selector.clone();
+        args["message"] = json!("ping");
+        args["thread_id"] = json!("old");
+        assert_eq!(call(tool, args.clone())["isError"], true);
+        args["thread_id"] = thread.clone();
+        let mut result = call(tool, args);
         for _ in 0..100 {
             if result.get("delegation_id").is_none() || result["status"] == "completed" {
                 break;

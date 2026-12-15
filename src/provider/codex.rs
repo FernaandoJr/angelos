@@ -61,7 +61,10 @@ impl ProviderAdapter for CodexAdapter {
         request: SessionRequest<'_>,
         program: &Path,
     ) -> io::Result<Box<dyn AgentSession>> {
-        let options = session_options(&request.account.home, request.executable)?;
+        let mut options = Vec::from(session_options(&request.account.home, request.executable)?);
+        if let Some(checkout) = &request.checkout {
+            options.push(format!("mcp_servers.angelos.env.ANGELOS_PROJECT_CHAT=\"{}\"", checkout.id));
+        }
         let checkout = request
             .checkout
             .as_ref()
@@ -283,6 +286,10 @@ impl DelegationTarget for CodexTarget {
 
     fn check_conversation(&self, expected: Option<&str>) -> io::Result<()> {
         self.0.check_thread(expected)
+    }
+
+    fn check_workspace(&self, chat: uuid::Uuid, directory: &Path) -> io::Result<()> {
+        self.0.check_workspace(chat, directory)
     }
 
     fn send(
