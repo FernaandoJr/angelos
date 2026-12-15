@@ -1743,6 +1743,7 @@ impl Workspace {
         style.image_failed = crate::i18n::message!(language, "terminalImageFailed").into();
         style.input_failed = crate::i18n::message!(language, "terminalInputFailed").into();
         style.clipboard_writes = self.layout.terminal_clipboard_writes;
+        style.padding = crate::theme::ui_rem(8.);
         style
     }
 

@@ -3,7 +3,7 @@
 //! Runs on every frame, so it reads the grid and nothing else - no I/O, no
 //! font enumeration. Cell measurement is memoised on the view.
 
-use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::{term::cell::Flags, vte::ansi::{Color, NamedColor}};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
@@ -38,8 +38,11 @@ impl<T: Transport> Render for TerminalView<T> {
         let history_background = self.prompt_input
             .and_then(|input| input.history_prompt_background)
             .zip(self.style.light_prompt_background);
-        let rows = self.terminal.with_grid(|grid| {
-            rows(grid, show_cursor, &colors, prompt_background, history_background, self.hover_link, &self.style)
+        let (background, rows) = self.terminal.with_grid(|grid| {
+            (
+                viewport_background(grid, &colors),
+                rows(grid, show_cursor, &colors, prompt_background, history_background, self.hover_link, &self.style),
+            )
         });
         let view = cx.weak_entity();
         #[cfg(windows)]
@@ -81,7 +84,8 @@ impl<T: Transport> Render for TerminalView<T> {
              // host's theme sets - otherwise the rows drawn and the rows the
              // program was told it has drift apart.
              .line_height(px(metrics.height))
-             .bg(rgb(colors.background))
+             .bg(rgb(background))
+             .p(self.style.padding)
              .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_down))
              .on_mouse_up(MouseButton::Left, cx.listener(Self::on_left_up))
              .on_mouse_move(cx.listener(Self::on_mouse_move))
@@ -92,7 +96,7 @@ impl<T: Transport> Render for TerminalView<T> {
                      this.paste_paths(paths.paths(), cx);
                  }
              }))
-             .child(fit)
+             .child(div().relative().flex().flex_col().size_full().child(fit)
              .children(rows.into_iter().map(|spans| {
                  let mut column = 0;
                  let edge = |column: usize| {
@@ -111,7 +115,7 @@ impl<T: Transport> Render for TerminalView<T> {
                      }))
              }))
              .children(preedit)
-             .children(link_menu)
+             .children(link_menu))
              .children(self.input_error.iter().map(|error| {
                  div().absolute().bottom_0().right_0().max_w_full().px_2().py_1()
                      .bg(rgb(0x583039)).text_color(rgb(0xffffff)).child(match error {
@@ -126,6 +130,29 @@ impl<T: Transport> Render for TerminalView<T> {
                      })
              }))
     }
+}
+
+/// Full-screen programs may paint the entire grid with an explicit fill.
+/// Extend a uniform fill at the corners to the padding and fractional cells.
+fn viewport_background(grid: &Grid, colors: &TerminalPalette) -> u32 {
+    let size = grid.size();
+    let background_at = |row, column| {
+        let cell = grid.row_cells(row).nth(column)?;
+        if cell.flags.contains(Flags::INVERSE) || cell.bg == Color::Named(NamedColor::Background) {
+            return None;
+        }
+        Some(palette::resolve(cell.bg, false, colors))
+    };
+    let bottom = size.rows - 1;
+    let right = size.columns - 1;
+    if let Some(background) = background_at(0, 0)
+        && [(0, right), (bottom, 0), (bottom, right)]
+            .into_iter()
+            .all(|(row, column)| background_at(row, column) == Some(background))
+    {
+        return background;
+    }
+    colors.background
 }
 
 /// One run of cells that share colours and attributes.

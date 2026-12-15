@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **Terminal background.** A full-screen terminal's background fills the panel, including the padding around the grid.
+
 - **Codex light terminal.** Sent messages use the same background as the input field.
 
 ## v0.6.1

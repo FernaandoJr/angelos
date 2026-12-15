@@ -1508,7 +1508,7 @@ impl Workspace {
             Tab::Terminal(id) => self.terminals.iter().find(|row| row.0 == *id).map_or_else(
                 || div().into_any_element(),
                 |row| match &row.2 {
-                    Ok(terminal) => self.terminal_surface(cx, terminal).into_any_element(),
+                    Ok(terminal) => self.terminal_surface(terminal).into_any_element(),
                     Err(error) => message(cx, error.localized(language)).into_any_element(),
                 },
             ),
@@ -1640,7 +1640,7 @@ impl Workspace {
                                         ),
                                     ),
                                 )
-                                .child(div().flex_1().min_h_0().child(self.terminal_surface(cx, view))),
+                                .child(div().flex_1().min_h_0().child(self.terminal_surface(view))),
                         )
                     }),
             )
@@ -1733,7 +1733,7 @@ impl Workspace {
             })
     }
 
-    fn terminal_surface(&self, cx: &App, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
+    fn terminal_surface(&self, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
         let snippets = self
             .layout
@@ -1745,8 +1745,6 @@ impl Workspace {
         let target = terminal.clone();
         div()
             .size_full()
-            .p(crate::theme::ui_rem(8.))
-            .bg(rgb(terminal.read(cx).style().palette.background))
             .child(terminal.clone())
             .context_menu(move |menu, _, _| {
                 let menu = snippets.iter().fold(menu, |menu, snippet| {
@@ -1780,7 +1778,7 @@ impl Workspace {
         let status = self.agents.get(id);
         let content = match status {
             Some(AgentState::Ready { terminal, .. }) => {
-                self.terminal_surface(cx, terminal).into_any_element()
+                self.terminal_surface(terminal).into_any_element()
             }
             Some(AgentState::Failed(error)) => {
                 let retry_id = id.clone();
