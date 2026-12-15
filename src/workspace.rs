@@ -1368,7 +1368,9 @@ impl Workspace {
                     previous.push(repository.managed_checkout(&data, old)?.path);
                 }
                 drop(previous_live);
-                let mut live = start_agent(&account, binding.thread.as_deref(), Some((&path, chat, &previous)), permissions)?;
+                // Each provider checkpoints the conversation under this chat ID.
+                // The project index is updated asynchronously for discovery and history.
+                let mut live = start_agent(&account, None, Some((&path, chat, &previous)), permissions)?;
                 if target.is_some() && binding.worktree.is_some() {
                     live.confirm_checkout_move()?;
                 }
