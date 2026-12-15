@@ -63,7 +63,7 @@ struct CheckoutTerminal {
     project: Uuid,
     checkout: PathBuf,
     directory: PathBuf,
-    _guard: crate::projects::ActivityGuard,
+    _guard: Option<crate::projects::ActivityGuard>,
 }
 
 actions!(
@@ -371,8 +371,10 @@ impl Workspace {
                 diagnostics::event("projects.sessions.load_failed", json!({"error": error.to_string()}));
             })
             .ok();
-        let selected_project = layout
-            .selected_project
+        let selected_project = project_sessions
+            .as_ref()
+            .and_then(|state| state.selected_project)
+            .or(layout.selected_project)
             .filter(|id| projects.iter().any(|project| project.id == *id));
         let entity = cx.new(|cx| {
             cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
@@ -633,6 +635,7 @@ impl Workspace {
                 let active = this.visible_tabs().next().cloned();
                 this.active = active;
             }
+            this.restore_checkout_terminals(window, cx);
             if this.active.is_none() {
                 this.focus.focus(window, cx);
             }
@@ -1144,6 +1147,10 @@ impl Workspace {
     fn save_layout(&mut self) -> std::io::Result<()> {
         self.layout.git_panel_open = Some(self.git_panel_open);
         self.layout.selected_project = self.selected_project;
+        if self.project_sessions.as_ref().is_some_and(|state| state.selected_project != self.selected_project) {
+            let selected = self.selected_project;
+            self.edit_project_sessions(|state| state.selected_project = selected);
+        }
         self.layout.tabs = self
             .tabs
             .iter()
@@ -1179,6 +1186,16 @@ impl Workspace {
         self.active = Some(tab.clone());
         self.sync_active_checkout(window, cx);
         self.active_project_tabs.insert(self.selected_project, tab.clone());
+        if let Tab::Terminal(id) = &tab
+            && let Some(project) = self.selected_project
+        {
+            self.edit_project_sessions(|state| {
+                let session = state.projects.entry(project).or_default();
+                if session.tabs.iter().any(|tab| tab.id == *id) {
+                    session.active_tab = Some(*id);
+                }
+            });
+        }
         let terminal = match &tab {
             Tab::Agent(id) => match self.agents.get(id) {
                 Some(AgentState::Ready { terminal, .. }) => Some(terminal),
@@ -1444,7 +1461,13 @@ impl Workspace {
         self.split_terminals.retain(|split| split.owner != tab);
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
-            self.terminal_checkout_guards.remove(&id);
+            if let Some(terminal) = self.terminal_checkout_guards.remove(&id) {
+                self.edit_project_sessions(|state| {
+                    if let Some(session) = state.projects.get_mut(&terminal.project) {
+                        session.close_tab(id);
+                    }
+                });
+            }
         }
         if self.active.as_ref() == Some(&tab) {
             let next = self.visible_tabs().last().cloned();
@@ -1474,24 +1497,24 @@ impl Workspace {
         if self.archive_busy {
             return;
         }
-        let id = self.add_terminal(name, command, cx);
+        let id = Uuid::new_v4();
+        self.add_terminal(id, name, command, cx);
         self.activate(Tab::Terminal(id), window, cx);
     }
 
     fn add_terminal(
         &mut self,
+        id: Uuid,
         name: TerminalTitle,
         command: PtyCommand,
         cx: &mut Context<Self>,
-    ) -> Uuid {
-        let id = Uuid::new_v4();
+    ) {
         self.terminals.push((
             id,
             name,
             terminal(command, self.terminal_view_style(cx), None, cx),
         ));
         self.tabs.push(Tab::Terminal(id));
-        id
     }
 
     pub(crate) fn open_split_terminal(
@@ -2201,23 +2224,32 @@ impl Workspace {
         if !self.projects.iter().any(|entry| entry.id == project) || self.agent(&account).is_none() {
             return;
         }
+        self.edit_project_sessions(|state| {
+            let session = state.projects.entry(project).or_default();
+            let enabled = session.chats.iter().find_map(|(id, chat)| {
+                (chat.account == account && chat.enabled).then_some(*id)
+            });
+            if let Some(id) = enabled {
+                session.disable_chat(id);
+            } else {
+                session.enable_account(account);
+            }
+        });
+        cx.notify();
+    }
+
+    fn edit_project_sessions(
+        &mut self,
+        edit: impl FnOnce(&mut crate::project_sessions::ProjectSessions),
+    ) {
         let Some(mut next) = self.project_sessions.clone() else {
             return;
         };
-        let session = next.projects.entry(project).or_default();
-        let enabled = session.chats.iter().find_map(|(id, chat)| {
-            (chat.account == account && chat.enabled).then_some(*id)
-        });
-        if let Some(id) = enabled {
-            session.disable_chat(id);
-        } else {
-            session.enable_account(account);
-        }
+        edit(&mut next);
         match crate::platform::data_dir().and_then(|data| next.save(&data)) {
             Ok(()) => self.project_sessions = Some(next),
             Err(error) => self.set_io_error(error),
         }
-        cx.notify();
     }
 
     fn set_io_error(&mut self, error: io::Error) {
@@ -3011,7 +3043,7 @@ impl Workspace {
                             || this.selected_project == Some(project_id);
                         if reuse
                             && let Some((&id, _)) = this.terminal_checkout_guards.iter().find(
-                                |(_, terminal)| terminal.project == project_id && terminal.directory == path,
+                                |(_, terminal)| terminal.project == project_id && terminal.directory == path && terminal._guard.is_some(),
                             )
                         {
                             if take_focus {
@@ -3019,21 +3051,13 @@ impl Workspace {
                             }
                             return;
                         }
-                        let (key, command) = this.shell_command();
-                        let folder = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
-                        let id = this.add_terminal(
-                            TerminalTitle::Shell { key, folder: Some(folder) },
-                            command.cwd(crate::platform::terminal_directory(&path)),
-                            cx,
-                        );
-                        this.terminal_checkout_guards.insert(id, CheckoutTerminal {
-                            project: project_id,
-                            checkout,
-                            directory: path,
-                            _guard: guard,
+                        let id = Uuid::new_v4();
+                        this.error = None;
+                        this.install_checkout_terminal(id, project_id, checkout.clone(), Ok((path, guard)), cx);
+                        this.edit_project_sessions(|state| {
+                            state.projects.entry(project_id).or_default().record_terminal(id, None, Some(checkout));
                         });
                         if take_focus {
-                            this.error = None;
                             this.activate(Tab::Terminal(id), window, cx);
                         }
                     }
@@ -3044,6 +3068,101 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn install_checkout_terminal(
+        &mut self,
+        id: Uuid,
+        project: Uuid,
+        checkout: PathBuf,
+        result: io::Result<(PathBuf, crate::projects::ActivityGuard)>,
+        cx: &mut Context<Self>,
+    ) {
+        let (key, command) = self.shell_command();
+        let folder = checkout.file_name().unwrap_or(checkout.as_os_str()).to_string_lossy().into_owned();
+        let title = TerminalTitle::Shell { key, folder: Some(folder) };
+        let (directory, guard) = match result {
+            Ok((path, guard)) => {
+                let command = command.cwd(crate::platform::terminal_directory(&path));
+                self.add_terminal(id, title, command, cx);
+                (path, Some(guard))
+            }
+            Err(error) => {
+                self.tabs.push(Tab::Terminal(id));
+                self.terminals.push((id, title, Err(error.into())));
+                (checkout.clone(), None)
+            }
+        };
+        self.terminal_checkout_guards.insert(id, CheckoutTerminal {
+            project,
+            checkout,
+            directory,
+            _guard: guard,
+        });
+    }
+
+    fn restore_checkout_terminals(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use crate::project_sessions::ProjectTabContent;
+        let Some(state) = &self.project_sessions else {
+            return;
+        };
+        let terminals: Vec<_> = self.projects.iter().flat_map(|project| {
+            state.projects.get(&project.id).into_iter().flat_map(move |session| {
+                session.tabs.iter().filter_map(move |tab| match &tab.content {
+                    ProjectTabContent::Terminal { worktree, checkout } => {
+                        Some((project.clone(), tab.id, *worktree, checkout.clone()))
+                    }
+                    ProjectTabContent::Chat { .. } => None,
+                })
+            })
+        }).collect();
+
+        if terminals.is_empty() {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let results = cx.background_spawn(async move {
+                terminals.into_iter().map(|(project, id, worktree, checkout)| {
+                    let mut checkout = checkout.unwrap_or_else(|| project.primary_checkout.clone());
+                    let result = (|| {
+                        let data = crate::platform::data_dir()?;
+                        let guard = project.session_guard(&data)?;
+                        if let Some(id) = worktree {
+                            checkout = project.managed_checkout(&data, id)?.path;
+                        }
+                        let path = project.resolve_checkout(project.current_checkout(&checkout))?;
+                        Ok((path, guard))
+                    })();
+                    (project.id, id, checkout, result)
+                }).collect::<Vec<_>>()
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let existing_tabs = this.tabs.len();
+                for (project, id, checkout, result) in results {
+                    if this.projects.iter().any(|entry| entry.id == project) {
+                        this.install_checkout_terminal(id, project, checkout, result, cx);
+                    }
+                }
+                this.tabs.rotate_left(existing_tabs);
+                let has_active_selection = this.active_project_tabs.contains_key(&this.selected_project);
+                if let Some(state) = &this.project_sessions {
+                    for (project, session) in &state.projects {
+                        let id = session.active_tab.or_else(|| session.tabs.first().map(|tab| tab.id));
+                        if let Some(id) = id
+                            && this.terminal_checkout_guards.get(&id).is_some_and(|terminal| terminal.project == *project)
+                        {
+                            this.active_project_tabs.entry(Some(*project)).or_insert(Tab::Terminal(id));
+                        }
+                    }
+                }
+                if !has_active_selection && this.settings_page.is_none()
+                    && let Some(tab) = this.active_project_tabs.get(&this.selected_project).cloned()
+                {
+                    this.activate(tab, window, cx);
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     pub(crate) fn open_checkout_externally(

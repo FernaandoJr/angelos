@@ -2,7 +2,7 @@
 //!
 //! Provider credentials and live processes belong to their existing stores.
 
-use std::{collections::BTreeMap, fs, io, path::Path};
+use std::{collections::BTreeMap, fs, io, path::{Path, PathBuf}};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -40,7 +40,11 @@ pub(crate) struct ProjectTab {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ProjectTabContent {
     Chat { chat: Uuid },
-    Terminal { worktree: Option<Uuid> },
+    Terminal {
+        worktree: Option<Uuid>,
+        #[serde(default)]
+        checkout: Option<PathBuf>,
+    },
 }
 
 impl ProjectSessions {
@@ -104,8 +108,11 @@ impl ProjectSession {
         Some(self.open_tab(content))
     }
 
-    pub fn open_terminal(&mut self, worktree: Option<Uuid>) -> Uuid {
-        self.open_tab(ProjectTabContent::Terminal { worktree })
+    pub fn record_terminal(&mut self, id: Uuid, worktree: Option<Uuid>, checkout: Option<PathBuf>) {
+        self.tabs.push(ProjectTab {
+            id,
+            content: ProjectTabContent::Terminal { worktree, checkout },
+        });
     }
 
     fn open_tab(&mut self, content: ProjectTabContent) -> Uuid {
@@ -150,7 +157,7 @@ mod tests {
             binding.thread = Some(thread.into());
             binding.worktree = Some(worktree);
             for _ in 0..terminal_count {
-                project.open_terminal(Some(worktree));
+                project.record_terminal(Uuid::new_v4(), Some(worktree), None);
             }
             assert_eq!(project.open_chat(chat), project.open_chat(chat));
         }
@@ -173,11 +180,37 @@ mod tests {
     }
 
     #[test]
+    fn terminal_descriptors_keep_their_order_and_checkout_after_restart() -> io::Result<()> {
+        let data = tempfile::tempdir()?;
+        let mut state = ProjectSessions::default();
+        let project = Uuid::new_v4();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let checkout = data.path().join("feature checkout");
+        let session = state.projects.entry(project).or_default();
+        session.record_terminal(first, None, Some(checkout.clone()));
+        session.record_terminal(second, None, None);
+        session.active_tab = Some(first);
+        state.save(data.path())?;
+
+        let restored = ProjectSessions::load(data.path())?;
+        let session = &restored.projects[&project];
+        assert_eq!(session.active_tab, Some(first));
+        assert_eq!(session.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [first, second]);
+        assert_eq!(session.tabs[0].content, ProjectTabContent::Terminal {
+            worktree: None,
+            checkout: Some(checkout),
+        });
+        Ok(())
+    }
+
+    #[test]
     fn disabling_and_reenabling_an_account_preserves_the_chat_and_checkout() {
         let mut project = ProjectSession::default();
         let chat = project.enable_account("codex".into());
         project.chats.get_mut(&chat).unwrap().thread = Some("saved".into());
-        let terminal = project.open_terminal(None);
+        let terminal = Uuid::new_v4();
+        project.record_terminal(terminal, None, Some("checkout".into()));
         project.open_chat(chat).unwrap();
         project.disable_chat(chat);
         assert!(project.open_chat(chat).is_none());
