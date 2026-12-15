@@ -203,7 +203,7 @@ impl LiveSession {
     }
 
     pub(crate) fn conversation_title_source(&self) -> ConversationTitleSource {
-        ConversationTitleSource {
+        ConversationTitleSource::Codex {
             binding: self.endpoint.active_thread_path(),
             index: self.registration.with_file_name("session_index.jsonl"),
         }
@@ -531,9 +531,10 @@ pub struct Conversation {
     pub title: String,
 }
 
-pub(crate) struct ConversationTitleSource {
-    binding: PathBuf,
-    index: PathBuf,
+#[derive(Clone)]
+pub(crate) enum ConversationTitleSource {
+    Codex { binding: PathBuf, index: PathBuf },
+    SessionMetadata { id: String, path: PathBuf },
 }
 
 #[derive(Default)]
@@ -544,11 +545,17 @@ pub(crate) struct ConversationTitle {
 
 impl ConversationTitleSource {
     pub(crate) fn refresh(&self, state: &mut ConversationTitle) -> io::Result<()> {
-        let Some(thread) = read_thread_id(&self.binding)? else {
-            *state = ConversationTitle::default();
-            return Ok(());
+        let (thread, path) = match self {
+            Self::Codex { binding, index } => {
+                let Some(thread) = read_thread_id(binding)? else {
+                    *state = ConversationTitle::default();
+                    return Ok(());
+                };
+                (thread, index)
+            }
+            Self::SessionMetadata { id, path } => (id.clone(), path),
         };
-        let metadata = match fs::metadata(&self.index) {
+        let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 *state = ConversationTitle::default();
@@ -558,9 +565,20 @@ impl ConversationTitleSource {
         };
         let stamp = (thread, metadata.modified()?, metadata.len());
         if state.stamp.as_ref() != Some(&stamp) {
-            state.title = read_conversation_titles(&self.index)?
-                .remove(&stamp.0)
-                .filter(|title| !title.trim().is_empty());
+            let title = match self {
+                Self::Codex { .. } => read_conversation_titles(path)?.remove(&stamp.0),
+                Self::SessionMetadata { id, .. } => {
+                    #[derive(Deserialize)]
+                    #[serde(rename_all = "camelCase")]
+                    struct Metadata {
+                        session_id: String,
+                        title: Option<String>,
+                    }
+                    let metadata: Metadata = serde_json::from_reader(fs::File::open(path)?)?;
+                    (metadata.session_id == *id).then_some(metadata.title).flatten()
+                }
+            };
+            state.title = title.filter(|title| !title.trim().is_empty());
             state.stamp = Some(stamp);
         }
         Ok(())

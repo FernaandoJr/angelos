@@ -82,7 +82,7 @@ impl ProviderAdapter for Antigravity {
             crate::accounts::AgentPermissionMode::Ask => terminal,
             crate::accounts::AgentPermissionMode::Yolo => terminal.arg("--dangerously-skip-permissions"),
         };
-        acp::session::open(request, command, terminal, "--conversation", |init| {
+        acp::session::open(request, command, terminal, "--conversation", None, |init| {
             if init.agent_capabilities.load_session
                 && init
                     .agent_info
