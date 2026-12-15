@@ -91,7 +91,15 @@ fn start_managed_session(
 ) -> io::Result<Box<dyn AgentSession>> {
     let home = &request.account.home;
     let mut command = profile_command(program, home);
+    let project_chat = request.checkout.as_ref().map(|checkout| checkout.id);
     let mcp = mcp_configuration(request.executable, home, data)?;
+    let mcp = if let Some(chat) = project_chat {
+        let mut config: serde_json::Value = serde_json::from_str(&mcp)?;
+        config["mcp"]["angelos"]["environment"]["ANGELOS_PROJECT_CHAT"] = json!(chat);
+        config.to_string()
+    } else {
+        mcp
+    };
     command.env("OPENCODE_CONFIG_CONTENT", mcp);
     let permissions = match request.permission_mode {
         crate::accounts::AgentPermissionMode::Ask => r#"{"*":"ask"}"#,
@@ -109,7 +117,7 @@ fn start_managed_session(
             .arg("--session")
             .arg(&id)
             .cwd(cwd);
-        let (terminal, session) = terminal::Terminal::attach(home, server, terminal, &directory)?;
+        let (terminal, session) = terminal::Terminal::attach(home, server, terminal, &directory, project_chat.map(|chat| (chat, cwd)))?;
         Ok((id, terminal, session))
     })
 }
@@ -377,6 +385,7 @@ mod tests {
         }
         let checkout = fixture.path().join("workspace");
         fs::create_dir(&checkout)?;
+        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&checkout).status()?.success());
         let profile = crate::accounts::create_account(
             &Registry::builtin(),
             &data.join("accounts"),
@@ -532,7 +541,8 @@ mod tests {
                     "OPENCODE_CONFIG_CONTENT",
                     mcp_configuration(executable, &sender.home, data)?,
                 ),
-            std::time::Duration::from_secs(100),
+            // Allow the MCP call to finish within its 120-second timeout, plus model startup.
+            std::time::Duration::from_secs(150),
             |line| completed_tool(line).is_some(),
         )?;
         let report = stdout
@@ -560,6 +570,7 @@ mod tests {
             })?);
         let checkout = fixture.path().join("workspace with spaces");
         fs::create_dir(&checkout)?;
+        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&checkout).status()?.success());
         let checkout_id = uuid::Uuid::new_v4();
         let registry = Registry::builtin();
         let first = crate::accounts::create_account(&registry, fixture.path(), &ID, "OpenCode A")?;

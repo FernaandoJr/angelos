@@ -32,15 +32,18 @@ pub fn serve() -> io::Result<()> {
             Some("ping") => json!({}),
             Some("tools/list") => {
                 let mut listing = json!({"tools": [
-                {"name":"list_agents","description":"List other Angelos agents, availability and current conversation, repository and branch. Pass the returned thread_id when delegating to that conversation.","inputSchema":{"type":"object","properties":{}}},
+                {"name":"list_projects","description":"List Angelos projects with stable IDs and configured chat counts.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Optional project name filter."}}}},
+                {"name":"list_agents","description":"List Angelos agents. Supply project_id for the chats configured in a project, or scope=all for chats across projects.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"},"scope":{"type":"string","enum":["all"]}}}},
+                {"name":"get_agent","description":"Look up a project chat by its stable ID.","inputSchema":{"type":"object","properties":{"chat_id":{"type":"string","format":"uuid"}},"required":["chat_id"]}},
+                {"name":"list_worktrees","description":"List managed worktrees and their chat bindings in a project.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"}},"required":["project_id"]}},
                 {"name":"get_usage","description":"Read provider usage for all Angelos profiles (including yourself), or only your own; profiles whose provider reports no usage say so. Reports limit windows, resets, snapshot freshness and current-conversation tokens. Refreshes missing or stale limits by default.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
-                {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["agent","message"]}},
+                {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["message"]}},
                 {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"send_to_agent","description":"Send a task to another Angelos agent using its configured provider account and wait for its response.","inputSchema":{
                     "type":"object",
-                    "properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
-                    "required":["agent","message"]
+                    "properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
+                    "required":["message"]
                 }}
             ]});
                 listing["tools"].as_array_mut().unwrap().extend(crate::theme_ai::tools());
@@ -82,11 +85,11 @@ enum State {
     Failed(String),
 }
 
-pub(crate) struct DelegationControl(Mutex<State>);
+pub(crate) struct DelegationControl(Mutex<State>, Option<ProjectRoute>);
 
 impl DelegationControl {
     pub(crate) fn new() -> Self {
-        Self(Mutex::new(State::Pending))
+        Self(Mutex::new(State::Pending), None)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -108,6 +111,9 @@ impl DelegationControl {
         let mut state = self.state();
         if matches!(*state, State::Cancelled) {
             return Err(io::Error::other("Delegação cancelada antes do envio."));
+        }
+        if let Some(route) = &self.1 {
+            route.verify()?;
         }
         *state = State::Sending;
         Ok(())
@@ -216,12 +222,13 @@ fn queue_delegation(
         }
     }
 
-    let agent = argument(params, "agent")?.to_owned();
     let body = argument(params, "message")?.to_owned();
-    let (source, destination) = resolve_destination(params)?;
+    let (source, agent, destination, route) = resolve_destination(params)?;
     let thread = destination.conversation().to_owned();
     let trace = uuid::Uuid::new_v4().to_string();
-    let control = Arc::new(DelegationControl::new());
+    let mut control = DelegationControl::new();
+    control.1 = route;
+    let control = Arc::new(control);
     let sender = source.name.clone();
     let source_id = source.id.clone();
     let request_id = id.clone();
@@ -257,18 +264,46 @@ fn queue_delegation(
 #[cfg(test)]
 mod tests {
     use super::{DelegationControl, State};
-    use std::sync::Mutex;
+
+    #[test]
+    fn a_queued_route_refuses_a_rebound_chat_before_send() -> std::io::Result<()> {
+        use super::ProjectRoute;
+        use crate::project_sessions::ProjectSessions;
+        use serde_json::json;
+        use uuid::Uuid;
+
+        let data = tempfile::tempdir()?;
+        let project = Uuid::new_v4();
+        let original = Uuid::new_v4();
+        let mut state = ProjectSessions::default();
+        let session = state.projects.entry(project).or_default();
+        let chat = session.enable_account("receiver".into());
+        let binding = session.chats.get_mut(&chat).unwrap();
+        binding.worktree = Some(Uuid::new_v4());
+        state.save(data.path())?;
+        let checkout = serde_json::from_value(json!({"root":data.path(),"git_dir":data.path()}))?;
+        let mut control = DelegationControl::new();
+        control.1 = Some(ProjectRoute {
+            data: data.path().to_owned(), project, chat, account: "receiver".into(),
+            worktree: original, checkout, thread: "captured".into(),
+        });
+        control.mark_queued();
+        let error = control.begin_send().unwrap_err();
+        assert!(error.to_string().contains("worktree changed"), "{error}");
+        assert!(matches!(*control.state(), State::Queued));
+        Ok(())
+    }
 
     #[test]
     fn cancel_is_only_allowed_before_send() {
-        let pending = DelegationControl(Mutex::new(State::Pending));
+        let pending = DelegationControl::new();
         pending.mark_queued();
         pending.cancel().unwrap();
         assert!(pending.begin_send().is_err());
         pending.complete(Ok(vec!["late".into()]));
         assert!(pending.cancelled());
 
-        let sending = DelegationControl(Mutex::new(State::Pending));
+        let sending = DelegationControl::new();
         sending.begin_send().unwrap();
         assert!(sending.cancel().is_err());
         sending.mark_running("turn-1");
@@ -330,25 +365,120 @@ pub(crate) fn capture_target_in(
         .capture(&agent.home)
 }
 
+#[derive(Clone)]
+struct ProjectRoute {
+    data: std::path::PathBuf,
+    project: uuid::Uuid,
+    chat: uuid::Uuid,
+    account: crate::accounts::AccountId,
+    worktree: uuid::Uuid,
+    checkout: crate::live::CheckoutIdentity,
+    thread: String,
+}
+
+impl ProjectRoute {
+    fn verify(&self) -> io::Result<()> {
+        let state = crate::project_sessions::ProjectSessions::load(&self.data)?;
+        let binding = state.projects.get(&self.project)
+            .and_then(|session| session.chats.get(&self.chat))
+            .filter(|chat| chat.enabled && chat.worktree == Some(self.worktree) && chat.account == self.account)
+            .ok_or_else(|| io::Error::other("The destination chat or its worktree changed. List agents again."))?;
+        if binding.thread.as_ref().is_some_and(|thread| thread != &self.thread) {
+            return Err(io::Error::other("The destination conversation changed. List agents again."));
+        }
+        let project = crate::projects::list()?.into_iter().find(|project| project.id == self.project)
+            .ok_or_else(|| io::Error::other("The destination project is unavailable."))?;
+        let path = project_checkout(&project, &self.data, self.worktree)?;
+        if self.checkout != crate::live::CheckoutIdentity::capture(&path)? {
+            return Err(io::Error::other("The destination checkout changed. List agents again."));
+        }
+        Ok(())
+    }
+}
+
+fn project_checkout(project: &crate::projects::Project, data: &std::path::Path, worktree: uuid::Uuid) -> io::Result<std::path::PathBuf> {
+    let entry = project.managed_checkout(data, worktree)?;
+    if entry.phase != crate::projects::CheckoutPhase::Ready {
+        return Err(io::Error::other("The destination worktree is unavailable."));
+    }
+    project.resolve_checkout(&entry.path)
+}
+
+fn caller_chat(state: &crate::project_sessions::ProjectSessions, caller: &crate::accounts::Account) -> io::Result<Option<(uuid::Uuid, uuid::Uuid)>> {
+    let Some(id) = env::var_os("ANGELOS_PROJECT_CHAT").filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let id = id.to_str().and_then(|id| uuid::Uuid::parse_str(id).ok()).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "Invalid caller project chat ID.")
+    })?;
+    let projects = crate::projects::list()?;
+    projects.iter().find_map(|project| {
+        state.projects.get(&project.id)?.chats.get(&id)
+            .filter(|chat| chat.account == caller.id && chat.enabled)
+            .map(|_| (project.id, id))
+    }).map(Some).ok_or_else(|| io::Error::other("The caller project chat is no longer available."))
+}
+
 fn resolve_destination(
     params: &Value,
-) -> io::Result<(crate::accounts::Account, Box<dyn DelegationTarget>)> {
-    let name = argument(params, "agent")?;
-    let (sender, agents) = participants()?;
-    let mut matches = agents.iter().filter(|agent| agent.name == name);
-    let target = matches
-        .next()
-        .ok_or_else(|| io::Error::other("Destino inexistente ou igual à conta atual."))?;
-    if matches.next().is_some() {
-        return Err(io::Error::other("Mais de um agente tem esse nome."));
+) -> io::Result<(crate::accounts::Account, String, Box<dyn DelegationTarget>, Option<ProjectRoute>)> {
+    let (sender, mut agents) = participants()?;
+    agents.push(sender.clone());
+    let data = crate::platform::data_dir()?;
+    let state = crate::project_sessions::ProjectSessions::load(&data)?;
+    let caller = caller_chat(&state, &sender)?;
+    let chat_id = optional_uuid(params, "chat_id")?;
+    let name = params["arguments"].get("agent").map(|_| argument(params, "agent")).transpose()?;
+    if chat_id.is_some() == name.is_some() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Specify either chat_id or agent."));
     }
-    let destination = capture_target(target)?;
-    let expected = params["arguments"]
-        .get("thread_id")
-        .map(|_| argument(params, "thread_id"))
-        .transpose()?;
-    destination.check_conversation(expected)?;
-    Ok((sender, destination))
+    let expected = params["arguments"].get("thread_id").map(|_| argument(params, "thread_id")).transpose()?;
+    if chat_id.is_some() || caller.is_some() {
+        let mut candidates = state.projects.iter()
+            .filter(|(project, _)| chat_id.is_some() || caller.is_some_and(|(caller_project, _)| **project == caller_project))
+            .flat_map(|(project, session)| {
+                session.chats.iter().filter_map(|(id, chat)| {
+                    let account = agents.iter().find(|account| account.id == chat.account)?;
+                    let matches = chat_id.map_or_else(|| name == Some(account.name.as_str()), |requested| requested == *id);
+                    (chat.enabled && matches).then_some((*project, *id, chat, account))
+                })
+            });
+        let (project_id, id, chat, account) = candidates.next().ok_or_else(|| io::Error::other("Project chat not found."))?;
+        if candidates.next().is_some() {
+            return Err(io::Error::other("More than one chat matches. Specify chat_id."));
+        }
+        if caller.is_some_and(|(_, sender_id)| sender_id == id) || account.id == sender.id {
+            return Err(io::Error::other("The destination uses the caller's provider account."));
+        }
+        let project = crate::projects::list()?.into_iter().find(|project| project.id == project_id)
+            .ok_or_else(|| io::Error::other("The destination project is unavailable."))?;
+        let worktree = chat.worktree.ok_or_else(|| io::Error::other("Open the destination project chat first."))?;
+        let path = project_checkout(&project, &data, worktree)?;
+        let target = capture_target(account)?;
+        target.check_workspace(id, &path)?;
+        target.check_conversation(expected)?;
+        let route = ProjectRoute {
+            data,
+            project: project_id,
+            chat: id,
+            account: account.id.clone(),
+            worktree,
+            checkout: crate::live::CheckoutIdentity::capture(&path)?,
+            thread: target.conversation().to_owned(),
+        };
+        return Ok((sender, account.name.clone(), target, Some(route)));
+    }
+    let mut matches = agents.iter().filter(|agent| Some(agent.name.as_str()) == name && agent.id != sender.id);
+    let account = matches.next().ok_or_else(|| io::Error::other("Destination not found."))?;
+    if matches.next().is_some() {
+        return Err(io::Error::other("More than one agent has that name."));
+    }
+    if state.projects.values().any(|session| session.chats.values().any(|chat| chat.enabled && chat.account == account.id)) {
+        return Err(io::Error::other("Specify chat_id for a project destination."));
+    }
+    let target = capture_target(account)?;
+    target.check_conversation(expected)?;
+    Ok((sender, account.name.clone(), target, None))
 }
 
 fn get_usage(params: &Value) -> io::Result<String> {
@@ -442,8 +572,75 @@ fn invoke(params: &Value) -> io::Result<String> {
             Ok(result.to_string())
         }
         Some("get_usage") => get_usage(params),
+        Some("list_worktrees") => {
+            participants()?;
+            let id = optional_uuid(params, "project_id")?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing project_id."))?;
+            let project = crate::projects::list()?
+                .into_iter()
+                .find(|project| project.id == id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Project not found."))?;
+            let data = crate::platform::data_dir()?;
+            let state = crate::project_sessions::ProjectSessions::load(&data)?;
+            let mut rows = Vec::new();
+            for checkout in project.managed_checkouts(&data)? {
+                let worktree = checkout.id;
+                let chat_ids: Vec<_> = state.projects.get(&id).into_iter()
+                    .flat_map(|session| &session.chats)
+                    .filter(|(_, chat)| chat.enabled && chat.worktree == Some(worktree))
+                    .map(|(chat_id, _)| chat_id)
+                    .collect();
+                rows.push(json!({
+                    "project_id": id,
+                    "worktree_id": worktree,
+                    "name": checkout.name,
+                    "branch": checkout.branch,
+                    "phase": checkout.phase,
+                    "path_present": checkout.path.try_exists()?,
+                    "shared": chat_ids.len() > 1,
+                    "chat_ids": chat_ids,
+                }));
+            }
+            Ok(json!(rows).to_string())
+        }
+        Some("list_projects") => {
+            participants()?;
+            let query = params["arguments"]
+                .get("query")
+                .map(|_| argument(params, "query"))
+                .transpose()?
+                .map(|value| value.to_lowercase());
+            let state = crate::project_sessions::ProjectSessions::load(&crate::platform::data_dir()?)?;
+            let projects: Vec<_> = crate::projects::list()?
+                .into_iter()
+                .filter(|project| query.as_ref().is_none_or(|query| project.name.to_lowercase().contains(query)))
+                .map(|project| {
+                    let chat_count = state.projects.get(&project.id).map_or(0, |session| {
+                        session.chats.values().filter(|chat| chat.enabled).count()
+                    });
+                    json!({"project_id": project.id, "name": project.name, "chat_count": chat_count})
+                })
+                .collect();
+            Ok(json!(projects).to_string())
+        }
         Some("list_agents") => {
-            let (_, agents) = participants()?;
+            if params["arguments"].get("project_id").is_some()
+                || params["arguments"].get("scope").is_some()
+            {
+                let project = optional_uuid(params, "project_id")?;
+                let scope = params["arguments"].get("scope");
+                if scope.is_some_and(|value| value.as_str() != Some("all"))
+                    || scope.is_some() == project.is_some()
+                {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "Specify project_id or scope=all."));
+                }
+                return Ok(json!(project_agents(project)?).to_string());
+            }
+            let (caller, agents) = participants()?;
+            let state = crate::project_sessions::ProjectSessions::load(&crate::platform::data_dir()?)?;
+            if let Some((project, _)) = caller_chat(&state, &caller)? {
+                return Ok(json!(project_agents(Some(project))?).to_string());
+            }
             let rows = agents
                 .into_iter()
                 .map(|agent| {
@@ -476,16 +673,87 @@ fn invoke(params: &Value) -> io::Result<String> {
                 .collect::<Vec<_>>();
             Ok(serde_json::to_string(&rows)?)
         }
+        Some("get_agent") => {
+            let id = optional_uuid(params, "chat_id")?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing chat_id."))?;
+            project_agents(None)?
+                .into_iter()
+                .find(|row| row["chat_id"].as_str() == Some(&id.to_string()))
+                .map(|row| row.to_string())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Project chat not found."))
+        }
         Some("send_to_agent") => {
             let body = argument(params, "message")?;
-            let (sender, destination) = resolve_destination(params)?;
+            let (sender, agent, destination, route) = resolve_destination(params)?;
             let thread = destination.conversation().to_owned();
-            let messages = destination.send(&sender.name, body, None)?;
+            let mut control = DelegationControl::new();
+            control.1 = route;
+            let messages = destination.send(&sender.name, body, Some(&control))?;
             if messages.is_empty() {
                 return Err(io::Error::other("O agente terminou sem resposta."));
             }
-            Ok(json!({"agent":argument(params, "agent")?, "thread_id":thread, "messages":messages}).to_string())
+            Ok(json!({"agent":agent, "thread_id":thread, "messages":messages}).to_string())
         }
         _ => Err(io::Error::other("Unknown tool")),
     }
+}
+
+fn optional_uuid(params: &Value, field: &str) -> io::Result<Option<uuid::Uuid>> {
+    params["arguments"]
+        .get(field)
+        .map(|_| {
+            uuid::Uuid::parse_str(argument(params, field)?)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+        })
+        .transpose()
+}
+
+fn project_agents(project_id: Option<uuid::Uuid>) -> io::Result<Vec<Value>> {
+    let (caller, mut accounts) = participants()?;
+    accounts.push(caller.clone());
+    let accounts: HashMap<_, _> = accounts.iter().map(|account| (&account.id, account)).collect();
+    let data = crate::platform::data_dir()?;
+    let state = crate::project_sessions::ProjectSessions::load(&data)?;
+    let projects = crate::projects::list()?;
+    let own_chat = caller_chat(&state, &caller)?;
+    if project_id.is_some_and(|id| !projects.iter().any(|project| project.id == id)) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "Project not found."));
+    }
+    let mut rows = Vec::new();
+    for project in projects.iter().filter(|project| project_id.is_none_or(|id| id == project.id)) {
+        let Some(session) = state.projects.get(&project.id) else {
+            continue;
+        };
+        for (chat_id, chat) in &session.chats {
+            let Some(account) = accounts.get(&chat.account).filter(|_| chat.enabled) else {
+                continue;
+            };
+            let checkout = chat.worktree.and_then(|id| project.managed_checkout(&data, id).ok());
+            let target = (|| {
+                let worktree = chat.worktree.ok_or_else(|| io::Error::other("Open the project chat first."))?;
+                let path = project_checkout(project, &data, worktree)?;
+                let target = capture_target(account)?;
+                target.check_workspace(*chat_id, &path)?;
+                let context = target.context()?;
+                Ok::<_, io::Error>(context)
+            })();
+            rows.push(json!({
+                "project_id": project.id,
+                "project": project.name,
+                "chat_id": chat_id,
+                "agent": account.name,
+                "provider": account.provider,
+                "worktree_id": chat.worktree,
+                "branch": checkout.as_ref().map(|record| record.branch.strip_prefix("refs/heads/").unwrap_or(&record.branch)),
+                "worktree_state": checkout.as_ref().map(|record| record.phase),
+                "thread_id": target.as_ref().ok().and_then(|context| context["thread_id"].as_str()).or(chat.thread.as_deref()),
+                "is_self": own_chat == Some((project.id, *chat_id)),
+                "can_use_angelos_mcp": crate::provider::registry()
+                    .supports(&account.provider, Capability::McpTools),
+                "available": target.is_ok(),
+                "unavailable_reason": target.err().map(|error| error.to_string()),
+            }));
+        }
+    }
+    Ok(rows)
 }

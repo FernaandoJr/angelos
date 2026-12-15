@@ -21,6 +21,7 @@ use crate::{
 pub(crate) enum SettingsPage {
     LocalProfile,
     General,
+    Projects,
     Providers,
     Permissions,
     Appearance,
@@ -37,6 +38,7 @@ impl SettingsPage {
         match self {
             Self::LocalProfile => "profile",
             Self::General => "general",
+            Self::Projects => "projectSettings",
             Self::Providers => "providers",
             Self::Permissions => "permissions",
             Self::Appearance => "appearance",
@@ -347,6 +349,33 @@ impl Workspace {
                 })
             })
             .collect::<Vec<_>>();
+        let projects: Vec<_> = self.project_identity.projects.iter()
+            .filter(|project| fold(&project.name).contains(&query))
+            .map(|project| {
+                let selected = page == SettingsPage::Projects
+                    && self.project_identity.target == Some(project.id);
+                let label = if project.hidden {
+                    format!("{} ({})", project.name, translate(language, "projectHiddenMarker", None))
+                } else {
+                    project.name.clone()
+                };
+                let icon = crate::project_identity::badge(project, rems(0.875), cx);
+                let project = project.clone();
+                crate::ui::action_button(format!("settings-project-{}", project.id))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .selected(selected)
+                    .accessibility_label(label.clone())
+                    .child(div().w_full().flex().items_center().gap_2()
+                        .child(icon)
+                        .child(div().min_w_0().truncate().child(label)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_project_settings(&project, false, window, cx);
+                    }))
+            })
+            .collect();
+        let no_results = groups.is_empty() && projects.is_empty();
         div()
             .key_context("AngelosSettings")
             .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.settings(window, cx)))
@@ -377,7 +406,7 @@ impl Workspace {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .when(groups.is_empty(), |nav| {
+                            .when(no_results, |nav| {
                                 nav.child(
                                     div()
                                         .px_2()
@@ -386,7 +415,14 @@ impl Workspace {
                                         .child(translate(language, "noSettingsResults", None)),
                                 )
                             })
-                            .children(groups),
+                            .children(groups)
+                            .when(!projects.is_empty(), |nav| {
+                                nav.child(div().mt_2().flex().flex_col().gap_1()
+                                    .child(div().p(spacing::SIDEBAR_INSET).text_xs()
+                                        .text_color(rgb(colors(cx).muted))
+                                        .child(translate(language, "projects", None).to_uppercase()))
+                                    .children(projects))
+                            }),
                     ),
             )
             .child(
@@ -408,7 +444,14 @@ impl Workspace {
                                 div()
                                     .text_sm()
                                     .text_color(rgb(colors(cx).muted))
-                                    .child(format!("{}  /  {}", translate(language, "settings", None), translate(language, page.title(), None))),
+                                    .child({
+                                        let path = format!("{}  /  {}", translate(language, "settings", None), translate(language, page.title(), None));
+                                        if page == SettingsPage::Projects && let Some(name) = self.project_settings_name() {
+                                            format!("{path}  /  {name}  /  {}", translate(language, "general", None))
+                                        } else {
+                                            path
+                                        }
+                                    }),
                             )
                             .child(
                                 crate::ui::icon_control(
@@ -479,6 +522,7 @@ impl Workspace {
                                 crate::ui::action_button(SharedString::from(format!(
                                     "history:{id}:{thread}"
                                 )))
+                                .disabled(self.history_chat(&id, &thread).is_none())
                                 .label(entry.title.clone())
                                 .ghost()
                                 .small()
@@ -1497,6 +1541,7 @@ impl Workspace {
     fn settings_content(&self, page: SettingsPage, cx: &Context<Self>) -> AnyElement {
         let language = Language::resolve(self.layout.language);
         match page {
+            SettingsPage::Projects => self.project_identity_settings(cx).into_any_element(),
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
             SettingsPage::Permissions => section(translate(language, "permissions", None))
                 .child(

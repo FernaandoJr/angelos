@@ -19,7 +19,7 @@ use crate::{
 impl Workspace {
     fn usage_account(&self) -> Option<&Account> {
         match &self.active {
-            Some(Tab::Agent(id)) => self.agent(id),
+            Some(Tab::ProjectChat { project, chat }) => self.project_chat_account(*project, *chat),
             _ => None,
         }
     }
@@ -438,7 +438,9 @@ impl Workspace {
                                                     state.dismiss(window, cx)
                                                 });
                                                 let _ = owner.update(cx, |this, cx| {
-                                                    this.open_agent(id.clone(), window, cx)
+                                                    if !this.focus_account_chat(&id, window, cx) {
+                                                        this.edit(id.clone(), window, cx);
+                                                    }
                                                 });
                                             })
                                         }),

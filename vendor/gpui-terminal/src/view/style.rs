@@ -1,6 +1,6 @@
 //! How a terminal view draws its text: the font, and the colours.
 
-use gpui_kit::{Pixels, Rgba, SharedString};
+use gpui_kit::{Pixels, Rems, Rgba, SharedString};
 
 use crate::consts::{ANSI_16, DEFAULT_BACKGROUND, DEFAULT_FOREGROUND};
 
@@ -26,6 +26,7 @@ pub enum LinkClick {
 pub struct TerminalStyle {
     pub font_family: SharedString,
     pub font_size:   Pixels,
+    pub padding: Rems,
     pub proportional_font: bool,
     pub link_click: LinkClick,
     pub link_browser_label: SharedString,
@@ -50,6 +51,7 @@ impl TerminalStyle {
     pub fn new(font_family: impl Into<SharedString>, font_size: Pixels) -> Self {
         Self { font_family: font_family.into(),
                font_size,
+               padding: Rems(0.),
                proportional_font: false,
                link_click: LinkClick::default(),
                link_browser_label: "System browser".into(),

@@ -106,14 +106,14 @@ struct Endpoint {
     workspace_session: Option<Uuid>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-struct CheckoutIdentity {
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct CheckoutIdentity {
     root: PathBuf,
     git_dir: PathBuf,
 }
 
 impl CheckoutIdentity {
-    fn capture(path: &Path) -> io::Result<Self> {
+    pub(crate) fn capture(path: &Path) -> io::Result<Self> {
         let repo = crate::git::Repository::discover(path)?;
         Ok(Self {
             root: repo.root,
@@ -121,7 +121,7 @@ impl CheckoutIdentity {
         })
     }
 
-    fn validate(&self) -> io::Result<()> {
+    pub(crate) fn validate(&self) -> io::Result<()> {
         let current = Self::capture(&self.root)?;
         if current.root != self.root || current.git_dir != self.git_dir {
             return Err(io::Error::other("O checkout da delegação mudou."));
@@ -200,6 +200,13 @@ impl LiveSession {
             value if value == TurnStatus::Completed as u8 => TurnStatus::Completed,
             _ => TurnStatus::Idle,
         }
+    }
+
+    pub(crate) fn conversation_identity(&self) -> Option<ConversationIdentity> {
+        Some(ConversationIdentity::Bound {
+            active: self.endpoint.active_thread_path(),
+            checkpoint: checkpoint_path(self.registration.parent()?, self.endpoint.workspace_session),
+        })
     }
 
     pub(crate) fn conversation_title_source(&self) -> ConversationTitleSource {
@@ -456,6 +463,24 @@ impl LiveSession {
         Ok(live)
     }
 
+    pub(crate) fn confirm_checkout_move(&self) -> io::Result<()> {
+        let Some(thread) = &self.resume_thread else { return Ok(()) };
+        let Some(cwd) = &self.cwd else {
+            return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationFolderChanged"));
+        };
+        let mut rpc = Rpc::connect(&self.endpoint)?;
+        let response = rpc.call("thread/resume", json!({
+            "threadId": thread,
+            "cwd": crate::platform::terminal_directory(cwd),
+        }))?;
+        if response["thread"]["id"].as_str() != Some(thread)
+            || !thread_in_checkout(&response["thread"], cwd)
+        {
+            return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "conversationFolderChanged"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn take_new_approvals(&self) -> Vec<&'static str> {
         self.approvals
             .lock()
@@ -529,6 +554,26 @@ impl Drop for LiveSession {
 pub struct Conversation {
     pub id: String,
     pub title: String,
+}
+
+pub(crate) enum ConversationIdentity {
+    Recorded(PathBuf),
+    Bound { active: PathBuf, checkpoint: PathBuf },
+    Known(String),
+}
+
+impl ConversationIdentity {
+    pub(crate) fn read(self) -> io::Result<Option<String>> {
+        match self {
+            Self::Recorded(path) => read_thread_id(&path),
+            Self::Bound { active, checkpoint } => {
+                let active = read_thread_id(&active)?;
+                let checkpoint = read_thread_id(&checkpoint)?;
+                Ok(active.filter(|thread| checkpoint.as_ref() == Some(thread)))
+            }
+            Self::Known(id) => Ok(Some(id)),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1633,6 +1678,15 @@ impl Destination {
             info["head"] = json!(row.head);
         }
         Ok(info)
+    }
+
+    pub(crate) fn check_workspace(&self, chat: Uuid, path: &Path) -> io::Result<()> {
+        if self.endpoint.workspace_session != Some(chat)
+            || self.endpoint.checkout.as_ref() != Some(&CheckoutIdentity::capture(path)?)
+        {
+            return Err(io::Error::other("The live Codex conversation belongs to a different checkout or chat."));
+        }
+        Ok(())
     }
 
     pub(crate) fn check_thread(&self, expected: Option<&str>) -> io::Result<()> {

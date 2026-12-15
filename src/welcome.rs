@@ -225,42 +225,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut choices = Vec::new();
-        for project in &self.projects {
-            match self.project_checkouts.get(&project.id) {
-                Some(Ok(rows)) => choices.extend(
-                    rows.iter()
-                        .filter(|row| !row.bare && !row.prunable)
-                        .map(|row| (project, row.path.clone())),
-                ),
-                None => choices.push((project, project.primary_checkout.clone())),
-                Some(Err(_)) => {}
-            }
-        }
-        let current = choices.iter().position(|(project, path)| {
-            Some(project.id) == self.selected_project
-                && self
-                    .layout
-                    .selected_checkout
-                    .as_ref()
-                    .is_some_and(|selected| {
-                        path == selected
-                            || path
-                                .to_str()
-                                .is_some_and(|path| crate::live::same_recorded_path(path, selected))
-                    })
-        });
-        if let Some(index) = adjacent(choices.len(), current, forward) {
-            let (project, path) = choices.swap_remove(index);
-            diagnostics::event(
-                "workspace.navigate",
-                serde_json::json!({"project":project.id, "forward":forward}),
-            );
-            let project = project.clone();
-            if !self.project_checkouts.contains_key(&project.id) {
-                self.refresh_project(project.clone(), window, cx);
-            }
-            self.open_checkout_terminal(project, path, window, cx);
+        let current = self.projects.iter().position(|project| Some(project.id) == self.selected_project);
+        let Some(index) = adjacent(self.projects.len(), current, forward) else {
+            return;
+        };
+        let project = self.projects[index].clone();
+        diagnostics::event(
+            "workspace.navigate",
+            serde_json::json!({"project":project.id, "forward":forward}),
+        );
+        self.select_project(project, window, cx);
+        if let Some(terminal) = self.active.as_ref().and_then(|tab| self.main_terminal(tab)) {
+            terminal.focus_handle(cx).focus(window, cx);
         }
     }
 }
