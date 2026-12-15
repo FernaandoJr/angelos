@@ -932,6 +932,43 @@ mod tests {
     }
 
     #[test]
+    fn shared_chat_worktree_exposes_the_same_edits_and_blocks_archive() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let project = fixture_project(fixture.path())?;
+        let owner = uuid::Uuid::new_v4();
+        let shared = project.ensure_chat_checkout(&data, owner)?;
+        let preview = project.archive_preview(&data, &shared.path)?;
+        let mut session = crate::project_sessions::ProjectSession::default();
+        let first = session.new_chat("first".into(), Some(shared.id));
+        let second = session.new_chat("second".into(), Some(shared.id));
+        let path_for = |chat| {
+            project.managed_checkout(&data, session.chats[&chat].worktree.unwrap())
+                .and_then(|checkout| project.resolve_checkout(&checkout.path))
+        };
+        let writer = project.session_guard(&data)?;
+        let reader = project.session_guard(&data)?;
+        let writer_path = path_for(first)?;
+        let reader_path = path_for(second)?;
+        assert_eq!(writer_path, reader_path);
+        assert!(project.archive_checkout(&data, &preview).is_err());
+
+        std::fs::write(writer_path.join("shared.txt"), "visible to both chats")?;
+        assert_eq!(std::fs::read_to_string(reader_path.join("shared.txt"))?, "visible to both chats");
+        assert!(!project.primary_checkout.join("shared.txt").exists());
+        drop((writer, reader));
+        assert!(project.archive_checkout(&data, &preview).is_err());
+
+        std::fs::remove_file(writer_path.join("shared.txt"))?;
+        project.archive_checkout(&data, &preview)?;
+        assert_eq!(
+            project.managed_checkout(&data, shared.id)?.phase,
+            crate::projects::CheckoutPhase::Archived
+        );
+        Ok(())
+    }
+
+    #[test]
     fn reviewed_stage_rejects_a_new_file_and_detects_binary_content() -> io::Result<()> {
         let fixture = tempfile::tempdir()?;
         let data = fixture.path().join("data");
