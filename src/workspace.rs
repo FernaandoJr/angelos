@@ -3177,10 +3177,15 @@ impl Workspace {
                     }
                 }
                 this.tabs.rotate_left(existing_tabs);
-                if !has_active_selection && this.settings_page.is_none()
-                    && let Some(tab) = this.active_project_tabs.get(&this.selected_project).cloned()
-                {
-                    this.activate(tab, window, cx);
+                if !has_active_selection && this.settings_page.is_none() {
+                    let remembered = this.active_project_tabs.get(&this.selected_project);
+                    let tab = this.visible_tabs()
+                        .find(|tab| Some(*tab) == remembered)
+                        .or_else(|| this.visible_tabs().next())
+                        .cloned();
+                    if let Some(tab) = tab {
+                        this.activate(tab, window, cx);
+                    }
                 }
                 cx.notify();
             });
