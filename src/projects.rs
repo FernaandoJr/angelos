@@ -363,6 +363,28 @@ impl Project {
         ManagedCheckout::load(&self.checkout_state(data), id)
     }
 
+    /// Read the managed catalog without recovering or modifying a checkout.
+    pub(crate) fn managed_checkouts(&self, data: &Path) -> io::Result<Vec<ManagedCheckout>> {
+        let state = self.checkout_state(data);
+        let entries = match fs::read_dir(&state) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let mut rows = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "json")
+                && let Some(id) = path.file_stem().and_then(|name| name.to_str())
+                    .and_then(|name| Uuid::parse_str(name).ok())
+            {
+                rows.push(ManagedCheckout::load(&state, id)?);
+            }
+        }
+        rows.sort_by_key(|row| row.id);
+        Ok(rows)
+    }
+
     pub(crate) fn recovery_list(&self, data: &Path) -> io::Result<Vec<ManagedCheckout>> {
         let state = self.checkout_state(data);
         let entries = match fs::read_dir(&state) {

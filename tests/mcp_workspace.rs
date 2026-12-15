@@ -22,6 +22,8 @@ fn project_discovery_returns_stable_ids_without_local_paths() -> Result<(), Box<
     let backend = uuid::Uuid::new_v4();
     let frontend = uuid::Uuid::new_v4();
     let chat = uuid::Uuid::new_v4();
+    let peer = uuid::Uuid::new_v4();
+    let worktree = uuid::Uuid::new_v4();
     fs::write(data.join("projects.json"), json!({
         "version": 1,
         "projects": [
@@ -32,9 +34,20 @@ fn project_discovery_returns_stable_ids_without_local_paths() -> Result<(), Box<
     fs::write(data.join("project-sessions.json"), json!({
         "selected_project": backend,
         "projects": {(backend.to_string()): {
-            "chats": {(chat.to_string()): {"account": "sender", "enabled": true}},
+            "chats": {
+                (chat.to_string()): {"account": "sender", "enabled": true, "worktree": worktree},
+                (peer.to_string()): {"account": "peer", "enabled": true, "worktree": worktree}
+            },
             "tabs": []
         }}
+    }).to_string())?;
+    let managed = data.join("worktrees").join(backend.to_string());
+    fs::create_dir_all(&managed)?;
+    fs::write(managed.join(format!("{worktree}.json")), json!({
+        "id": worktree,
+        "path": managed.join(worktree.to_string()),
+        "branch": "refs/heads/topic",
+        "phase": "ready"
     }).to_string())?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
         .args(["agent", "serve"])
@@ -52,6 +65,10 @@ fn project_discovery_returns_stable_ids_without_local_paths() -> Result<(), Box<
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "list_agents", "arguments": {"project_id": backend}}
     }))?;
+    writeln!(input, "{}", json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "list_worktrees", "arguments": {"project_id": backend}}
+    }))?;
     drop(input);
     let output = child.wait_with_output()?;
     assert!(output.status.success());
@@ -60,7 +77,7 @@ fn project_discovery_returns_stable_ids_without_local_paths() -> Result<(), Box<
     let response: Value = serde_json::from_str(lines.next().unwrap())?;
     assert_ne!(response["result"]["isError"], true, "{response}");
     let rows: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
-    assert_eq!(rows, json!([{"project_id": backend, "name": "Backend", "chat_count": 1}]));
+    assert_eq!(rows, json!([{"project_id": backend, "name": "Backend", "chat_count": 2}]));
     let response: Value = serde_json::from_str(lines.next().unwrap())?;
     assert_ne!(response["result"]["isError"], true, "{response}");
     let rows: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
@@ -68,6 +85,13 @@ fn project_discovery_returns_stable_ids_without_local_paths() -> Result<(), Box<
     assert_eq!(rows[0]["chat_id"], json!(chat));
     assert_eq!(rows[0]["project_id"], json!(backend));
     assert_eq!(rows[0]["available"], false);
+    let response: Value = serde_json::from_str(lines.next().unwrap())?;
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let rows: Value = serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(rows[0]["worktree_id"], json!(worktree));
+    assert_eq!(rows[0]["shared"], true);
+    assert_eq!(rows[0]["path_present"], false);
+    assert!(rows[0].get("path").is_none());
     Ok(())
 }
 

@@ -35,6 +35,7 @@ pub fn serve() -> io::Result<()> {
                 {"name":"list_projects","description":"List Angelos projects with stable IDs and configured chat counts.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Optional project name filter."}}}},
                 {"name":"list_agents","description":"List Angelos agents. Supply project_id for the chats configured in a project, or scope=all for chats across projects.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"},"scope":{"type":"string","enum":["all"]}}}},
                 {"name":"get_agent","description":"Look up a project chat by its stable ID.","inputSchema":{"type":"object","properties":{"chat_id":{"type":"string","format":"uuid"}},"required":["chat_id"]}},
+                {"name":"list_worktrees","description":"List managed worktrees and their chat bindings in a project.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"}},"required":["project_id"]}},
                 {"name":"get_usage","description":"Read provider usage for all Angelos profiles (including yourself), or only your own; profiles whose provider reports no usage say so. Reports limit windows, resets, snapshot freshness and current-conversation tokens. Refreshes missing or stale limits by default.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
                 {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["agent","message"]}},
                 {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
@@ -444,6 +445,37 @@ fn invoke(params: &Value) -> io::Result<String> {
             Ok(result.to_string())
         }
         Some("get_usage") => get_usage(params),
+        Some("list_worktrees") => {
+            participants()?;
+            let id = optional_uuid(params, "project_id")?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing project_id."))?;
+            let project = crate::projects::list()?
+                .into_iter()
+                .find(|project| project.id == id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Project not found."))?;
+            let data = crate::platform::data_dir()?;
+            let state = crate::project_sessions::ProjectSessions::load(&data)?;
+            let mut rows = Vec::new();
+            for checkout in project.managed_checkouts(&data)? {
+                let worktree = checkout.id;
+                let chat_ids: Vec<_> = state.projects.get(&id).into_iter()
+                    .flat_map(|session| &session.chats)
+                    .filter(|(_, chat)| chat.enabled && chat.worktree == Some(worktree))
+                    .map(|(chat_id, _)| chat_id)
+                    .collect();
+                rows.push(json!({
+                    "project_id": id,
+                    "worktree_id": worktree,
+                    "name": checkout.name,
+                    "branch": checkout.branch,
+                    "phase": checkout.phase,
+                    "path_present": checkout.path.try_exists()?,
+                    "shared": chat_ids.len() > 1,
+                    "chat_ids": chat_ids,
+                }));
+            }
+            Ok(json!(rows).to_string())
+        }
         Some("list_projects") => {
             participants()?;
             let query = params["arguments"]
