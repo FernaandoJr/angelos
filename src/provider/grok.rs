@@ -37,15 +37,38 @@ impl ProviderAdapter for Grok {
         PROGRAM
     }
 
+    fn installer(&self) -> Option<install::Installer> {
+        #[cfg(windows)]
+        return install::Installer::powershell_script("https://x.ai/cli/unified/install.ps1");
+        #[cfg(target_os = "linux")]
+        return install::Installer::native_script("https://x.ai/cli/unified/install.sh");
+        #[cfg(not(any(windows, target_os = "linux")))]
+        return None;
+    }
+
+    fn locate(&self) -> Result<std::path::PathBuf, Unavailable> {
+        find_in_path(PROGRAM)
+            .or_else(|| {
+                let home = std::env::var_os("GROK_HOME")
+                    .map(std::path::PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .or_else(|| std::env::home_dir().map(|home| home.join(".grok")))?;
+                let executable = home.join("bin").join(PROGRAM);
+                executable_file(&executable).then_some(executable)
+            })
+            .ok_or_else(|| Unavailable::CliMissing {
+                provider: self.id(),
+                program: PROGRAM.to_owned(),
+            })
+    }
+
     fn support(&self, action: Capability) -> Support {
         match action {
             Capability::SignIn
             | Capability::ResumeConversation
             | Capability::Usage
             | Capability::McpTools => Support::Supported,
-            Capability::AutomaticUsageWindow => {
-                Support::Unsupported("grokWindowPending")
-            }
+            Capability::AutomaticUsageWindow => Support::Unsupported("grokWindowPending"),
             _ => Support::Unsupported("grokFeatureUnavailable"),
         }
     }
@@ -65,7 +88,9 @@ impl ProviderAdapter for Grok {
     }
 
     fn interactive_terminal(&self, home: &Path, program: &Path) -> PtyCommand {
-        let mut command = PtyCommand::new(program);
+        let mut command = PtyCommand::new(program)
+            .arg("--rules")
+            .arg(AGENT_INSTRUCTIONS);
         for key in inherited_overrides() {
             command = command.env_remove(key);
         }
@@ -92,24 +117,28 @@ impl ProviderAdapter for Grok {
             .interactive_terminal(home, program)
             .arg("--permission-mode")
             .arg(mode);
-        let session =
-            acp::session::open(request, command, terminal, "--resume", |initialization| {
-                if initialization.agent_capabilities.load_session
-                    && initialization
-                        .auth_methods
-                        .iter()
-                        .any(|method| method.id == "grok.com")
-                {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "Este conector requer a CLI unificada do Grok com ACP.",
-                    ))
-                }
-            })?;
-        mcp::configure(program, home, executable, &crate::platform::data_dir()?)?;
-        Ok(session)
+        // Register MCP before either the ACP session or its terminal starts.
+        let registration = mcp::configure(program, home, executable, &crate::platform::data_dir()?);
+        crate::diagnostics::event(
+            "provider.grok.mcp",
+            serde_json::json!({"ok": registration.is_ok(), "error": registration.as_ref().err().map(ToString::to_string)}),
+        );
+        registration?;
+        acp::session::open(request, command, terminal, "--resume", |initialization| {
+            if initialization.agent_capabilities.load_session
+                && initialization
+                    .auth_methods
+                    .iter()
+                    .any(|method| method.id == "grok.com")
+            {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Este conector requer a CLI unificada do Grok com ACP.",
+                ))
+            }
+        })
     }
 }
 
@@ -122,10 +151,11 @@ fn profile_command(program: &Path, home: &Path) -> Command {
     command
 }
 
-fn profile_environment(home: &Path) -> [(&'static str, &OsStr); 4] {
+fn profile_environment(home: &Path) -> [(&'static str, &OsStr); 5] {
     [
         ("GROK_HOME", home.as_os_str()),
         ("GROK_DISABLE_AUTOUPDATER", OsStr::new("1")),
+        ("GROK_CLAUDE_HOOKS_ENABLED", OsStr::new("0")),
         ("GROK_CLAUDE_MCPS_ENABLED", OsStr::new("0")),
         ("GROK_CURSOR_MCPS_ENABLED", OsStr::new("0")),
     ]
@@ -161,7 +191,10 @@ fn parse_identity(stdout: &[u8]) -> io::Result<LoginState> {
             Ok(LoginState::LoggedIn)
         }
         serde_json::Value::Null if about.get("userEmail").is_some() => Ok(LoginState::LoggedOut),
-        _ => Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidGrokLoginStatus")),
+        _ => Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "invalidGrokLoginStatus",
+        )),
     }
 }
 
@@ -180,6 +213,9 @@ mod tests {
                 .get_envs()
                 .any(|(key, value)| key == "GROK_HOME" && value == Some(home.as_os_str()))
         );
+        assert!(command.get_envs().any(|(key, value)| {
+            key == "GROK_CLAUDE_HOOKS_ENABLED" && value == Some(OsStr::new("0"))
+        }));
         for name in [
             "XAI_API_KEY",
             "grok_home",

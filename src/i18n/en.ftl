@@ -729,3 +729,7 @@ appIconPink = Pink
 appIconPrevious = Previous icon
 appIconNext = Next icon
 appIconDefault = Default
+
+usageWindowWeekly = Weekly
+usageWindowMonthly = Monthly
+usageWindowQuota = Quota

@@ -129,19 +129,10 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .p(crate::theme::spacing::PAGE_INSET)
-                    .child(
-                        div()
-                            .size(px(73.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(crate::theme::ui_rem(16.))
-                            .border_1()
-                            .border_color(rgb(colors(cx).border))
-                            .bg(rgb(colors(cx).chrome))
-                            .shadow(crate::theme::Shadow::Lg.layers(cx))
-                            .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(40.))),
-                    )
+                    .child(crate::app_icon::preview(
+                        crate::app_icon::selected(self.layout.app_icon),
+                        crate::theme::ui_rem(72.),
+                    ))
                     .child(
                         div()
                             .mt(crate::theme::ui_rem(12.))

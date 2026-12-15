@@ -10,7 +10,8 @@ pub(crate) enum Installer {
     },
     NativeScript {
         curl: std::path::PathBuf,
-        bash: std::path::PathBuf,
+        shell: std::path::PathBuf,
+        powershell: bool,
         url: &'static str,
     },
 }
@@ -26,7 +27,18 @@ impl Installer {
     pub(super) fn native_script(url: &'static str) -> Option<Self> {
         Some(Self::NativeScript {
             curl: find_in_path("curl")?,
-            bash: find_in_path("bash")?,
+            shell: find_in_path("bash")?,
+            powershell: false,
+            url,
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn powershell_script(url: &'static str) -> Option<Self> {
+        Some(Self::NativeScript {
+            curl: find_in_path("curl.exe")?,
+            shell: find_in_path("powershell.exe")?,
+            powershell: true,
             url,
         })
     }
@@ -44,10 +56,18 @@ impl Installer {
                 "--accept-package-agreements",
                 "--disable-interactivity",
             ])),
-            Self::NativeScript { curl, bash, url } => {
-                let script = tempfile::NamedTempFile::new().map_err(|error| {
-                    UiError::with_arg("installerTempFileFailed", "detail", error.to_string())
-                })?;
+            Self::NativeScript {
+                curl,
+                shell,
+                powershell,
+                url,
+            } => {
+                let script = tempfile::Builder::new()
+                    .suffix(if powershell { ".ps1" } else { ".sh" })
+                    .tempfile()
+                    .map_err(|error| {
+                        UiError::with_arg("installerTempFileFailed", "detail", error.to_string())
+                    })?;
                 run(Command::new(curl)
                     .args([
                         "--fail",
@@ -62,17 +82,32 @@ impl Installer {
                     ])
                     .arg(script.path())
                     .arg(url))?;
-                run(Command::new(bash).arg(script.path()))
+                let mut command = Command::new(shell);
+                if powershell {
+                    command.args([
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-ExecutionPolicy",
+                        "RemoteSigned",
+                        "-File",
+                    ]);
+                }
+                run(command.arg(script.path()))
             }
         }
     }
 }
 
 fn run(command: &mut Command) -> Result<(), UiError> {
-    let (status, _) = cli_output::capture(command, Duration::from_secs(300)).map_err(UiError::from)?;
+    let (status, _) =
+        cli_output::capture(command, Duration::from_secs(300)).map_err(UiError::from)?;
     if status.success() {
         Ok(())
     } else {
-        Err(UiError::with_arg("installerExitFailed", "detail", status.to_string()))
+        Err(UiError::with_arg(
+            "installerExitFailed",
+            "detail",
+            status.to_string(),
+        ))
     }
 }

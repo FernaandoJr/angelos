@@ -133,6 +133,11 @@ pub(crate) struct SessionDetails {
     task: Option<Task<()>>,
 }
 
+enum UsageRefresh {
+    All,
+    Provider(ProviderId),
+}
+
 pub(crate) struct Workspace {
     terminal_checkout_guards: std::collections::HashMap<Uuid, CheckoutTerminal>,
     pub(crate) expanded_projects: std::collections::HashSet<Uuid>,
@@ -204,8 +209,9 @@ pub(crate) struct Workspace {
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<Result<ProfileHealth, UiError>>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
+    pub(crate) usage_provider: Option<crate::provider::ProviderId>,
     usage_poll_running: bool,
-    usage_manual: bool,
+    usage_manual: Option<UsageRefresh>,
     pub(crate) usage_now: u64,
     pub(crate) inspector: Option<Inspector>,
     inspector_watch: Option<Task<()>>,
@@ -435,8 +441,9 @@ impl Workspace {
                 profile_checks: Default::default(),
                 usage: Default::default(),
                 usage_refreshing: false,
+                usage_provider: None,
                 usage_poll_running: false,
-                usage_manual: false,
+                usage_manual: None,
                 usage_now: usage::now(),
                 inspector: None,
                 inspector_watch: None,
@@ -867,17 +874,23 @@ impl Workspace {
                 }) else {
                     break;
                 };
+                let manual_refresh = manual.is_some();
                 let (latest, attempts, errors, account_identities, window_history) = cx
                     .background_spawn(async move {
                         let mut latest = std::collections::HashMap::new();
                         let mut window_history = Vec::new();
                         for (id, home, provider, ready, automatic_window) in profiles {
+                            let manual = match &manual {
+                                Some(UsageRefresh::All) => true,
+                                Some(UsageRefresh::Provider(target)) => target == &provider,
+                                None => false,
+                            };
                             let Ok(adapter) = provider::registry().resolve(&provider) else { continue };
                             let source = adapter.usage();
                             let due = attempted.get(&id).is_none_or(|at: &u64| {
                                 now.saturating_sub(*at) >= usage::REFRESH_SECONDS
                             });
-                            if manual || due {
+                            if manual || (!manual_refresh && due) {
                                 attempted.insert(id.clone(), now);
                                 if let Ok(identity) = adapter.account_identity(&home) {
                                     identities.insert(id.clone(), identity);
@@ -930,10 +943,10 @@ impl Workspace {
                         if history_changed {
                             window.refresh();
                         }
-                        if manual {
+                        if manual_refresh {
                             this.usage_refreshing = false;
                         }
-                        if this.usage != latest || minute_changed || manual || history_changed {
+                        if this.usage != latest || minute_changed || manual_refresh || history_changed {
                             this.usage = latest;
                             this.usage_now = now;
                             cx.notify();
@@ -1081,12 +1094,16 @@ impl Workspace {
     }
 
     pub(crate) fn request_usage_refresh(&mut self, cx: &mut Context<Self>) {
+        self.request_scoped_usage_refresh(None, cx);
+    }
+
+    pub(crate) fn request_scoped_usage_refresh(&mut self, provider: Option<ProviderId>, cx: &mut Context<Self>) {
         if self.usage_refreshing {
             return;
         }
-        diagnostics::event("workspace.usage.refresh", json!({}));
+        diagnostics::event("workspace.usage.refresh", json!({"provider": provider.as_ref()}));
         self.usage_refreshing = true;
-        self.usage_manual = true;
+        self.usage_manual = Some(provider.map_or(UsageRefresh::All, UsageRefresh::Provider));
         cx.notify();
     }
 
