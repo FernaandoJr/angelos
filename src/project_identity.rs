@@ -119,7 +119,7 @@ enum Mode {
 #[derive(Default)]
 pub(crate) struct Editor {
     pub(crate) target: Option<Uuid>,
-    projects: Vec<Project>,
+    pub(crate) projects: Vec<Project>,
     mode: Mode,
     busy: bool,
     error: Option<UiError>,
@@ -215,6 +215,7 @@ pub(crate) fn badge(project: &Project, size: Rems, cx: &App) -> impl IntoElement
             |path| {
                 img(path)
                     .size_full()
+                    .rounded(size * 0.25)
                     .object_fit(ObjectFit::Cover)
                     .with_fallback(move || {
                         Icon::default()
@@ -359,6 +360,9 @@ impl Workspace {
                         this.apply_project_visibility(id, visible, removed, window, cx);
                         if removed && this.project_identity.target == Some(id) {
                             this.project_identity.target = None;
+                            if this.settings_page == Some(SettingsPage::Projects) {
+                                this.settings_page = Some(SettingsPage::General);
+                            }
                         }
                         this.project_identity.projects = all;
                     }
@@ -473,31 +477,6 @@ impl Workspace {
             .find(|project| Some(project.id) == editor.target)
         {
             body = body.child(self.project_identity_form(project, cx));
-        } else {
-            body = body.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(message!(language, "projectSettings")),
-            );
-            for project in &editor.projects {
-                let project = project.clone();
-                body = body.child(
-                    action_button(format!("project-settings-{}", project.id))
-                        .ghost()
-                        .label(if project.hidden {
-                            format!(
-                                "{} ({})",
-                                project.name,
-                                message!(language, "projectHiddenMarker")
-                            )
-                        } else {
-                            project.name.clone()
-                        })
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_project_settings(&project, false, window, cx)
-                        })),
-                );
-            }
         }
         body.children(editor.error.iter().map(|error| {
             div()
@@ -680,9 +659,9 @@ impl Workspace {
                     .self_start()
                     .label(project.name.clone())
                     .icon(Icon::default().path(LucideIcon::ChevronLeft.asset_path()))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.project_identity.target = None;
-                        cx.notify();
+                        this.show_settings_page(SettingsPage::General, window, cx);
                     })),
             )
             .child(

@@ -777,3 +777,4 @@ projectInvalidColor = Enter a six-digit hex color.
 projectHiddenMarker = Hidden
 projectSidebar = Sidebar
 projectAvatarRequiresGithub = Add a GitHub origin remote to use the repository owner's avatar.
+removeProjectChatDetail = Remove this agent chat from the project? Its provider account, saved conversation, and worktree files will be kept.

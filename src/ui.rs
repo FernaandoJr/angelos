@@ -646,10 +646,7 @@ impl Workspace {
                     .as_ref()
                     .and_then(|sessions| sessions.projects.get(&id))
                     .is_some_and(|session| {
-                        session
-                            .chats
-                            .values()
-                            .any(|chat| chat.enabled && chat.account == account.id)
+                        session.account_fully_enabled(&account.id)
                     });
                 (account.id.clone(), account.name.clone(), enabled)
             })
@@ -667,7 +664,7 @@ impl Workspace {
                     .min_h(rems(1.75))
                     .px(spacing::SIDEBAR_INSET)
                     .text_sm()
-                    .rounded_md()
+                    .rounded(rems(0.625))
                     .when(self.selected_project == Some(id), |row| {
                         row.bg(rgb(colors(cx).surface))
                     })
@@ -687,7 +684,12 @@ impl Workspace {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_project(row_project.clone(), window, cx)
+                        let was_expanded = this.expanded_projects.contains(&id);
+                        this.select_project(row_project.clone(), window, cx);
+                        if was_expanded {
+                            this.expanded_projects.remove(&id);
+                            cx.notify();
+                        }
                     }))
                     .suffix(move |_, cx| {
                         let controls = target.clone();
@@ -958,18 +960,37 @@ impl Workspace {
                     }),
             )
             .when(expanded, |row| {
+                let chats: Vec<_> = self
+                    .project_sessions
+                    .as_ref()
+                    .and_then(|state| state.projects.get(&id))
+                    .into_iter()
+                    .flat_map(|session| session.chats.keys().copied())
+                    .filter_map(|chat| Some((chat, self.project_chat_account(id, chat)?)))
+                    .collect();
+                let guide = rgb(colors(cx).border);
                 row.child(
-                    div().ml(spacing::SIDEBAR_INDENT).mt_1().flex().flex_col().gap_1().children(
-                        self.project_sessions
-                            .as_ref()
-                            .and_then(|state| state.projects.get(&id))
-                            .into_iter()
-                            .flat_map(|session| session.chats.keys().copied())
-                            .filter_map(|chat| {
-                                let account = self.project_chat_account(id, chat)?;
-                                Some(self.project_chat_row(id, chat, account, cx))
-                            }),
-                    ),
+                    div()
+                        .ml(spacing::SIDEBAR_INDENT)
+                        .mt_1()
+                        .flex()
+                        .flex_col()
+                        .children(chats.iter().enumerate().map(|(index, (chat, account))| {
+                            let last = index + 1 == chats.len();
+                            div()
+                                .relative()
+                                .pl_3()
+                                .py_0p5()
+                                .child(
+                                    div().absolute().top_0().left_0().w(px(1.)).bg(guide)
+                                        .h(relative(if last { 0.5 } else { 1. })),
+                                )
+                                .child(
+                                    div().absolute().left_0().top(relative(0.5))
+                                        .w_3().h(px(1.)).bg(guide),
+                                )
+                                .child(self.project_chat_row(id, *chat, account, cx))
+                        })),
                 )
             })
     }
@@ -1001,7 +1022,7 @@ impl Workspace {
             .cursor_pointer()
             .px(spacing::SIDEBAR_INSET)
             .py_1()
-            .rounded_md()
+            .rounded(rems(0.625))
             .selected(selected)
             .child(provider_title(
                 cx,
@@ -1043,6 +1064,19 @@ impl Workspace {
                             } else {
                                 menu
                             };
+                            let hide = target.clone();
+                            let remove = target.clone();
+                            let menu = menu.separator()
+                                .item(PopupMenuItem::new(message!(language, "hideFromSidebar"))
+                                    .icon(Icon::default().path(LucideIcon::EyeOff.asset_path()))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = hide.update(cx, |this, cx| this.hide_project_chat(project, chat, window, cx));
+                                    }))
+                                .item(PopupMenuItem::new(message!(language, "delete")).danger()
+                                    .icon(Icon::default().path(LucideIcon::Trash2.asset_path()))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = remove.update(cx, |this, cx| this.confirm_remove_project_chat(project, chat, window, cx));
+                                    }));
                             if worktrees.is_empty() {
                                 return menu;
                             }
@@ -1844,7 +1878,7 @@ impl Workspace {
                     .child(div().id("project-account-choices").max_h(rems(18.)).overflow_y_scroll()
                         .children(this.accounts.iter().map(|account| {
                             let id = account.id.clone();
-                            let checked = session.is_some_and(|session| session.chats.values().any(|chat| chat.enabled && chat.account == id));
+                            let checked = session.is_some_and(|session| session.account_fully_enabled(&id));
                             Checkbox::new(SharedString::from(format!("project-account-{id}")))
                                 .label(account.name.clone())
                                 .checked(checked)

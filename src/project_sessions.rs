@@ -65,6 +65,11 @@ impl ProjectSessions {
 }
 
 impl ProjectSession {
+    pub fn account_fully_enabled(&self, account: &AccountId) -> bool {
+        let mut chats = self.chats.values().filter(|chat| &chat.account == account);
+        chats.next().is_some_and(|chat| chat.enabled) && chats.all(|chat| chat.enabled)
+    }
+
     pub fn enable_account(&mut self, account: AccountId) -> Uuid {
         let mut first = None;
         for (&id, chat) in &mut self.chats {
@@ -95,6 +100,11 @@ impl ProjectSession {
                 .retain(|tab| tab.content != ProjectTabContent::Chat { chat: id });
             self.reconcile_active_tab();
         }
+    }
+
+    pub fn remove_chat(&mut self, id: Uuid) {
+        self.disable_chat(id);
+        self.chats.remove(&id);
     }
 
     pub fn open_chat(&mut self, id: Uuid) -> Option<Uuid> {
@@ -138,6 +148,27 @@ impl ProjectSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_and_removing_a_chat_preserves_its_sibling() {
+        let mut session = ProjectSession::default();
+        let account: AccountId = "codex".into();
+        let first = session.new_chat(account.clone(), None);
+        let sibling = session.new_chat(account.clone(), Some(first));
+        let sibling_tab = session.open_chat(sibling);
+        session.open_chat(first);
+
+        session.disable_chat(first);
+        assert!(!session.account_fully_enabled(&account));
+        assert_eq!(session.active_tab, sibling_tab);
+        session.enable_account(account.clone());
+        assert!(session.account_fully_enabled(&account));
+
+        session.remove_chat(first);
+        assert!(!session.chats.contains_key(&first));
+        assert_eq!(session.chats[&sibling].worktree, Some(first));
+        assert_eq!(session.active_tab, sibling_tab);
+    }
 
     #[test]
     fn the_same_account_keeps_independent_conversations_and_tabs_in_each_project() -> io::Result<()>

@@ -785,3 +785,4 @@ projectInvalidColor = Введите шестизначный код цвета.
 projectHiddenMarker = Скрыт
 projectSidebar = Боковая панель
 projectAvatarRequiresGithub = Настройте удалённый репозиторий origin на GitHub, чтобы использовать аватар владельца.
+removeProjectChatDetail = Удалить чат из проекта? Аккаунт, переписка и файлы будут сохранены.

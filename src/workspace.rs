@@ -2268,6 +2268,41 @@ impl Workspace {
         .detach();
     }
 
+    pub(crate) fn hide_project_chat(&mut self, project: Uuid, chat: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_project_chat(project, chat, false, window, cx);
+    }
+
+    pub(crate) fn confirm_remove_project_chat(&mut self, project: Uuid, chat: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let language = crate::i18n::Language::resolve(self.layout.language);
+        let title = crate::i18n::message!(language, "delete");
+        let detail = crate::i18n::message!(language, "removeProjectChatDetail");
+        let cancel = crate::i18n::message!(language, "cancel");
+        let answer = window.prompt(PromptLevel::Warning, &title, Some(&detail), &[title.as_str(), cancel.as_str()], cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.dismiss_project_chat(project, chat, true, window, cx);
+                });
+            }
+        }).detach();
+    }
+
+    fn dismiss_project_chat(&mut self, project: Uuid, chat: Uuid, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.edit_project_sessions(|state| {
+            if let Some(session) = state.projects.get_mut(&project) {
+                if remove {
+                    session.remove_chat(chat);
+                } else {
+                    session.disable_chat(chat);
+                }
+            }
+        }) {
+            return;
+        }
+        self.close(Tab::ProjectChat { project, chat }, window, cx);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_project_account(
         &mut self,
         project: Uuid,
@@ -2280,6 +2315,7 @@ impl Workspace {
         }
         let enabled: Vec<_> = self.project_sessions.as_ref()
             .and_then(|state| state.projects.get(&project))
+            .filter(|session| session.account_fully_enabled(&account))
             .into_iter().flat_map(|session| &session.chats)
             .filter_map(|(id, chat)| (chat.account == account && chat.enabled).then_some(*id))
             .collect();
@@ -3537,9 +3573,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings_page = Some(page);
-        if page == SettingsPage::Projects {
-            self.load_project_settings(window, cx);
-        } else if page == SettingsPage::Terminal {
+        self.load_project_settings(window, cx);
+        if page == SettingsPage::Terminal {
             self.prepare_terminal_font_picker(window, cx);
         } else if page == SettingsPage::Providers {
             self.refresh_provider_cli(window, cx);

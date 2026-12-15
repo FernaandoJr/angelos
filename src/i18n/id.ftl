@@ -765,3 +765,4 @@ projectInvalidColor = Masukkan kode warna heksadesimal enam digit.
 projectHiddenMarker = Tersembunyi
 projectSidebar = Bilah samping
 projectAvatarRequiresGithub = Atur origin ke repositori GitHub untuk menggunakan avatar pemiliknya.
+removeProjectChatDetail = Hapus chat ini dari proyek? Akun, percakapan, dan berkas akan disimpan.

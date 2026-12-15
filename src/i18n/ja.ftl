@@ -765,3 +765,4 @@ projectInvalidColor = 6 桁の16進数で色を入力してください。
 projectHiddenMarker = 非表示
 projectSidebar = サイドバー
 projectAvatarRequiresGithub = 所有者のアバターを使用するには、GitHub のリモート origin を設定してください。
+removeProjectChatDetail = このチャットをプロジェクトから削除しますか？ アカウント、会話、ファイルは保持されます。

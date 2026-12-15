@@ -73,7 +73,6 @@ const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
                 LucideIcon::SlidersHorizontal,
                 "generalSearch",
             ),
-            (SettingsPage::Projects, LucideIcon::Folder, "projects"),
             (
                 SettingsPage::Appearance,
                 LucideIcon::Palette,
@@ -317,10 +316,6 @@ impl Workspace {
                         navigation_button(cx, item.title(), *icon, translate(language, item.title(), None))
                             .selected(item == page)
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if item == SettingsPage::Projects {
-                                    this.project_identity.target = None;
-                                    this.load_project_settings(window, cx);
-                                }
                                 if item == SettingsPage::History {
                                     this.load_history(window, cx);
                                 }
@@ -354,6 +349,33 @@ impl Workspace {
                 })
             })
             .collect::<Vec<_>>();
+        let projects: Vec<_> = self.project_identity.projects.iter()
+            .filter(|project| fold(&project.name).contains(&query))
+            .map(|project| {
+                let selected = page == SettingsPage::Projects
+                    && self.project_identity.target == Some(project.id);
+                let label = if project.hidden {
+                    format!("{} ({})", project.name, translate(language, "projectHiddenMarker", None))
+                } else {
+                    project.name.clone()
+                };
+                let icon = crate::project_identity::badge(project, rems(0.875), cx);
+                let project = project.clone();
+                crate::ui::action_button(format!("settings-project-{}", project.id))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .selected(selected)
+                    .accessibility_label(label.clone())
+                    .child(div().w_full().flex().items_center().gap_2()
+                        .child(icon)
+                        .child(div().min_w_0().truncate().child(label)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_project_settings(&project, false, window, cx);
+                    }))
+            })
+            .collect();
+        let no_results = groups.is_empty() && projects.is_empty();
         div()
             .key_context("AngelosSettings")
             .on_action(cx.listener(|this, _: &ShowAccounts, window, cx| this.settings(window, cx)))
@@ -384,7 +406,7 @@ impl Workspace {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .when(groups.is_empty(), |nav| {
+                            .when(no_results, |nav| {
                                 nav.child(
                                     div()
                                         .px_2()
@@ -393,7 +415,14 @@ impl Workspace {
                                         .child(translate(language, "noSettingsResults", None)),
                                 )
                             })
-                            .children(groups),
+                            .children(groups)
+                            .when(!projects.is_empty(), |nav| {
+                                nav.child(div().mt_2().flex().flex_col().gap_1()
+                                    .child(div().p(spacing::SIDEBAR_INSET).text_xs()
+                                        .text_color(rgb(colors(cx).muted))
+                                        .child(translate(language, "projects", None).to_uppercase()))
+                                    .children(projects))
+                            }),
                     ),
             )
             .child(
