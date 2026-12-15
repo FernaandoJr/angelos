@@ -764,3 +764,4 @@ projectInvalidEmoji = 请输入简短的表情符号。
 projectInvalidColor = 请输入六位十六进制颜色。
 projectHiddenMarker = 已隐藏
 projectSidebar = 侧栏
+projectAvatarRequiresGithub = 配置 GitHub 的 origin 远程仓库后即可使用所有者的头像。

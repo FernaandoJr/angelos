@@ -776,3 +776,4 @@ projectInvalidEmoji = Saisissez un emoji court.
 projectInvalidColor = Saisissez une couleur hexadécimale à six chiffres.
 projectHiddenMarker = Masqué
 projectSidebar = Barre latérale
+projectAvatarRequiresGithub = Configurez un dépôt distant origin sur GitHub pour utiliser son avatar.

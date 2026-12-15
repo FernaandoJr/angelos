@@ -667,7 +667,10 @@ impl Workspace {
                     .min_h(rems(1.75))
                     .px(spacing::SIDEBAR_INSET)
                     .text_sm()
-                    .selected(self.selected_project == Some(id))
+                    .rounded_md()
+                    .when(self.selected_project == Some(id), |row| {
+                        row.bg(rgb(colors(cx).surface))
+                    })
                     .child(
                         div()
                             .flex()
@@ -956,7 +959,7 @@ impl Workspace {
             )
             .when(expanded, |row| {
                 row.child(
-                    div().ml(spacing::SIDEBAR_INDENT).children(
+                    div().ml(spacing::SIDEBAR_INDENT).mt_1().flex().flex_col().gap_1().children(
                         self.project_sessions
                             .as_ref()
                             .and_then(|state| state.projects.get(&id))
@@ -996,7 +999,9 @@ impl Workspace {
         let target = cx.weak_entity();
         ListItem::new(SharedString::from(format!("project-chat-{chat}")))
             .cursor_pointer()
-            .p(spacing::SIDEBAR_INSET)
+            .px(spacing::SIDEBAR_INSET)
+            .py_1()
+            .rounded_md()
             .selected(selected)
             .child(provider_title(
                 cx,

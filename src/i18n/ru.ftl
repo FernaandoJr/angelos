@@ -784,3 +784,4 @@ projectInvalidEmoji = Введите короткий эмодзи.
 projectInvalidColor = Введите шестизначный код цвета.
 projectHiddenMarker = Скрыт
 projectSidebar = Боковая панель
+projectAvatarRequiresGithub = Настройте удалённый репозиторий origin на GitHub, чтобы использовать аватар владельца.

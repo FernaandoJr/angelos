@@ -581,21 +581,26 @@ impl Workspace {
                     .flex_col()
                     .items_start()
                     .gap_2()
-                    .when(self.project_identity.github == Some((id, true)), |row| {
+                    .child(
+                        action_button("project-use-github-avatar")
+                            .primary()
+                            .w_full()
+                            .disabled(busy || self.project_identity.github != Some((id, true)))
+                            .label(message!(l, "projectUseGithubAvatar"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let project = github.clone();
+                                let job = cx.background_spawn(async move {
+                                    fetch_avatar(&project).map(|image| Some(Change::Photo(image)))
+                                });
+                                this.run_project_identity_change(id, job, window, cx);
+                            })),
+                    )
+                    .when(self.project_identity.github == Some((id, false)), |row| {
                         row.child(
-                            action_button("project-use-github-avatar")
-                                .primary()
-                                .w_full()
-                                .disabled(busy)
-                                .label(message!(l, "projectUseGithubAvatar"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let project = github.clone();
-                                    let job = cx.background_spawn(async move {
-                                        fetch_avatar(&project)
-                                            .map(|image| Some(Change::Photo(image)))
-                                    });
-                                    this.run_project_identity_change(id, job, window, cx);
-                                })),
+                            div()
+                                .text_xs()
+                                .text_color(rgb(colors(cx).muted))
+                                .child(message!(l, "projectAvatarRequiresGithub")),
                         )
                     })
                     .child(

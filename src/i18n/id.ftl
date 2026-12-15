@@ -764,3 +764,4 @@ projectInvalidEmoji = Masukkan emoji singkat.
 projectInvalidColor = Masukkan kode warna heksadesimal enam digit.
 projectHiddenMarker = Tersembunyi
 projectSidebar = Bilah samping
+projectAvatarRequiresGithub = Atur origin ke repositori GitHub untuk menggunakan avatar pemiliknya.

@@ -764,3 +764,4 @@ projectInvalidEmoji = 短い絵文字を入力してください。
 projectInvalidColor = 6 桁の16進数で色を入力してください。
 projectHiddenMarker = 非表示
 projectSidebar = サイドバー
+projectAvatarRequiresGithub = 所有者のアバターを使用するには、GitHub のリモート origin を設定してください。

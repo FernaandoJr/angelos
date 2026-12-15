@@ -776,3 +776,4 @@ projectInvalidEmoji = Enter a short emoji.
 projectInvalidColor = Enter a six-digit hex color.
 projectHiddenMarker = Hidden
 projectSidebar = Sidebar
+projectAvatarRequiresGithub = Add a GitHub origin remote to use the repository owner's avatar.

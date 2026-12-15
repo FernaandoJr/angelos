@@ -776,3 +776,4 @@ projectInvalidEmoji = Kurzes Emoji eingeben.
 projectInvalidColor = Sechsstelligen Hex-Farbwert eingeben.
 projectHiddenMarker = Ausgeblendet
 projectSidebar = Seitenleiste
+projectAvatarRequiresGithub = Richte GitHub als Remote origin ein, um den Avatar zu verwenden.
