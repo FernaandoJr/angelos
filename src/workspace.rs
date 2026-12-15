@@ -3040,6 +3040,9 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if !this.projects.iter().any(|project| project.id == project_id) {
+                    return;
+                }
                 match result {
                     Ok((path, guard)) if !this.archive_busy => {
                         let take_focus = this.selected_project == previous_project
