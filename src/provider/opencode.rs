@@ -541,7 +541,8 @@ mod tests {
                     "OPENCODE_CONFIG_CONTENT",
                     mcp_configuration(executable, &sender.home, data)?,
                 ),
-            std::time::Duration::from_secs(100),
+            // Allow the MCP call to finish within its 120-second timeout, plus model startup.
+            std::time::Duration::from_secs(150),
             |line| completed_tool(line).is_some(),
         )?;
         let report = stdout
