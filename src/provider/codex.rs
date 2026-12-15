@@ -201,6 +201,10 @@ impl AgentSession for live::LiveSession {
         live::LiveSession::take_new_approvals(self)
     }
 
+    fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
+        live::LiveSession::conversation_identity(self)
+    }
+
     fn conversation_title_source(&self) -> Option<ConversationTitleSource> {
         Some(live::LiveSession::conversation_title_source(self))
     }

@@ -7,7 +7,7 @@ use gpui_kit::component::{
     form::{Form, field, v_form},
     input::{Input, InputState},
     list::ListItem,
-    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     spinner::Spinner,
     checkbox::Checkbox,
     tooltip::Tooltip,
@@ -944,6 +944,7 @@ impl Workspace {
             .find(|(id, _)| Some(*id) == bound)
             .map(|(_, label)| label.clone());
         let selected = self.active == Some(Tab::ProjectChat { project, chat });
+        let activity_available = crate::provider::registry().supports(&account.provider, crate::provider::Capability::Activity);
         let target = cx.weak_entity();
         ListItem::new(SharedString::from(format!("project-chat-{chat}")))
             .cursor_pointer()
@@ -971,6 +972,7 @@ impl Workspace {
                         crate::i18n::message!(language, "workspaceActions"),
                     ).custom(ButtonCustomVariant::new(cx)).xsmall()
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                            let activity = target.clone();
                             let private = target.clone();
                             let move_to = target.clone();
                             let new_chat = target.clone();
@@ -980,6 +982,18 @@ impl Workspace {
                                 .on_click(move |_, window, cx| {
                                     let _ = private.update(cx, |this, cx| this.move_project_chat(project, chat, chat, window, cx));
                                 }));
+                            let menu = if activity_available {
+                                menu.item(PopupMenuItem::new(crate::i18n::message!(language, "activity")).on_click(move |_, window, cx| {
+                                    let _ = activity.update(cx, |this, cx| {
+                                        this.open_project_chat(project, chat, window, cx);
+                                        if let Some(id) = this.project_chat_account(project, chat).map(|account| account.id.clone()) {
+                                            this.toggle_inspector(&id, Inspector::Activity, window, cx);
+                                        }
+                                    });
+                                }))
+                            } else {
+                                menu
+                            };
                             if worktrees.is_empty() {
                                 return menu;
                             }
@@ -1045,24 +1059,7 @@ impl Workspace {
         };
         let available = !checkout.bare && !checkout.prunable;
         let can_archive = checkout.managed && !checkout.locked;
-        let accounts = self.accounts.clone();
-        let sessions = self
-            .layout
-            .checkout_sessions
-            .iter()
-            .filter(|session| {
-                session.project == id && project.current_checkout(&session.path) == checkout.path
-            })
-            .filter_map(|session| {
-                self.agent(&session.account)
-                    .map(|account| (session, account))
-            })
-            .collect::<Vec<_>>();
-        let active = self.checkout_terminal_is_active(&checkout.path)
-            || sessions.iter().any(|(session, account)| {
-                self.layout.active_checkouts.get(&account.id) == Some(&session.id)
-                    && matches!(&self.active, Some(Tab::Agent(current)) if current == &account.id)
-            });
+        let active = self.checkout_is_active(&checkout.path);
         let badge = if !available {
             Some(crate::i18n::message!(language, "workspaceMissing"))
         } else if checkout.locked {
@@ -1156,37 +1153,7 @@ impl Workspace {
                     }),
             )
             .when(available, |row| {
-                let default_agent = project
-                    .preferences
-                    .default_agent
-                    .as_ref()
-                    .and_then(|id| self.agent(id));
-                row.when_some(default_agent, |row, agent| {
-                    let path = checkout.path.clone();
-                    let account_id = agent.id.clone();
-                    row.child(
-                        icon_control(
-                            SharedString::from(format!("checkout-agent-{id}-{index}")),
-                            LucideIcon::Bot,
-                            crate::i18n::message!(language, "openDefaultAgent"),
-                        )
-                        .tooltip(crate::i18n::message!(language, "openNamedAgent", name = agent.name.as_str()))
-                        .custom(ButtonCustomVariant::new(cx))
-                        .xsmall()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_checkout_agent(
-                                    id,
-                                    path.clone(),
-                                    account_id.clone(),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )),
-                    )
-                })
-                .child(
+                row.child(
                     div()
                         .id(SharedString::from(format!(
                             "checkout-menu-action-{id}-{index}"
@@ -1261,27 +1228,7 @@ impl Workspace {
                                             ))
                                         },
                                     );
-                                    accounts.iter().fold(menu, |menu, account| {
-                                        let target = target.clone();
-                                        let path = menu_path.clone();
-                                        let account_id = account.id.clone();
-                                        menu.item(
-                                            PopupMenuItem::new(crate::i18n::message!(
-                                                language, "openWorkspaceAgent", name = account.name.as_str()
-                                            ))
-                                            .on_click(move |_, window, cx| {
-                                                let _ = target.update(cx, |this, cx| {
-                                                    this.open_checkout_agent(
-                                                        id,
-                                                        path.clone(),
-                                                        account_id.clone(),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            }),
-                                        )
-                                    })
+                                    menu
                                 },
                             ),
                         ),
@@ -1294,212 +1241,12 @@ impl Workspace {
             .border_color(rgb(if active { colors(cx).muted } else { colors(cx).border }))
             .bg(rgb(if active { colors(cx).selected } else { colors(cx).surface }))
             .child(header)
-            .when(available, |card| {
-                card.children(sessions.into_iter().map(|(session, account)| {
-                    let account_id = account.id.clone();
-                    let path = checkout.path.clone();
-                    let status = (self.layout.active_checkouts.get(&account_id) == Some(&session.id))
-                        .then(|| self.agent_turn_status(&account_id))
-                        .unwrap_or_default();
-                    div()
-                        .id(SharedString::from(format!(
-                            "checkout-session-{}",
-                            session.id
-                        )))
-                        .cursor_pointer()
-                        .ml(spacing::SIDEBAR_INDENT)
-                        .p(spacing::CONTROL_INSET)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(rgb(colors(cx).muted))
-                        .hover(|row| row.bg(rgb(colors(cx).hover)))
-                        .child(agent_title(cx, account, status))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_checkout_agent(
-                                id,
-                                path.clone(),
-                                account_id.clone(),
-                                window,
-                                cx,
-                            )
-                        }))
-                }))
-            })
     }
 
     fn project_chat_turn_status(&self, chat: uuid::Uuid) -> TurnStatus {
         match self.project_agents.get(&chat) {
             Some(AgentState::Ready { turn_status, .. }) => *turn_status,
             _ => TurnStatus::Idle,
-        }
-    }
-
-    fn agent_turn_status(&self, id: &AccountId) -> TurnStatus {
-        match self.agents.get(id) {
-            Some(AgentState::Ready { turn_status, .. }) => *turn_status,
-            _ => TurnStatus::Idle,
-        }
-    }
-
-    fn agent_row(&self, account: &Account, cx: &Context<Self>) -> impl IntoElement {
-        let language = crate::i18n::Language::resolve(self.layout.language);
-        const AGENT_ROW_GROUP: &str = "agent-row";
-        let id = account.id.clone();
-        let selected = self.active.as_ref() == Some(&Tab::Agent(id.clone()));
-        let status = match self.agents.get(&id) {
-            Some(AgentState::Starting { .. }) => crate::i18n::message!(language, "sessionOpening"),
-            Some(AgentState::Ready { .. }) => crate::i18n::message!(language, "sessionOpen"),
-            Some(AgentState::Failed(_)) => crate::i18n::message!(language, "sessionFailed"),
-            None => crate::i18n::message!(language, "sessionClosed"),
-        };
-        let menu = self.agent_menu(account, cx);
-        let trigger_menu = menu.clone();
-        let menu_id = SharedString::from(account.id.clone());
-        let status_tooltip = crate::i18n::message!(language, "agentSessionStatus", name = account.name.as_str(), status = status);
-        ListItem::new((ElementId::from("agent-row"), SharedString::from(id.clone())))
-            .group(AGENT_ROW_GROUP)
-            .accessibility_label(account.name.clone())
-            .cursor_pointer()
-            .my_0p5()
-            .min_h(rems(2.))
-            .p(spacing::SIDEBAR_INSET)
-            .text_sm()
-            .rounded_md()
-            .selected(selected)
-            .child(agent_title(cx, account, self.agent_turn_status(&id)).w_full())
-            .tooltip(move |window, cx| Tooltip::new(status_tooltip.clone()).build(window, cx))
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.open_agent(id.clone(), window, cx)),
-            )
-            .suffix(move |_, cx| {
-                let menu = trigger_menu.clone();
-                div()
-                    .id((ElementId::from("agent-menu-action"), menu_id.clone()))
-                    .flex()
-                    .items_center()
-                    .when(!selected, |action| {
-                        action
-                            .invisible()
-                            .group_hover(AGENT_ROW_GROUP, |style| style.visible())
-                    })
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        icon_control(
-                            (ElementId::from("agent-menu"), menu_id.clone()),
-                            LucideIcon::Ellipsis,
-                            crate::i18n::message!(language, "agentActions"),
-                        )
-                        .custom(ButtonCustomVariant::new(cx))
-                        .xsmall()
-                        .tooltip(crate::i18n::message!(language, "agentActions"))
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
-                            menu(popup)
-                        }),
-                    )
-            })
-            .context_menu(move |popup, _, _| menu(popup))
-    }
-
-    fn agent_menu(
-        &self,
-        account: &Account,
-        cx: &Context<Self>,
-    ) -> impl Fn(PopupMenu) -> PopupMenu + Clone + 'static {
-        let language = crate::i18n::Language::resolve(self.layout.language);
-        let id = account.id.clone();
-        let pinned = account.pinned;
-        let open = self.tabs.contains(&Tab::Agent(id.clone()));
-        let weak = cx.entity().downgrade();
-        let inspector_enabled = self.active.as_ref() == Some(&Tab::Agent(id.clone()))
-            && matches!(self.agents.get(&id), Some(AgentState::Ready { .. }));
-        let inspector = self.inspector;
-        // Providers without these features keep them out of the menu.
-        let registry = crate::provider::registry();
-        let history = registry.supports(&account.provider, crate::provider::Capability::ListConversations);
-        let activity = registry.supports(&account.provider, crate::provider::Capability::Activity);
-        move |popup| {
-            let inspector_items: Vec<_> = [
-                (crate::i18n::message!(language, "conversationHistory"), LucideIcon::Clock, Inspector::History, history),
-                (crate::i18n::message!(language, "activity"), LucideIcon::Activity, Inspector::Activity, activity),
-            ]
-            .into_iter()
-            .filter(|item| item.3)
-            .collect();
-            let popup = if inspector_enabled && !inspector_items.is_empty() {
-                inspector_items
-                .into_iter()
-                .fold(popup, |popup, (label, icon, pane, _)| {
-                    let weak = weak.clone();
-                    let id = id.clone();
-                    popup.item(
-                        PopupMenuItem::new(label)
-                            .icon(Icon::default().path(icon.asset_path()))
-                            .checked(inspector == Some(pane))
-                            .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.toggle_inspector(&id, pane, window, cx)
-                                });
-                            }),
-                    )
-                })
-                .separator()
-            } else {
-                popup
-            };
-            popup
-                .item(
-                    PopupMenuItem::new(crate::i18n::message!(language, "openSession"))
-                        .icon(Icon::default().path(LucideIcon::Terminal.asset_path()))
-                        .on_click({
-                            let weak = weak.clone();
-                            let id = id.clone();
-                            move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(if pinned { crate::i18n::message!(language, "unpinTab") } else { crate::i18n::message!(language, "pinTab") })
-                        .icon(Icon::default().path(
-                            if pinned { LucideIcon::PinOff } else { LucideIcon::Pin }.asset_path(),
-                        ))
-                        .checked(pinned)
-                        .on_click({
-                            let weak = weak.clone();
-                            let id = id.clone();
-                            move |_, window, cx| {
-                                let _ =
-                                    weak.update(cx, |this, cx| this.toggle_pin(&id, window, cx));
-                            }
-                        }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(crate::i18n::message!(language, "rename"))
-                        .icon(Icon::default().path(LucideIcon::Pencil.asset_path()))
-                        .on_click({
-                            let weak = weak.clone();
-                            let id = id.clone();
-                            move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.edit(id.clone(), window, cx));
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(crate::i18n::message!(language, "closeTab"))
-                        .icon(Icon::default().path(LucideIcon::X.asset_path()))
-                        .disabled(pinned || !open)
-                        .on_click({
-                            let weak = weak.clone();
-                            let tab = Tab::Agent(id.clone());
-                            move |_, window, cx| {
-                                let _ =
-                                    weak.update(cx, |this, cx| this.close(tab.clone(), window, cx));
-                            }
-                        }),
-                )
         }
     }
 
@@ -1523,16 +1270,6 @@ impl Workspace {
             .border_color(rgb(colors(cx).border))
             .children(self.visible_tabs().filter_map(|tab| {
                 let (id, name, account) = match tab {
-                    Tab::Agent(id) => {
-                        let account = self.agent(id)?;
-                        let label = match self.agents.get(id) {
-                            Some(AgentState::Ready { conversation_title: Some(title), .. }) => {
-                                title.trim().to_owned()
-                            }
-                            _ => crate::i18n::message!(language, "untitledConversation"),
-                        };
-                        (format!("agent-{id}"), label, Some(account))
-                    }
                     Tab::ProjectChat { project, chat } => {
                         let account = self.project_chat_account(*project, *chat)?;
                         let name = match self.project_agents.get(chat) {
@@ -1572,7 +1309,7 @@ impl Workspace {
                         &account.provider,
                         match tab {
                             Tab::ProjectChat { chat, .. } => self.project_chat_turn_status(*chat),
-                            _ => self.agent_turn_status(&account.id),
+                            Tab::Terminal(_) => TurnStatus::Idle,
                         },
                         title,
                     ),
@@ -1584,8 +1321,7 @@ impl Workspace {
                     .min_w_0()
                     .gap_1()
                     .child(label)
-                    .when(!self.is_pinned(tab), |content| {
-                        content.child(
+                    .child(
                             div()
                                 .id((ElementId::from("close-tab-action"), id.clone()))
                                 .flex()
@@ -1608,8 +1344,7 @@ impl Workspace {
                                         this.close(close.clone(), window, cx);
                                     })),
                                 ),
-                        )
-                    });
+                    );
                 Some(
                     ListItem::new((ElementId::from("select-tab"), id.clone()))
                         .group(TAB_GROUP)
@@ -1652,18 +1387,8 @@ impl Workspace {
                     Err(error) => message(cx, error.localized(language)).into_any_element(),
                 },
             ),
-            Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
-            Tab::ProjectChat { project, chat } => match self.project_agents.get(chat) {
-                Some(AgentState::Ready { terminal, .. }) => self.terminal_surface(terminal).into_any_element(),
-                Some(AgentState::Failed(error)) => {
-                    let (project, chat) = (*project, *chat);
-                    message(cx, error.localized(language))
-                        .child(control("retry-project-chat", crate::i18n::message!(language, "tryAgain"))
-                            .on_click(cx.listener(move |this, _, window, cx| this.start_project_chat(project, chat, window, cx))))
-                        .into_any_element()
-                }
-                _ => message(cx, crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
-            },
+            Tab::ProjectChat { project, chat } => self.project_chat_view(*project, *chat, cx).into_any_element(),
+
         };
         let main = self.main_terminal(tab);
         let split = self
@@ -1924,83 +1649,20 @@ impl Workspace {
             })
     }
 
-    fn agent_view(&self, id: &AccountId, cx: &Context<Self>) -> impl IntoElement {
+    fn project_chat_view(&self, project: uuid::Uuid, chat: uuid::Uuid, cx: &Context<Self>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        let status = self.agents.get(id);
-        let content = match status {
-            Some(AgentState::Ready { terminal, .. }) => {
-                self.terminal_surface(terminal).into_any_element()
-            }
-            Some(AgentState::Failed(error)) => {
-                let retry_id = id.clone();
-                let recovery_id = id.clone();
-                message(cx, error.localized(language))
-                    .child(control("retry", crate::i18n::message!(language, "tryAgain")).on_click(cx.listener(
-                        move |this, _, window, cx| this.start_agent(&retry_id, window, cx),
-                    )))
-                    .child(
-                        control("find-conversations", crate::i18n::message!(language, "chooseExistingConversation")).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.find_conversations(&recovery_id, window, cx)
-                            }),
-                        ),
-                    )
-                    .children(
-                        self.details
-                            .get(id)
-                            .and_then(|details| details.conversations.as_ref())
-                            .map(|result| match result {
-                                Ok(conversations) if conversations.is_empty() => {
-                                    message(cx, crate::i18n::message!(language, "noLocalConversations")).into_any_element()
-                                }
-                                Ok(conversations) => div()
-                                    .id("recovery-list")
-                                    .max_h(crate::theme::ui_rem(300.))
-                                    .overflow_y_scroll()
-                                    .flex()
-                                    .flex_col()
-                                    .children(conversations.iter().map(|conversation| {
-                                        let account = id.clone();
-                                        let thread = conversation.id.clone();
-                                        control(
-                                            (
-                                                ElementId::from("resume-thread"),
-                                                SharedString::from(thread.clone()),
-                                            ),
-                                            conversation.title.clone(),
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.start_conversation(
-                                                    &account,
-                                                    Some(thread.clone()),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                    }))
-                                    .into_any_element(),
-                                Err(error) => message(cx, error.localized(language)).into_any_element(),
-                            }),
-                    )
-                    .into_any_element()
-            }
+        let content = match self.project_agents.get(&chat) {
+            Some(AgentState::Ready { terminal, .. }) => self.terminal_surface(terminal).into_any_element(),
+            Some(AgentState::Failed(error)) => message(cx, error.localized(language))
+                .child(control("retry-project-chat", crate::i18n::message!(language, "tryAgain"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.start_project_chat(project, chat, window, cx))))
+                .into_any_element(),
             _ => message(cx, crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
         };
-        div().size_full().flex().flex_col().child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .overflow_hidden()
-                .child(div().flex_1().min_w_0().overflow_hidden().child(content))
-                .when_some(
-                    self.inspector
-                        .filter(|_| matches!(status, Some(AgentState::Ready { .. }))),
-                    |body, pane| body.child(self.inspector_view(id, pane, cx)),
-                ),
-        )
+        let inspector = self.inspector.zip(self.project_chat_account(project, chat));
+        div().size_full().min_h_0().flex().overflow_hidden()
+            .child(div().flex_1().min_w_0().overflow_hidden().child(content))
+            .when_some(inspector, |view, (pane, account)| view.child(self.inspector_view(&account.id, pane, cx)))
     }
 
     fn inspector_view(
@@ -2805,15 +2467,6 @@ pub(crate) fn provider_mark(
         .items_center()
         .justify_center()
         .child(mark)
-}
-
-fn agent_title(cx: &App, account: &Account, status: TurnStatus) -> Div {
-    provider_title(
-        cx,
-        &account.provider,
-        status,
-        div().min_w_0().truncate().child(account.name.clone()),
-    )
 }
 
 fn provider_title(cx: &App, provider: &ProviderId, status: TurnStatus, title: impl IntoElement) -> Div {

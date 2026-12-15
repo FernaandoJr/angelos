@@ -369,7 +369,7 @@ impl ThemeBrief {
                         None => {
                             window.close_dialog(cx);
                             cx.write_to_clipboard(ClipboardItem::new_string(manual));
-                            workspace.open_agent(account_id, window, cx);
+                            workspace.focus_account_chat(&account_id, window, cx);
                             if request.seed.is_none() {
                                 window.close_dialog(cx);
                                 workspace.settings_page = None;

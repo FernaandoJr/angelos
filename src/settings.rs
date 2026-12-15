@@ -479,6 +479,7 @@ impl Workspace {
                                 crate::ui::action_button(SharedString::from(format!(
                                     "history:{id}:{thread}"
                                 )))
+                                .disabled(self.history_chat(&id, &thread).is_none())
                                 .label(entry.title.clone())
                                 .ghost()
                                 .small()

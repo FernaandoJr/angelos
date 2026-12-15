@@ -257,6 +257,10 @@ pub trait AgentSession: Send {
         Vec::new()
     }
 
+    fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
+        None
+    }
+
     fn conversation_title_source(&self) -> Option<ConversationTitleSource> {
         None
     }

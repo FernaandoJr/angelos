@@ -202,6 +202,13 @@ impl LiveSession {
         }
     }
 
+    pub(crate) fn conversation_identity(&self) -> Option<ConversationIdentity> {
+        Some(ConversationIdentity::Bound {
+            active: self.endpoint.active_thread_path(),
+            checkpoint: checkpoint_path(self.registration.parent()?, self.endpoint.workspace_session),
+        })
+    }
+
     pub(crate) fn conversation_title_source(&self) -> ConversationTitleSource {
         ConversationTitleSource::Codex {
             binding: self.endpoint.active_thread_path(),
@@ -547,6 +554,26 @@ impl Drop for LiveSession {
 pub struct Conversation {
     pub id: String,
     pub title: String,
+}
+
+pub(crate) enum ConversationIdentity {
+    Recorded(PathBuf),
+    Bound { active: PathBuf, checkpoint: PathBuf },
+    Known(String),
+}
+
+impl ConversationIdentity {
+    pub(crate) fn read(self) -> io::Result<Option<String>> {
+        match self {
+            Self::Recorded(path) => read_thread_id(&path),
+            Self::Bound { active, checkpoint } => {
+                let active = read_thread_id(&active)?;
+                let checkpoint = read_thread_id(&checkpoint)?;
+                Ok(active.filter(|thread| checkpoint.as_ref() == Some(thread)))
+            }
+            Self::Known(id) => Ok(Some(id)),
+        }
+    }
 }
 
 #[derive(Clone)]
