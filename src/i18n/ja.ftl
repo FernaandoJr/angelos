@@ -730,3 +730,5 @@ updateDownloadFailed = アップデートのダウンロードまたは検証に
 updateInstallFailed = アップデートをインストールできませんでした。診断ログを確認してください。
 updateInstalled = Angelos を更新しました。
 updateActiveAgents = エージェントが作業中です。今すぐインストールして再起動しますか？
+navigationBack = 戻る
+navigationForward = 進む

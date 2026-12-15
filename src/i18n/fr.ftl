@@ -742,3 +742,5 @@ updateDownloadFailed = Téléchargement ou vérification impossible. Réessayez.
 updateInstallFailed = Installation impossible. Consultez le journal de diagnostic.
 updateInstalled = Angelos a été mis à jour.
 updateActiveAgents = Un agent travaille encore. Installer et redémarrer maintenant ?
+navigationBack = Précédent
+navigationForward = Suivant

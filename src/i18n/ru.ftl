@@ -750,3 +750,5 @@ updateDownloadFailed = Не удалось скачать или провери�
 updateInstallFailed = Не удалось установить обновление. Подробности в журнале диагностики.
 updateInstalled = Angelos обновлён.
 updateActiveAgents = Один из агентов ещё работает. Установить обновление и перезапустить сейчас?
+navigationBack = Назад
+navigationForward = Вперёд

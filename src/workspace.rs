@@ -227,6 +227,8 @@ pub(crate) struct Workspace {
     pub(crate) loading_theme_request: Option<uuid::Uuid>,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
+    tab_history: Vec<Tab>,
+    tab_history_cursor: usize,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
     pub(crate) snippet_name: Entity<InputState>,
     pub(crate) snippet_text: Entity<TextareaState>,
@@ -462,6 +464,8 @@ impl Workspace {
                 accounts,
                 layout,
                 tabs,
+                tab_history: active.iter().cloned().collect(),
+                tab_history_cursor: 0,
                 active,
                 agents: Default::default(),
                 snippet_name: cx.new(|cx| InputState::new(window, cx)),
@@ -1147,6 +1151,41 @@ impl Workspace {
     }
 
     pub(crate) fn activate(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.contains(&tab)
+            && self.tab_history.get(self.tab_history_cursor) != Some(&tab)
+        {
+            self.tab_history.truncate(self.tab_history_cursor + 1);
+            self.tab_history.push(tab.clone());
+            self.tab_history_cursor = self.tab_history.len() - 1;
+        }
+        self.activate_tab(tab, window, cx);
+    }
+
+    pub(crate) fn tab_history_index(&self, forward: bool) -> Option<usize> {
+        let available = |index: &usize| {
+            let tab = &self.tab_history[*index];
+            self.active.as_ref() != Some(tab) && self.tabs.contains(tab)
+        };
+        if forward {
+            ((self.tab_history_cursor + 1)..self.tab_history.len()).find(available)
+        } else {
+            (0..self.tab_history_cursor).rev().find(available)
+        }
+    }
+
+    pub(crate) fn navigate_tab_history(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.tab_history_index(forward) {
+            self.tab_history_cursor = index;
+            self.activate_tab(self.tab_history[index].clone(), window, cx);
+        }
+    }
+
+    fn activate_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.clone_open = false;
         self.editing_project = None;
         self.worktree_form = None;

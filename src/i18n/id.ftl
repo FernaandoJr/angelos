@@ -730,3 +730,5 @@ updateDownloadFailed = Pembaruan tidak dapat diunduh atau diverifikasi. Coba lag
 updateInstallFailed = Pembaruan tidak dapat diinstal. Lihat log diagnostik.
 updateInstalled = Angelos telah diperbarui.
 updateActiveAgents = Agen masih bekerja. Instal pembaruan dan mulai ulang sekarang?
+navigationBack = Kembali
+navigationForward = Maju

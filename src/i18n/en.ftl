@@ -742,3 +742,5 @@ updateDownloadFailed = Could not download or verify the update. Try again.
 updateInstallFailed = Could not install the update. See the diagnostic log for details.
 updateInstalled = Angelos was updated.
 updateActiveAgents = An agent is still working. Install the update and restart now?
+navigationBack = Back
+navigationForward = Forward

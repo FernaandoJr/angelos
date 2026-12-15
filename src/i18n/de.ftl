@@ -742,3 +742,5 @@ updateDownloadFailed = Das Update konnte nicht heruntergeladen oder geprüft wer
 updateInstallFailed = Das Update konnte nicht installiert werden. Details stehen im Diagnoseprotokoll.
 updateInstalled = Angelos wurde aktualisiert.
 updateActiveAgents = Ein Agent arbeitet noch. Jetzt installieren und neu starten?
+navigationBack = Zurück
+navigationForward = Vorwärts

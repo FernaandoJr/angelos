@@ -730,3 +730,5 @@ updateDownloadFailed = 无法下载或验证更新。请重试。
 updateInstallFailed = 无法安装更新。详情请查看诊断日志。
 updateInstalled = Angelos 已更新。
 updateActiveAgents = 代理仍在工作。要立即安装更新并重启吗？
+navigationBack = 后退
+navigationForward = 前进

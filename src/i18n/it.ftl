@@ -742,3 +742,5 @@ updateDownloadFailed = Impossibile scaricare o verificare l’aggiornamento. Rip
 updateInstallFailed = Impossibile installare l’aggiornamento. Consulta il log diagnostico.
 updateInstalled = Angelos è stato aggiornato.
 updateActiveAgents = Un agente sta ancora lavorando. Installare e riavviare ora?
+navigationBack = Indietro
+navigationForward = Avanti
