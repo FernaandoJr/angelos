@@ -1999,6 +1999,46 @@ impl Workspace {
             }))
     }
 
+    pub(crate) fn open_project_accounts_dialog(
+        &self,
+        project: uuid::Uuid,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let body = owner.update(cx, |this, cx| {
+                let language = Language::resolve(this.layout.language);
+                let session = this.project_sessions.as_ref().and_then(|state| state.projects.get(&project));
+                div().flex().flex_col().gap_2()
+                    .child(div().text_sm().child(message!(language, "agents")))
+                    .child(div().id("project-account-choices").max_h(rems(18.)).overflow_y_scroll()
+                        .children(this.accounts.iter().map(|account| {
+                            let id = account.id.clone();
+                            let checked = session.is_some_and(|session| session.chats.values().any(|chat| chat.enabled && chat.account == id));
+                            Checkbox::new(SharedString::from(format!("project-account-{id}")))
+                                .label(account.name.clone())
+                                .checked(checked)
+                                .cursor_pointer()
+                                .on_change(cx.listener(move |this, _: &bool, window, cx| {
+                                    this.toggle_project_account(project, id.clone(), window, cx);
+                                }))
+                        })))
+                    .children(this.error.iter().map(|error| {
+                        div().text_sm().text_color(rgb(colors(cx).error)).child(error.localized(language))
+                    }))
+            });
+            let Ok(body) = body else { return dialog };
+            dialog.centered()
+                .bg(rgb(colors(cx).surface))
+                .w(px(400.).min(window.viewport_size().width * 0.9))
+                .title(name.clone())
+                .overlay(true)
+                .child(body)
+        });
+    }
+
     pub(crate) fn open_add_account_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         window.open_dialog(cx, move |dialog, window, cx| {

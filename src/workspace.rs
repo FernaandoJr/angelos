@@ -3337,7 +3337,12 @@ impl Workspace {
                         if create {
                             this.begin_project_worktree(project, window, cx);
                         } else {
+                            let id = project.id;
+                            let name = project.name.clone();
                             this.select_project(project, window, cx);
+                            if !this.accounts.is_empty() && this.project_sessions.is_some() {
+                                this.open_project_accounts_dialog(id, name, window, cx);
+                            }
                         }
                     }
                     Err(error) => this.error = Some(error),
