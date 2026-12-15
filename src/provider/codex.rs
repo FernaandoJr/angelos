@@ -14,6 +14,8 @@ const AMBIENT_CREDENTIALS: [&str; 3] = ["CODEX_API_KEY", "OPENAI_API_KEY", "CODE
 
 const PROMPT_INPUT: PromptInput = PromptInput {
     bordered_prompt_background: Some(0x3b3b3b),
+    // Codex's fallback fill for submitted prompts (also xterm color 238).
+    history_prompt_background: Some(0x444444),
     newline: if cfg!(windows) { b"\x1b\r" } else { b"\n" },
     bracket_multiline_paste: true,
     accept_file_paths: true,

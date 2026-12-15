@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Codex light terminal.** Sent messages use the same background as the input field.
+
 ## v0.6.1
 
 ### Maintenance

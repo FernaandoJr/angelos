@@ -16,6 +16,7 @@ use crate::{Result, Terminal, TerminalEvent, Transport};
 #[derive(Clone, Copy)]
 pub struct PromptInput {
     pub bordered_prompt_background: Option<u32>,
+    pub history_prompt_background: Option<u32>,
     pub newline: &'static [u8],
     pub bracket_multiline_paste: bool,
     pub accept_file_paths: bool,

@@ -35,8 +35,11 @@ impl<T: Transport> Render for TerminalView<T> {
         let prompt_background = self.prompt_input
             .and_then(|input| input.bordered_prompt_background)
             .map(|background| self.style.light_prompt_background.unwrap_or(background));
+        let history_background = self.prompt_input
+            .and_then(|input| input.history_prompt_background)
+            .zip(self.style.light_prompt_background);
         let rows = self.terminal.with_grid(|grid| {
-            rows(grid, show_cursor, &colors, prompt_background, self.hover_link, &self.style)
+            rows(grid, show_cursor, &colors, prompt_background, history_background, self.hover_link, &self.style)
         });
         let view = cx.weak_entity();
         #[cfg(windows)]
@@ -139,7 +142,7 @@ struct Span {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_background: Option<u32>, hover: Option<(usize, usize)>, style: &super::TerminalStyle) -> Vec<Vec<Span>> {
+fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_background: Option<u32>, history_background: Option<(u32, u32)>, hover: Option<(usize, usize)>, style: &super::TerminalStyle) -> Vec<Vec<Span>> {
     let cursor = if show_cursor { grid.visible_cursor() } else { None };
     let selection = grid.selection_range();
     let prompt = prompt_background.and_then(|background| {
@@ -178,7 +181,7 @@ fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_backgro
             }
             palette.background = *background;
         }
-        row_spans(grid, row, cursor, selection, &palette, hover.filter(|(_, y)| *y == row).and_then(|(x, _)| super::links::link_at(grid, x, row).map(|link| link.columns)), style)
+        row_spans(grid, row, cursor, selection, &palette, hover.filter(|(_, y)| *y == row).and_then(|(x, _)| super::links::link_at(grid, x, row).map(|link| link.columns)), style, history_background)
     }).collect()
 }
 
@@ -209,7 +212,7 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
 }
 
 fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
-              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>, style: &super::TerminalStyle)
+              selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>, style: &super::TerminalStyle, history_background: Option<(u32, u32)>)
               -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     let mut last_contrast = None;
@@ -219,9 +222,20 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
         if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
             continue;
         }
-        let (foreground, background) = cell_colors(palette::resolve(cell.fg, true, colors),
-                                                   palette::resolve(cell.bg, false, colors),
-                                                   cell.flags.contains(Flags::INVERSE),
+        let inverse = cell.flags.contains(Flags::INVERSE);
+        let mut foreground = palette::resolve(cell.fg, true, colors);
+        let mut background = palette::resolve(cell.bg, false, colors);
+        if let Some((original, themed)) = history_background
+            && !inverse && background == original
+        {
+            background = themed;
+            if foreground == 0xeeeeee {
+                foreground = colors.foreground;
+            }
+        }
+        let (foreground, background) = cell_colors(foreground,
+                                                   background,
+                                                   inverse,
                                                    Some((column, row)) == cursor,
                                                    selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
                                                    colors);
