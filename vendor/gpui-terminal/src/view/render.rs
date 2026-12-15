@@ -97,13 +97,23 @@ impl<T: Transport> Render for TerminalView<T> {
                  }
              }))
              .child(div().relative().flex().flex_col().size_full().child(fit)
-             .children(rows.into_iter().map(|spans| {
+             .children(rows.into_iter().enumerate().map(|(row_index, spans)| {
+                 let row_fill = spans.first().zip(spans.last())
+                     .filter(|(first, last)| first.background == last.background && first.background != background)
+                     .map(|(first, _)| first.background);
+                 let gutter = self.style.padding.to_pixels(_window.rem_size());
                  let mut column = 0;
                  let edge = |column: usize| {
                      ((grid_left + column as f32 * metrics.width) * scale).round() / scale
                          - grid_left
                  };
                  div().relative().w_full().h(px(metrics.height)).flex_shrink_0()
+                     .when_some(row_fill, |row, fill| {
+                         let top = if row_index == 0 { -gutter } else { px(0.) };
+                         row.child(div().absolute()
+                             .left(-gutter - px(1. / scale)).right(-gutter)
+                             .top(top).bottom_0().bg(rgb(fill)))
+                     })
                      .children(spans.into_iter().map(|span| {
                          // Adjacent spans share the same physical pixel boundary,
                          // even when their widths or font runs differ.
