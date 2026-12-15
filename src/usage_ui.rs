@@ -1,9 +1,9 @@
 use crate::i18n::{Language, message};
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable,
+    Disableable, Icon, Sizable,
     button::{Button, ButtonVariants},
-    popover::{Popover, PopoverState},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -11,7 +11,7 @@ use gpui_kit::*;
 use crate::{
     accounts::{Account, UsageDisplay},
     provider::{self, Capability, ProviderId},
-    theme::{spacing, colors},
+    theme::{colors, spacing},
     usage::{LimitWindow, TokenUsage},
     workspace::{Tab, Workspace},
 };
@@ -55,15 +55,20 @@ impl Workspace {
                     message!(language, "tokenCount", count = tokens.total.total_tokens)
                 } else if provider::registry().supports(&account.provider, Capability::Usage) {
                     message!(
-                        language, "usagePercentageDetail",
-                        mode = display.label(language), percentage = percentage.as_str(),
+                        language,
+                        "usagePercentageDetail",
+                        mode = display.label(language),
+                        percentage = percentage.as_str(),
                     )
                 } else {
                     message!(language, "usageUnavailable")
                 };
                 message!(
-                    language, "accountUsageTooltip",
-                    provider = name, account = account.name.as_str(), detail = detail,
+                    language,
+                    "accountUsageTooltip",
+                    provider = name,
+                    account = account.name.as_str(),
+                    detail = detail,
                 )
             },
         );
@@ -82,12 +87,17 @@ impl Workspace {
                     .items_center()
                     .gap_1()
                     .text_size(crate::theme::ui_rem(11.))
-                    .child(div().text_color(rgb(colors(cx).muted)).child(display.label(language)))
+                    .child(
+                        div()
+                            .text_color(rgb(colors(cx).muted))
+                            .child(display.label(language)),
+                    )
                     .child(usage_icon(cx, account.map(|account| &account.provider)))
                     .child(
                         div()
-                            .text_color(rgb(tightest
-                                .map_or(colors(cx).muted, |window| usage_color(cx, window.used_percent, false))))
+                            .text_color(rgb(tightest.map_or(colors(cx).muted, |window| {
+                                usage_color(cx, window.used_percent, false)
+                            })))
                             .child(percentage),
                     ),
             );
@@ -99,20 +109,14 @@ impl Workspace {
             .items_center()
             .gap_1()
             .child(
-                Popover::new("agent-usage")
-                    .anchor(Anchor::BottomLeft)
-                    .offset(px(8.))
-                    .shadow(crate::theme::Shadow::Md.layers(cx))
-                    .trigger(title)
-                    .content(move |_, window, cx| {
-                        let popover = cx.entity().downgrade();
-                        weak.read_with(cx, |workspace, cx| {
-                            workspace
-                                .usage_roster(cx, window.viewport_size().width, weak.clone(), popover)
-                                .into_any_element()
-                        })
-                        .unwrap_or_else(|_| div().into_any_element())
-                    }),
+                title.dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
+                    if let Some(workspace) = weak.upgrade() {
+                        let accounts = workspace.read(cx).accounts.clone();
+                        Self::usage_menu(menu, window, cx, &weak, &accounts)
+                    } else {
+                        menu
+                    }
+                }),
             )
             .child(self.usage_refresh_button(cx.entity().downgrade(), "usage-footer-refresh"))
     }
@@ -138,147 +142,137 @@ impl Workspace {
             })
     }
 
-    fn usage_roster(
-        &self,
-        cx: &App,
-        width: Pixels,
-        workspace: WeakEntity<Self>,
-        popover: WeakEntity<PopoverState>,
-    ) -> impl IntoElement {
-        let language = Language::resolve(self.layout.language);
-        let selected = self.usage_account();
-        let display = self.layout.usage_display;
-        let mode_workspace = workspace.clone();
-        let mode_popover = popover.clone();
-        div()
-            .w((width - px(28.)).clamp(px(190.), px(460.)))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(usage_icon(cx, None))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(message!(language, "agentUsage")),
-                    )
-                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh"))
-                    .child(
-                        crate::ui::action_button("usage-display-toggle")
-                            .ml_auto()
-                            .ghost()
-                            .small()
-                            .compact()
-                            .selected(true)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(display.label(language))
-                                    .child(
-                                        Icon::default()
-                                            .path(LucideIcon::ArrowUpDown.asset_path())
-                                            .size(crate::theme::ui_rem(12.))
-                                            .text_color(rgb(colors(cx).muted)),
-                                    ),
-                            )
-                            .accessibility_label(message!(language, "toggleUsageDisplay"))
-                            .tooltip(message!(language, "toggleUsageDisplay"))
-                            .on_click(move |_, _, cx| {
-                                let _ = mode_workspace.update(cx, |this, cx| {
-                                    let display = match this.layout.usage_display {
-                                        UsageDisplay::Remaining => UsageDisplay::Used,
-                                        UsageDisplay::Used => UsageDisplay::Remaining,
-                                    };
-                                    this.layout.usage_display = display;
-                                    this.persist(cx);
-                                    crate::diagnostics::event(
-                                        "workspace.usage.display",
-                                        serde_json::json!({"display": display}),
-                                    );
-                                });
-                                let _ = mode_popover.update(cx, |_, cx| cx.notify());
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .p(spacing::CONTROL_INSET)
-                    .text_xs()
-                    .text_color(rgb(colors(cx).muted))
-                    .child(message!(language, "accounts")),
-            )
-            .child(
-                div()
-                    .id("usage-roster")
-                    .max_h(rems(22.5))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(spacing::CONTROL_INSET)
-                    .children(self.accounts.iter().map(|account| {
-                        self.usage_row(
-                            cx,
-                            account,
-                            selected.is_some_and(|current| current.id == account.id),
-                            &workspace,
-                            &popover,
-                        )
-                    }))
-                    .when(self.accounts.is_empty(), |panel| {
-                        panel.child(
-                            div()
-                                .p(spacing::SIDEBAR_INSET)
-                                .text_sm()
-                                .text_color(rgb(colors(cx).muted))
-                                .child(message!(language, "noAgentsConfigured")),
-                        )
+    fn usage_menu(
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+        workspace: &WeakEntity<Self>,
+        accounts: &[Account],
+    ) -> PopupMenu {
+        let language = workspace
+            .read_with(cx, |this, _| Language::resolve(this.layout.language))
+            .unwrap_or(Language::English);
+        let refresh = workspace.clone();
+        let mode = workspace.clone();
+        let mut menu = menu
+            .min_w(px(220.))
+            .label(message!(language, "agentUsage"))
+            .item(
+                PopupMenuItem::new(message!(language, "refreshUsage"))
+                    .icon(Icon::default().path(LucideIcon::RefreshCw.asset_path()))
+                    .on_click(move |_, _, cx| {
+                        let _ = refresh.update(cx, |this, cx| this.request_usage_refresh(cx));
                     }),
             )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(rgb(colors(cx).border))
-                    .pt(spacing::CONTROL_INSET)
-                    .child(
-                        crate::ui::action_button("usage-manage-accounts")
-                            .ghost()
-                            .small()
-                            .w_full()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .text_left()
-                                    .child(message!(language, "manageAccounts")),
-                            )
-                            .accessibility_label(message!(language, "manageAccounts"))
+            .item(
+                PopupMenuItem::element(move |_, cx| {
+                    let label = mode
+                        .read_with(cx, |this, _| this.layout.usage_display.label(language))
+                        .unwrap_or_default();
+                    div().child(label)
+                })
+                .accessibility_label(message!(language, "toggleUsageDisplay"))
+                .on_click({
+                    let mode = workspace.clone();
+                    move |_, _, cx| {
+                        let _ = mode.update(cx, |this, cx| {
+                            this.layout.usage_display = match this.layout.usage_display {
+                                UsageDisplay::Remaining => UsageDisplay::Used,
+                                UsageDisplay::Used => UsageDisplay::Remaining,
+                            };
+                            this.persist(cx);
+                            crate::diagnostics::event(
+                                "workspace.usage.display",
+                                serde_json::json!({"display": this.layout.usage_display}),
+                            );
+                        });
+                    }
+                }),
+            )
+            .separator();
+
+        let mut groups = std::collections::BTreeMap::<&ProviderId, Vec<_>>::new();
+        for account in accounts {
+            groups.entry(&account.provider).or_default().push(account);
+        }
+        let mut groups: Vec<_> = groups
+            .into_iter()
+            .map(|(id, accounts)| (provider::display_name(id), id, accounts))
+            .collect();
+        groups.sort_by(|(left, ..), (right, ..)| left.cmp(right));
+        if groups.is_empty() {
+            menu = menu.label(message!(language, "noAgentsConfigured"));
+        }
+        for (name, provider, accounts) in groups {
+            let icon = provider::registry()
+                .resolve(provider)
+                .ok()
+                .map_or(LucideIcon::Bot.asset_path(), |adapter| adapter.icon().path);
+            let icon = Some(Icon::default().path(icon));
+            let accounts: Vec<_> = accounts
+                .into_iter()
+                .map(|account| (account.id.clone(), account.name.clone()))
+                .collect();
+            let workspace = workspace.clone();
+            let width = (window.viewport_size().width * 0.65).clamp(px(190.), px(430.));
+            menu = menu.submenu_with_icon(icon, name, window, cx, move |submenu, _, _| {
+                accounts.iter().fold(
+                    submenu.min_w(width).max_w(width).scrollable(true),
+                    |submenu, (id, name)| {
+                        let owner = workspace.clone();
+                        let render_id = id.clone();
+                        let open_id = id.clone();
+                        let open_owner = workspace.clone();
+                        submenu.item(
+                            PopupMenuItem::element(move |_, cx| {
+                                owner
+                                    .read_with(cx, |this, cx| {
+                                        this.accounts
+                                            .iter()
+                                            .find(|account| account.id == render_id)
+                                            .map(|account| {
+                                                this.usage_row(
+                                                    cx,
+                                                    account,
+                                                    this.usage_account().is_some_and(|active| {
+                                                        active.id == account.id
+                                                    }),
+                                                )
+                                                .into_any_element()
+                                            })
+                                            .unwrap_or_else(|| div().into_any_element())
+                                    })
+                                    .unwrap_or_else(|_| div().into_any_element())
+                            })
+                            .accessibility_label(name.clone())
                             .on_click(move |_, window, cx| {
-                                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.show_settings_page(
-                                        crate::settings::SettingsPage::Providers,
-                                        window,
-                                        cx,
-                                    );
+                                let _ = open_owner.update(cx, |this, cx| {
+                                    this.open_agent(open_id.clone(), window, cx)
                                 });
                             }),
-                    ),
-            )
+                        )
+                    },
+                )
+            });
+        }
+
+        let workspace = workspace.clone();
+        menu.separator().item(
+            PopupMenuItem::new(message!(language, "manageAccounts")).on_click(
+                move |_, window, cx| {
+                    let _ = workspace.update(cx, |this, cx| {
+                        this.show_settings_page(
+                            crate::settings::SettingsPage::Providers,
+                            window,
+                            cx,
+                        );
+                    });
+                },
+            ),
+        )
     }
 
-    fn usage_row(
-        &self,
-        cx: &App,
-        account: &Account,
-        selected: bool,
-        workspace: &WeakEntity<Self>,
-        popover: &WeakEntity<PopoverState>,
-    ) -> impl IntoElement {
+    fn usage_row(&self, cx: &App, account: &Account, selected: bool) -> impl IntoElement {
         let language = Language::resolve(self.layout.language);
         let supported = provider::registry().supports(&account.provider, Capability::Usage);
         let data = self.usage.get(&account.id);
@@ -294,7 +288,12 @@ impl Workspace {
         let plan = identity.and_then(|identity| identity.plan_type.as_deref());
         let caption = match (email, plan) {
             (Some(email), Some(plan)) if !email.eq_ignore_ascii_case(&account.name) => {
-                message!(language, "accountEmailAndPlan", email = email, plan = plan_label(language, plan))
+                message!(
+                    language,
+                    "accountEmailAndPlan",
+                    email = email,
+                    plan = plan_label(language, plan)
+                )
             }
             (Some(email), None) if !email.eq_ignore_ascii_case(&account.name) => email.to_owned(),
             (_, Some(plan)) => plan_label(language, plan),
@@ -311,114 +310,96 @@ impl Workspace {
         let short_idle = short
             .zip(limits)
             .is_some_and(|(window, limits)| window.is_idle_estimate(limits.observed_at));
-        let id = account.id.clone();
-        let workspace = workspace.clone();
-        let popover = popover.clone();
-        let tooltip = if caption.is_empty() {
-            account.name.clone()
-        } else {
-            format!("{} · {caption}", account.name)
-        };
-        crate::ui::action_button(SharedString::from(format!("usage-open:{id}")))
-            .ghost()
-            .small()
-            .compact()
-            .w_full()
-            .h_auto()
-            .p(spacing::CONTROL_INSET)
-            .selected(selected)
-            .when(selected, |row| row.bg(rgb(colors(cx).selected)))
-            .accessibility_label(account.name.clone())
-            .tooltip(tooltip)
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .w_4()
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(selected, |slot| {
-                                slot.child(
-                                    Icon::default()
-                                        .path(LucideIcon::Check.asset_path())
-                                        .text_color(rgb(colors(cx).muted))
-                                        .xsmall(),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .items_start()
-                            .child(
+        div().w_full().child(
+            div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w_4()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(selected, |slot| {
+                            slot.child(
+                                Icon::default()
+                                    .path(LucideIcon::Check.asset_path())
+                                    .text_color(rgb(colors(cx).muted))
+                                    .xsmall(),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .child(
+                            div()
+                                .w_full()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(account.name.clone()),
+                        )
+                        .when(!caption.is_empty(), |label| {
+                            label.child(
                                 div()
                                     .w_full()
                                     .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(account.name.clone()),
+                                    .text_xs()
+                                    .text_color(rgb(colors(cx).muted))
+                                    .child(caption),
                             )
-                            .when(!caption.is_empty(), |label| {
-                                label.child(
-                                    div()
-                                        .w_full()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(rgb(colors(cx).muted))
-                                        .child(caption),
-                                )
-                            }),
+                        }),
+                )
+                .when(supported && tokens_without_limits.is_none(), |row| {
+                    row.child(usage_window(
+                        cx,
+                        language,
+                        short,
+                        self.usage_now,
+                        self.layout.usage_display,
+                        stale,
+                        short_idle,
+                    ))
+                    .child(usage_window(
+                        cx,
+                        language,
+                        windows.get(1).copied(),
+                        self.usage_now,
+                        self.layout.usage_display,
+                        stale,
+                        false,
+                    ))
+                })
+                .when_some(tokens_without_limits, |row, tokens| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(colors(cx).muted))
+                            .child(message!(
+                                language,
+                                "tokenCount",
+                                count = tokens.total.total_tokens
+                            )),
                     )
-                    .when(supported && tokens_without_limits.is_none(), |row| {
-                        row.child(usage_window(
-                            cx,
-                            language,
-                            short,
-                            self.usage_now,
-                            self.layout.usage_display,
-                            stale,
-                            short_idle,
-                        ))
-                        .child(usage_window(
-                            cx,
-                            language,
-                            windows.get(1).copied(),
-                            self.usage_now,
-                            self.layout.usage_display,
-                            stale,
-                            false,
-                        ))
-                    })
-                    .when_some(tokens_without_limits, |row, tokens| {
-                        row.child(div().text_xs().text_color(rgb(colors(cx).muted)).child(message!(
-                            language,
-                            "tokenCount",
-                            count = tokens.total.total_tokens
-                        )))
-                    })
-                    .when(!supported, |row| {
-                        row.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(colors(cx).muted))
-                                .child(message!(language, "usageUnavailable")),
-                        )
-                    }),
-            )
-            .on_click(move |_, window, cx| {
-                let _ = popover.update(cx, |state, cx| state.dismiss(window, cx));
-                let _ = workspace.update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
-            })
+                })
+                .when(!supported && tokens_without_limits.is_none(), |row| {
+                    row.child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(colors(cx).muted))
+                            .child(message!(language, "usageUnavailable")),
+                    )
+                }),
+        )
     }
 }
 
@@ -485,7 +466,10 @@ fn usage_window(
         .flex_col()
         .items_end();
     let Some(window) = window else {
-        return column.text_xs().text_color(rgb(colors(cx).muted)).child("—");
+        return column
+            .text_xs()
+            .text_color(rgb(colors(cx).muted))
+            .child("—");
     };
     let percentage = display.percent(window.used_percent);
     let color = if !stale && window.used_percent < 70 {
@@ -548,10 +532,7 @@ fn short_duration(language: Language, seconds: u64) -> String {
         if hours == 0 {
             message!(language, "shortDays", count = days)
         } else {
-            message!(
-                language, "shortDaysAndHours",
-                days = days, hours = hours,
-            )
+            message!(language, "shortDaysAndHours", days = days, hours = hours,)
         }
     } else if hours > 0 {
         let minutes = minutes % 60;
@@ -559,8 +540,10 @@ fn short_duration(language: Language, seconds: u64) -> String {
             message!(language, "shortHours", count = hours)
         } else {
             message!(
-                language, "shortHoursAndMinutes",
-                hours = hours, minutes = minutes,
+                language,
+                "shortHoursAndMinutes",
+                hours = hours,
+                minutes = minutes,
             )
         }
     } else {
