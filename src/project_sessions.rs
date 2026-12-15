@@ -9,20 +9,20 @@ use uuid::Uuid;
 
 use crate::accounts::AccountId;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct ProjectSessions {
     pub selected_project: Option<Uuid>,
     pub projects: BTreeMap<Uuid, ProjectSession>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct ProjectSession {
     pub chats: BTreeMap<Uuid, ProjectChat>,
     pub tabs: Vec<ProjectTab>,
     pub active_tab: Option<Uuid>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ProjectChat {
     pub account: AccountId,
     pub enabled: bool,
@@ -30,13 +30,13 @@ pub(crate) struct ProjectChat {
     pub thread: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ProjectTab {
     pub id: Uuid,
     pub content: ProjectTabContent,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ProjectTabContent {
     Chat { chat: Uuid },

@@ -163,6 +163,7 @@ pub(crate) struct Workspace {
     pub(crate) git_diff_file: Option<PathBuf>,
     pub(crate) git_commit_message: Entity<InputState>,
     pub(crate) projects: Vec<crate::projects::Project>,
+    pub(crate) project_sessions: Option<crate::project_sessions::ProjectSessions>,
     pub(crate) worktree_branch: Entity<InputState>,
     pub(crate) worktree_name: Entity<InputState>,
     pub(crate) worktree_base: Entity<InputState>,
@@ -363,6 +364,12 @@ impl Workspace {
             );
             Vec::new()
         });
+        let project_sessions = crate::platform::data_dir()
+            .and_then(|data| crate::project_sessions::ProjectSessions::load(&data))
+            .map_err(|error| {
+                diagnostics::event("projects.sessions.load_failed", json!({"error": error.to_string()}));
+            })
+            .ok();
         let selected_project = layout
             .selected_project
             .filter(|id| projects.iter().any(|project| project.id == *id));
@@ -418,6 +425,7 @@ impl Workspace {
                 project_refreshes: Default::default(),
                 project_checkouts: Default::default(),
                 projects,
+                project_sessions,
                 focus: cx.focus_handle(),
                 settings_page: None,
                 terminal_font_picker: None,
@@ -2159,6 +2167,34 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    pub(crate) fn toggle_project_account(
+        &mut self,
+        project: Uuid,
+        account: AccountId,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.projects.iter().any(|entry| entry.id == project) || self.agent(&account).is_none() {
+            return;
+        }
+        let Some(mut next) = self.project_sessions.clone() else {
+            return;
+        };
+        let session = next.projects.entry(project).or_default();
+        let enabled = session.chats.iter().find_map(|(id, chat)| {
+            (chat.account == account && chat.enabled).then_some(*id)
+        });
+        if let Some(id) = enabled {
+            session.disable_chat(id);
+        } else {
+            session.enable_account(account);
+        }
+        match crate::platform::data_dir().and_then(|data| next.save(&data)) {
+            Ok(()) => self.project_sessions = Some(next),
+            Err(error) => self.set_io_error(error),
+        }
+        cx.notify();
     }
 
     fn set_io_error(&mut self, error: io::Error) {

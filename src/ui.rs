@@ -618,6 +618,15 @@ impl Workspace {
         let row_project = project.clone();
         let menu_project = project.clone();
         let target = cx.weak_entity();
+        let memberships = self.project_sessions.as_ref().map(|sessions| {
+            let session = sessions.projects.get(&id);
+            self.accounts.iter().map(|account| {
+                let selected = session.is_some_and(|session| {
+                    session.chats.values().any(|chat| chat.enabled && chat.account == account.id)
+                });
+                (account.id.clone(), account.name.clone(), selected)
+            }).collect::<Vec<_>>()
+        });
         let expanded = self.expanded_projects.contains(&id);
         const PROJECT_ROW_GROUP: &str = "project-row";
         let selected = self.layout.selected_project == Some(id);
@@ -680,6 +689,7 @@ impl Workspace {
                         cx.notify();
                     }))
                     .suffix(move |_, cx| {
+                        let memberships = memberships.clone();
                         let target = target.clone();
                         let menu_project = menu_project.clone();
                         div()
@@ -732,7 +742,7 @@ impl Workspace {
                                         .tooltip(crate::i18n::message!(language, "projectActions"))
                                         .dropdown_menu_with_anchor(
                                             Anchor::TopRight,
-                                            move |menu, _, _| {
+                                            move |menu, window, cx| {
                                                 let create = target.clone();
                                                 let edit = target.clone();
                                                 let import = target.clone();
@@ -744,6 +754,24 @@ impl Workspace {
                                                 let edit_project = menu_project.clone();
                                                 let archive_project = menu_project.clone();
                                                 let batch_project = menu_project.clone();
+                                                let menu = if let Some(accounts) = memberships.clone().filter(|accounts| !accounts.is_empty()) {
+                                                    let membership_target = target.clone();
+                                                    menu.submenu(message!(language, "agents"), window, cx, move |menu, _, _| {
+                                                        accounts.iter().fold(menu, |menu, (account, label, selected)| {
+                                                            let account = account.clone();
+                                                            let target = membership_target.clone();
+                                                            menu.item(PopupMenuItem::new(label.clone())
+                                                                .checked(*selected)
+                                                                .on_click(move |_, _, cx| {
+                                                                    let _ = target.update(cx, |this, cx| {
+                                                                        this.toggle_project_account(id, account.clone(), cx);
+                                                                    });
+                                                                }))
+                                                        })
+                                                    })
+                                                } else {
+                                                    menu
+                                                };
                                                 menu.item(
                                                     PopupMenuItem::new(crate::i18n::message!(language, "newWorkspaceMenu"))
                                                         .icon(Icon::default().path(
