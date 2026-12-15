@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## v0.5.2
+
+### Improved
+
+- **Provider usage.** The account panel opens above the status bar. Refresh an individual provider and see quota columns labeled by the periods its accounts report.
+- **Grok Build setup.** Install the official CLI from provider settings. Angelos can find the new installation without waiting for the shell to reload its PATH.
+- **Welcome screen.** The selected app icon is larger and displayed without an outer frame.
+
+### Fixed
+
+- **Grok Build startup and delegation.** Register Angelos MCP before opening the session, keep Claude hook imports out of managed Grok sessions, and pass Angelos delegation instructions to the interactive terminal.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
+
 ## v0.5.1
 
 ### Improved

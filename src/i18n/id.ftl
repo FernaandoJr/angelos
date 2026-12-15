@@ -717,3 +717,7 @@ appIconPink = Merah muda
 appIconPrevious = Ikon sebelumnya
 appIconNext = Ikon berikutnya
 appIconDefault = Bawaan
+
+usageWindowWeekly = Mingguan
+usageWindowMonthly = Bulanan
+usageWindowQuota = Kuota

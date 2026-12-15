@@ -737,3 +737,7 @@ appIconPink = Розовый
 appIconPrevious = Предыдущий значок
 appIconNext = Следующий значок
 appIconDefault = По умолчанию
+
+usageWindowWeekly = Недельная
+usageWindowMonthly = Месячная
+usageWindowQuota = Квота

@@ -717,3 +717,7 @@ appIconPink = 粉色
 appIconPrevious = 上一个图标
 appIconNext = 下一个图标
 appIconDefault = 默认
+
+usageWindowWeekly = 每周
+usageWindowMonthly = 每月
+usageWindowQuota = 配额
