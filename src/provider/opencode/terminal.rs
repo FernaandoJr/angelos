@@ -244,9 +244,13 @@ impl DelegationTarget for Target {
         let reply = format!("/reply?session={}&message={message}", self.conversation);
         let deadline = Instant::now() + REPLY_TIMEOUT;
         while Instant::now() < deadline {
-            let response = self.request(&reply, None)?;
-            if response.status() != StatusCode::NO_CONTENT {
-                return decode(response);
+            match self.request(&reply, None) {
+                Ok(response) if matches!(response.status(), StatusCode::NO_CONTENT | StatusCode::GATEWAY_TIMEOUT) => {}
+                Ok(response) => return decode(response),
+                Err(error) if error.get_ref()
+                    .and_then(|source| source.downcast_ref::<gpui_pre_reqwest::Error>())
+                    .is_some_and(|error| error.is_timeout()) => {}
+                Err(error) => return Err(error),
             }
             thread::sleep(Duration::from_millis(350));
         }
