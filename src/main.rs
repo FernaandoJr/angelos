@@ -31,7 +31,7 @@ mod usage_ui;
 mod welcome;
 mod workspace;
 
-use std::{env, io, path::PathBuf};
+use std::{env, io, io::Write, path::PathBuf};
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
@@ -40,6 +40,23 @@ use workspace::Workspace;
 fn main() -> io::Result<()> {
     diagnostics::event("process.start", serde_json::json!({}));
     let mut args = env::args_os().skip(1).peekable();
+    match args.peek().and_then(|arg| arg.to_str()) {
+        Some("--update-version") => return io::stdout().write_all(updates::INSTALLED.as_bytes()),
+        Some("--apply-update") => {
+            args.next();
+            let plan = args
+                .next()
+                .ok_or_else(|| io::Error::other("missing update plan"))?;
+            return updates::install::run_helper(PathBuf::from(plan).as_path());
+        }
+        _ => {}
+    }
+    let update_marker = if args.peek().is_some_and(|arg| arg == "--update-ready") {
+        args.next();
+        args.next().map(PathBuf::from)
+    } else {
+        None
+    };
     if args.peek().is_some_and(|arg| arg == "agent") {
         args.next();
         if args.peek().is_some_and(|arg| arg == "serve") {
@@ -54,9 +71,12 @@ fn main() -> io::Result<()> {
         return accounts::agent_cli(args);
     }
     let language = i18n::Language::resolve(accounts::saved_language());
-    if let Err(error) = run_desktop(args, language) {
+    if let Err(error) = run_desktop(args, language, update_marker) {
         let detail = i18n::UiError::from(error).localized(language);
-        eprintln!("{}", i18n::message!(language, "appOpenFailed", detail = detail));
+        eprintln!(
+            "{}",
+            i18n::message!(language, "appOpenFailed", detail = detail)
+        );
         std::process::exit(1);
     }
     Ok(())
@@ -80,6 +100,7 @@ fn attach_agent_console() {
 fn run_desktop(
     args: impl Iterator<Item = std::ffi::OsString>,
     language: i18n::Language,
+    update_marker: Option<PathBuf>,
 ) -> io::Result<()> {
     let homes = args
         .map(|path| {
@@ -112,9 +133,13 @@ fn run_desktop(
         tray::request_activation();
         return Ok(());
     };
+    let launch_args: Vec<_> = homes
+        .iter()
+        .map(|path| path.as_os_str().to_owned())
+        .collect();
     gpui_kit::application()
         .with_assets(crate::assets::AngelosAssets)
-        .with_restart_arguments(homes.iter().map(|path| path.as_os_str().to_owned()).collect())
+        .with_restart_arguments(launch_args.clone())
         .run(move |cx| {
             gpui_kit::init(cx);
             Workspace::bind_keys(cx);
@@ -126,11 +151,28 @@ fn run_desktop(
             if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Angelos");
                 let workspace = Workspace::new(homes, window, cx);
+                workspace.update(cx, |workspace, _| {
+                    workspace.update_restart_args = launch_args
+                });
                 #[cfg(windows)]
                 tray::install(&workspace, window, cx);
+                let weak = workspace.downgrade();
+                window.on_next_frame(move |window, cx| {
+                    if let Some(marker) = update_marker {
+                        updates::install::confirm_startup(&marker);
+                    }
+                    if let Some(success) = updates::install::take_receipt() {
+                        let _ = weak.update(cx, |workspace, cx| {
+                            workspace.show_update_result(success, window, cx)
+                        });
+                    }
+                });
                 workspace
             }) {
-                eprintln!("{}", i18n::message!(language, "appOpenFailed", detail = format!("{error:#}")));
+                eprintln!(
+                    "{}",
+                    i18n::message!(language, "appOpenFailed", detail = format!("{error:#}"))
+                );
                 cx.quit();
             }
         });

@@ -741,3 +741,12 @@ appIconDefault = По умолчанию
 usageWindowWeekly = Недельная
 usageWindowMonthly = Месячная
 usageWindowQuota = Квота
+
+updateDownload = Скачать обновление
+updateDownloading = Скачивание обновления… { $percent } %
+updateInstall = Установить и перезапустить
+updateInstalling = Подготовка к установке…
+updateDownloadFailed = Не удалось скачать или проверить обновление. Повторите попытку.
+updateInstallFailed = Не удалось установить обновление. Подробности в журнале диагностики.
+updateInstalled = Angelos обновлён.
+updateActiveAgents = Один из агентов ещё работает. Установить обновление и перезапустить сейчас?
