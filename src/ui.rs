@@ -1427,7 +1427,7 @@ impl Workspace {
             .bg(rgb(colors(cx).chrome))
             .border_b_1()
             .border_color(rgb(colors(cx).border))
-            .children(self.tabs.iter().filter_map(|tab| {
+            .children(self.visible_tabs().filter_map(|tab| {
                 let (id, name, account) = match tab {
                     Tab::Agent(id) => {
                         let account = self.agent(id)?;

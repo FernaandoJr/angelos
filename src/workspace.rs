@@ -228,6 +228,7 @@ pub(crate) struct Workspace {
     pub(crate) loading_theme_request: Option<uuid::Uuid>,
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active: Option<Tab>,
+    active_project_tabs: std::collections::HashMap<Option<Uuid>, Tab>,
     pub(crate) agents: std::collections::HashMap<AccountId, AgentState>,
     pub(crate) snippet_name: Entity<InputState>,
     pub(crate) snippet_text: Entity<TextareaState>,
@@ -471,6 +472,7 @@ impl Workspace {
                 layout,
                 tabs,
                 active,
+                active_project_tabs: Default::default(),
                 agents: Default::default(),
                 snippet_name: cx.new(|cx| InputState::new(window, cx)),
                 snippet_text: cx.new(|cx| {
@@ -626,6 +628,10 @@ impl Workspace {
                         cx,
                     );
                 }
+            }
+            if !this.active.as_ref().is_some_and(|active| this.visible_tabs().any(|tab| tab == active)) {
+                let active = this.visible_tabs().next().cloned();
+                this.active = active;
             }
             if this.active.is_none() {
                 this.focus.focus(window, cx);
@@ -1172,6 +1178,7 @@ impl Workspace {
         self.terminal_match = None;
         self.active = Some(tab.clone());
         self.sync_active_checkout(window, cx);
+        self.active_project_tabs.insert(self.selected_project, tab.clone());
         let terminal = match &tab {
             Tab::Agent(id) => match self.agents.get(id) {
                 Some(AgentState::Ready { terminal, .. }) => Some(terminal),
@@ -1196,13 +1203,13 @@ impl Workspace {
         self.persist(cx);
     }
 
-    fn sync_active_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let binding = match &self.active {
-            Some(Tab::Terminal(id)) => self
+    fn tab_checkout(&self, tab: &Tab) -> Option<(Uuid, &std::path::Path)> {
+        match tab {
+            Tab::Terminal(id) => self
                 .terminal_checkout_guards
                 .get(id)
-                .map(|terminal| (terminal.project, terminal.checkout.clone())),
-            Some(Tab::Agent(id)) => self
+                .map(|terminal| (terminal.project, terminal.checkout.as_path())),
+            Tab::Agent(id) => self
                 .layout
                 .active_checkouts
                 .get(id)
@@ -1212,16 +1219,31 @@ impl Workspace {
                         .iter()
                         .find(|session| session.id == *binding && session.account == *id)
                 })
-                .map(|session| (session.project, session.path.clone())),
-            None => None,
-        };
+                .map(|session| (session.project, session.path.as_path())),
+        }
+    }
+
+    pub(crate) fn visible_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(|tab| {
+            self.tab_checkout(tab).map(|(id, _)| id) == self.selected_project
+        })
+    }
+
+    fn sync_active_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let binding = self.active.as_ref().and_then(|tab| self.tab_checkout(tab));
+        if self.active.is_none() {
+            self.layout.selected_checkout = None;
+            self.git_preview = None;
+            self.git_diff_file = None;
+            return;
+        }
         let Some((project, path)) = binding.and_then(|(id, path)| {
             self.projects
                 .iter()
                 .find(|project| project.id == id)
                 .cloned()
                 .map(|project| {
-                    let path = project.current_checkout(&path).to_owned();
+                    let path = project.current_checkout(path).to_owned();
                     (project, path)
                 })
         }) else {
@@ -1418,13 +1440,15 @@ impl Workspace {
             return;
         };
         self.tabs.remove(index);
+        self.active_project_tabs.retain(|_, active| active != &tab);
         self.split_terminals.retain(|split| split.owner != tab);
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
             self.terminal_checkout_guards.remove(&id);
         }
         if self.active.as_ref() == Some(&tab) {
-            if let Some(next) = self.tabs.get(index).or_else(|| self.tabs.last()).cloned() {
+            let next = self.visible_tabs().last().cloned();
+            if let Some(next) = next {
                 self.activate(next, window, cx);
                 return;
             }
@@ -1450,6 +1474,16 @@ impl Workspace {
         if self.archive_busy {
             return;
         }
+        let id = self.add_terminal(name, command, cx);
+        self.activate(Tab::Terminal(id), window, cx);
+    }
+
+    fn add_terminal(
+        &mut self,
+        name: TerminalTitle,
+        command: PtyCommand,
+        cx: &mut Context<Self>,
+    ) -> Uuid {
         let id = Uuid::new_v4();
         self.terminals.push((
             id,
@@ -1457,7 +1491,7 @@ impl Workspace {
             terminal(command, self.terminal_view_style(cx), None, cx),
         ));
         self.tabs.push(Tab::Terminal(id));
-        self.activate(Tab::Terminal(id), window, cx);
+        id
     }
 
     pub(crate) fn open_split_terminal(
@@ -1791,24 +1825,13 @@ impl Workspace {
     }
 
     pub(crate) fn terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shell_tab(None, window, cx);
-    }
-
-    fn shell_tab(
-        &mut self,
-        checkout: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        diagnostics::event("workspace.terminal_tab", json!({}));
-        let (key, mut command) = self.shell_command();
-        let folder = if let Some(path) = checkout {
-            command = command.cwd(crate::platform::terminal_directory(&path));
-            Some(path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned())
+        if let Some(project) = self.projects.iter().find(|p| Some(p.id) == self.selected_project).cloned() {
+            let path = self.layout.selected_checkout.clone().unwrap_or_else(|| project.primary_checkout.clone());
+            self.launch_checkout_terminal(project, path, false, window, cx);
         } else {
-            None
-        };
-        self.open_terminal(TerminalTitle::Shell { key, folder }, command, window, cx);
+            let (key, command) = self.shell_command();
+            self.open_terminal(TerminalTitle::Shell { key, folder: None }, command, window, cx);
+        }
     }
 
     fn shell_command(&self) -> (&'static str, PtyCommand) {
@@ -2960,6 +2983,18 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.launch_checkout_terminal(project, path, true, window, cx);
+    }
+
+    fn launch_checkout_terminal(
+        &mut self,
+        project: crate::projects::Project,
+        path: PathBuf,
+        reuse: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous_project = self.selected_project;
         let project_id = project.id;
         let checkout = path.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -2972,29 +3007,34 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok((path, guard)) if !this.archive_busy => {
-                        this.settings_page = None;
-                        this.error = None;
-                        if let Some((&id, _)) = this
-                            .terminal_checkout_guards
-                            .iter()
-                            .find(|(_, terminal)| terminal.directory == path)
+                        let take_focus = this.selected_project == previous_project
+                            || this.selected_project == Some(project_id);
+                        if reuse
+                            && let Some((&id, _)) = this.terminal_checkout_guards.iter().find(
+                                |(_, terminal)| terminal.project == project_id && terminal.directory == path,
+                            )
                         {
-                            this.activate(Tab::Terminal(id), window, cx);
+                            if take_focus {
+                                this.activate(Tab::Terminal(id), window, cx);
+                            }
                             return;
                         }
-                        this.shell_tab(Some(path.clone()), window, cx);
-                        if let Some(Tab::Terminal(id)) = this.active {
-                            this.terminal_checkout_guards.insert(
-                                id,
-                                CheckoutTerminal {
-                                    project: project_id,
-                                    checkout,
-                                    directory: path,
-                                    _guard: guard,
-                                },
-                            );
-                            this.sync_active_checkout(window, cx);
-                            this.persist(cx);
+                        let (key, command) = this.shell_command();
+                        let folder = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+                        let id = this.add_terminal(
+                            TerminalTitle::Shell { key, folder: Some(folder) },
+                            command.cwd(crate::platform::terminal_directory(&path)),
+                            cx,
+                        );
+                        this.terminal_checkout_guards.insert(id, CheckoutTerminal {
+                            project: project_id,
+                            checkout,
+                            directory: path,
+                            _guard: guard,
+                        });
+                        if take_focus {
+                            this.error = None;
+                            this.activate(Tab::Terminal(id), window, cx);
                         }
                     }
                     Ok(_) => {}
@@ -3218,10 +3258,29 @@ impl Workspace {
         self.branch_removal = None;
         self.expanded_projects.insert(project.id);
         if self.selected_project != Some(project.id) {
-            self.layout.selected_checkout = None;
+            if let Some(active) = self.active.take() {
+                self.active_project_tabs.insert(self.selected_project, active);
+            }
+            self.selected_project = Some(project.id);
+            let remembered = self.active_project_tabs.get(&self.selected_project);
+            let active = self
+                .visible_tabs()
+                .find(|tab| Some(*tab) == remembered)
+                .or_else(|| self.visible_tabs().next())
+                .cloned();
+            self.active = active;
+            let checkout = self.active.as_ref()
+                .and_then(|tab| self.tab_checkout(tab))
+                .map_or_else(|| project.primary_checkout.clone(), |(_, path)| project.current_checkout(path).to_owned());
+            self.layout.selected_checkout = Some(checkout.clone());
             self.git_preview = None;
+            if self.git_panel_open {
+                self.refresh_git_preview(project.clone(), checkout, None, window, cx);
+            }
+            self.git_diff_file = None;
+            self.terminal_find_target = None;
+            self.terminal_match = None;
         }
-        self.selected_project = Some(project.id);
         self.archive_confirmation = None;
         self.archived_checkouts.clear();
         self.refresh_project(project, window, cx);
@@ -3452,7 +3511,8 @@ impl Workspace {
                 this.accounts.retain(|account| account.id != id);
                 this.tabs.retain(|item| item != &tab);
                 if this.active.as_ref() == Some(&tab) {
-                    this.active = this.tabs.last().cloned();
+                    let next = this.visible_tabs().last().cloned();
+                    this.active = next;
                     this.sync_active_checkout(window, cx);
                 }
                 if this.layout.active.as_ref() == Some(&id) {
