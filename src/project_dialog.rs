@@ -79,7 +79,9 @@ impl Workspace {
                                 .map(|e| div().text_sm().text_color(rgb(colors(cx).error)).child(e.localized(language))),
                         );
                     (
-                        translate(language, this.dialog_title().unwrap_or_default(), None),
+                        this.dialog_title()
+                            .map(|key| translate(language, key, None))
+                            .unwrap_or_default(),
                         busy,
                         content,
                         this.editing_project.is_some()

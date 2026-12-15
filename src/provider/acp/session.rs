@@ -119,6 +119,7 @@ fn open_bound_with_title<Resource: Send + 'static>(
         accounts::write_atomic(&binding, &serde_json::to_vec(&saved)?)?;
     }
     Ok(Box::new(TerminalSession {
+        id,
         terminal,
         _resource: resource,
         title_source,
@@ -148,6 +149,7 @@ pub(in crate::provider) struct Binding {
 }
 
 struct TerminalSession<Resource> {
+    id: String,
     terminal: PtyCommand,
     _resource: Resource,
     title_source: Option<ConversationTitleSource>,
@@ -168,6 +170,10 @@ impl Drop for ProfileLock {
 impl<Resource: Send> AgentSession for TerminalSession<Resource> {
     fn terminal(&self) -> PtyCommand {
         self.terminal.clone()
+    }
+
+    fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
+        Some(crate::live::ConversationIdentity::Known(self.id.clone()))
     }
 
     fn conversation_title_source(&self) -> Option<ConversationTitleSource> {

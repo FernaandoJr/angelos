@@ -140,7 +140,7 @@ impl ProviderAdapter for ClaudeAdapter {
                 .as_ref()
                 .map_or(&[], |checkout| checkout.previous),
         )?;
-        let host = LiveHost::start(home, request.executable, conversation, binding, &cwd)?;
+        let host = LiveHost::start(home, request.executable, conversation, binding.clone(), &cwd)?;
         let command = terminal_command(
             program,
             home,
@@ -155,6 +155,7 @@ impl ProviderAdapter for ClaudeAdapter {
                 crate::accounts::AgentPermissionMode::Yolo => "bypassPermissions",
             });
         Ok(Box::new(ClaudeSession {
+            binding,
             command,
             host,
             _lock: lock,
@@ -221,6 +222,7 @@ fn parse_login_state(stdout: &[u8]) -> io::Result<LoginState> {
 }
 
 struct ClaudeSession {
+    binding: std::path::PathBuf,
     command: PtyCommand,
     // Declared before the lock: the live directory goes away first.
     host: LiveHost,
@@ -231,6 +233,10 @@ struct ClaudeSession {
 impl AgentSession for ClaudeSession {
     fn terminal(&self) -> PtyCommand {
         self.command.clone()
+    }
+
+    fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
+        Some(crate::live::ConversationIdentity::Recorded(self.binding.clone()))
     }
 
     fn turn_status(&self) -> crate::live::TurnStatus {

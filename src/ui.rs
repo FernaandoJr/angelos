@@ -7,7 +7,7 @@ use gpui_kit::component::{
     form::{Form, field, v_form},
     input::{Input, InputState},
     list::ListItem,
-    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     spinner::Spinner,
     checkbox::Checkbox,
     tooltip::Tooltip,
@@ -163,7 +163,7 @@ impl Render for Workspace {
             .on_drop(cx.listener(|this, _: &SidebarDrag, _, cx| this.persist(cx)))
             .child(self.app_rail(compact, cx))
             .when(!compact, |root| {
-                root.child(self.sidebar(cx)).child(
+                root.child(self.sidebar(window, cx)).child(
                     div()
                         .id("sidebar-resize")
                         .w(crate::theme::ui_rem(4.))
@@ -559,7 +559,7 @@ impl Workspace {
                     }))
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
         let query = self.search.read(cx).value().trim().to_lowercase();
         let workspace = cx.weak_entity();
@@ -631,21 +631,14 @@ impl Workspace {
                     .children(
                         self.projects
                             .iter()
-                            .filter(|project| project.name.to_lowercase().contains(&query))
-                            .map(|project| self.project_sidebar_row(project, cx)),
-                    )
-                    .child(
-                        div()
-                            .p(spacing::SIDEBAR_INSET)
-                            .text_xs()
-                            .text_color(rgb(colors(cx).muted))
-                            .child(crate::i18n::message!(language, "agents")),
-                    )
-                    .children(
-                        self.accounts
-                            .iter()
-                            .filter(|account| account.name.to_lowercase().contains(&query))
-                            .map(|account| self.agent_row(account, cx)),
+                            .filter(|project| {
+                                project.name.to_lowercase().contains(&query)
+                                    || self.project_sessions.as_ref().and_then(|state| state.projects.get(&project.id))
+                                        .is_some_and(|session| session.chats.keys().any(|chat| {
+                                            self.project_chat_account(project.id, *chat).is_some_and(|account| account.name.to_lowercase().contains(&query))
+                                        }))
+                            })
+                            .map(|project| self.project_sidebar_row(project, window, cx)),
                     ),
             )
     }
@@ -653,59 +646,77 @@ impl Workspace {
     fn project_sidebar_row(
         &self,
         project: &crate::projects::Project,
+        window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
         let id = project.id;
         let row_project = project.clone();
+        let disclosure_project = project.clone();
         let menu_project = project.clone();
         let target = cx.weak_entity();
+        let name = SharedString::from(project.name.clone());
+        let mut font = window.text_style().font();
+        font.weight = FontWeight::SEMIBOLD;
+        let title_run = TextRun {
+            len: name.len(),
+            font,
+            color: rgb(colors(cx).text).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let title_width = crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.) - 115.)
+            .to_pixels(window.rem_size());
+        let truncated = window
+            .text_system()
+            .shape_line(
+                name.clone(),
+                rems(0.875).to_pixels(window.rem_size()),
+                &[title_run],
+                None,
+            )
+            .width
+            > title_width;
         let expanded = self.expanded_projects.contains(&id);
-        const PROJECT_ROW_GROUP: &str = "project-row";
-        let selected = self.layout.selected_project == Some(id);
-        let archive_count = self
-            .archive_counts
-            .get(&id)
-            .copied()
-            .filter(|count| *count > 0);
+        let accounts: Vec<_> = self
+            .accounts
+            .iter()
+            .map(|account| {
+                let enabled = self
+                    .project_sessions
+                    .as_ref()
+                    .and_then(|sessions| sessions.projects.get(&id))
+                    .is_some_and(|session| {
+                        session.account_fully_enabled(&account.id)
+                    });
+                (account.id.clone(), account.name.clone(), enabled)
+            })
+            .collect();
+
         div()
-            .mb_2()
+            .mb_1()
             .child(
                 ListItem::new(SharedString::from(format!("project-{id}")))
-                    .group(PROJECT_ROW_GROUP)
-                    .accessibility_label(project.name.clone())
+                    .accessibility_label(name.clone())
+                    .when(truncated, |row| {
+                        row.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+                    })
                     .cursor_pointer()
-                    .min_h(rems(2.))
-                    .p(spacing::SIDEBAR_INSET)
+                    .min_h(rems(1.75))
+                    .px(spacing::SIDEBAR_INSET)
                     .text_sm()
-                    .line_height(rems(1.25))
-                    .rounded_md()
-                    .selected(selected)
+                    .rounded(rems(0.625))
+                    .when(self.selected_project == Some(id), |row| {
+                        row.bg(rgb(colors(cx).surface))
+                    })
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .min_w_0()
                             .gap_1p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .flex_shrink_0()
-                                    .child(
-                                        Icon::default()
-                                            .path(
-                                                (if expanded {
-                                                    LucideIcon::ChevronDown
-                                                } else {
-                                                    LucideIcon::ChevronRight
-                                                })
-                                                .asset_path(),
-                                            )
-                                            .size(crate::theme::ui_rem(14.)),
-                                    ),
-                            )
+                            .child(crate::project_identity::badge(project, rems(1.), cx))
                             .child(
                                 div()
                                     .min_w_0()
@@ -715,156 +726,198 @@ impl Workspace {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.expanded_projects.remove(&id) {
-                            this.expanded_projects.insert(id);
-                            this.refresh_project(row_project.clone(), window, cx);
+                        let was_expanded = this.expanded_projects.contains(&id);
+                        this.select_project(row_project.clone(), window, cx);
+                        if was_expanded {
+                            this.expanded_projects.remove(&id);
+                            cx.notify();
                         }
-                        cx.notify();
                     }))
                     .suffix(move |_, cx| {
-                        let target = target.clone();
-                        let menu_project = menu_project.clone();
+                        let controls = target.clone();
+                        let disclosure = disclosure_project.clone();
+                        let settings = menu_project.clone();
+                        let menu_target = controls.clone();
+                        let membership_target = controls.clone();
+                        let accounts = accounts.clone();
                         div()
                             .id(SharedString::from(format!("project-actions-{id}")))
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
+                            .gap_0p5()
                             .on_click(|_, _, cx| cx.stop_propagation())
-                            .when_some(archive_count, |actions, count| {
-                                let target = target.clone();
-                                let project = menu_project.clone();
-                                actions.child(
-                                    icon_control(
-                                        SharedString::from(format!("scan-{id}")),
-                                        LucideIcon::Archive,
-                                        crate::i18n::message!(language, "reviewArchiveSuggestions"),
-                                    )
-                                    .custom(ButtonCustomVariant::new(cx))
-                                    .xsmall()
-                                    .label(message!(language, "archiveSuggestionCount", count = count))
-                                    .tooltip(crate::i18n::message!(language, "reviewArchiveSuggestions"))
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            let _ = target.update(cx, |this, cx| {
-                                                this.review_archive_batch(
-                                                    project.clone(),
-                                                    window,
-                                                    cx,
-                                                )
-                                            });
+                            .child(
+                                icon_control(
+                                    format!("project-disclosure-{id}"),
+                                    if expanded {
+                                        LucideIcon::ChevronDown
+                                    } else {
+                                        LucideIcon::ChevronRight
+                                    },
+                                    crate::i18n::translate(
+                                        language,
+                                        if expanded {
+                                            "projectCollapse"
+                                        } else {
+                                            "projectExpand"
                                         },
+                                        None,
                                     ),
                                 )
-                            })
+                                .custom(ButtonCustomVariant::new(cx))
+                                .xsmall()
+                                .on_click(move |_, window, cx| {
+                                    let _ = controls.update(cx, |this, cx| {
+                                        if !this.expanded_projects.remove(&id) {
+                                            this.expanded_projects.insert(id);
+                                            this.refresh_project(disclosure.clone(), window, cx);
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                            )
                             .child(
-                                div()
-                                    .id(SharedString::from(format!("project-menu-action-{id}")))
-                                    .when(!selected, |action| {
-                                        action
-                                            .invisible()
-                                            .group_hover(PROJECT_ROW_GROUP, |style| style.visible())
-                                    })
-                                    .child(
-                                        icon_control(
-                                            SharedString::from(format!("project-menu-{id}")),
-                                            LucideIcon::Ellipsis,
-                                            crate::i18n::message!(language, "projectActions"),
+                                icon_control(
+                                    format!("project-menu-{id}"),
+                                    LucideIcon::Ellipsis,
+                                    message!(language, "projectActions"),
+                                )
+                                .custom(ButtonCustomVariant::new(cx))
+                                .xsmall()
+                                .dropdown_menu_with_anchor(
+                                    Anchor::TopRight,
+                                    move |menu, window, cx| {
+                                        let preferences = settings.clone();
+                                        let identity = settings.clone();
+                                        let tools_project = settings.clone();
+                                        let open_settings = menu_target.clone();
+                                        let open_icon = menu_target.clone();
+                                        let tools = menu_target.clone();
+                                        let hide = menu_target.clone();
+                                        let remove = menu_target.clone();
+                                        menu.item(
+                                            PopupMenuItem::new(message!(
+                                                language,
+                                                "projectSettings"
+                                            ))
+                                            .icon(
+                                                Icon::default().path(
+                                                    LucideIcon::SlidersHorizontal.asset_path(),
+                                                ),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                let _ = open_settings.update(cx, |this, cx| {
+                                                    this.open_project_settings(
+                                                        &preferences,
+                                                        false,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                });
+                                            }),
                                         )
-                                        .custom(ButtonCustomVariant::new(cx))
-                                        .xsmall()
-                                        .tooltip(crate::i18n::message!(language, "projectActions"))
-                                        .dropdown_menu_with_anchor(
-                                            Anchor::TopRight,
+                                        .item(
+                                            PopupMenuItem::new(message!(
+                                                language,
+                                                "projectChangeIcon"
+                                            ))
+                                            .icon(
+                                                Icon::default()
+                                                    .path(LucideIcon::Palette.asset_path()),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                let _ = open_icon.update(cx, |this, cx| {
+                                                    this.open_project_settings(
+                                                        &identity, true, window, cx,
+                                                    )
+                                                });
+                                            }),
+                                        )
+                                        .submenu(
+                                            message!(language, "projectWorkspaceTools"),
+                                            window,
+                                            cx,
                                             move |menu, _, _| {
-                                                let create = target.clone();
-                                                let edit = target.clone();
-                                                let import = target.clone();
-
-                                                let hide = target.clone();
-                                                let archives = target.clone();
-                                                let batch = target.clone();
-                                                let new_project = menu_project.clone();
-                                                let edit_project = menu_project.clone();
-                                                let archive_project = menu_project.clone();
-                                                let batch_project = menu_project.clone();
+                                                let create = tools.clone();
+                                                let edit = tools.clone();
+                                                let import = tools.clone();
+                                                let archived = tools.clone();
+                                                let batch = tools.clone();
+                                                let create_project = tools_project.clone();
+                                                let edit_project = tools_project.clone();
+                                                let archive_project = tools_project.clone();
+                                                let batch_project = tools_project.clone();
                                                 menu.item(
-                                                    PopupMenuItem::new(crate::i18n::message!(language, "newWorkspaceMenu"))
-                                                        .icon(Icon::default().path(
-                                                            LucideIcon::GitBranchPlus.asset_path(),
-                                                        ))
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ =
-                                                                create.update(cx, |this, cx| {
-                                                                    this.begin_project_worktree(
-                                                                        new_project.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    )
-                                                                });
-                                                        }),
+                                                    PopupMenuItem::new(message!(
+                                                        language,
+                                                        "newWorkspaceMenu"
+                                                    ))
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = create.update(cx, |this, cx| {
+                                                            this.begin_project_worktree(
+                                                                create_project.clone(),
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        });
+                                                    }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new(crate::i18n::message!(language, "preferencesMenu"))
-                                                        .icon(Icon::default().path(
-                                                            LucideIcon::Settings.asset_path(),
-                                                        ))
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ = edit.update(cx, |this, cx| {
-                                                                this.select_project(
-                                                                    edit_project.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                                this.edit_project_preferences(
-                                                                    &edit_project,
-                                                                    window,
-                                                                    cx,
-                                                                );
-                                                            });
-                                                        }),
+                                                    PopupMenuItem::new(message!(
+                                                        language,
+                                                        "preferencesMenu"
+                                                    ))
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = edit.update(cx, |this, cx| {
+                                                            this.select_project(
+                                                                edit_project.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                            this.edit_project_preferences(
+                                                                &edit_project,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new(crate::i18n::message!(language, "importWorktreeMenu"))
-                                                        .icon(Icon::default().path(
-                                                            LucideIcon::FolderInput.asset_path(),
-                                                        ))
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ =
-                                                                import.update(cx, |this, cx| {
-                                                                    this.import_project_checkout(
-                                                                        id, window, cx,
-                                                                    )
-                                                                });
-                                                        }),
+                                                    PopupMenuItem::new(message!(
+                                                        language,
+                                                        "importWorktreeMenu"
+                                                    ))
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = import.update(cx, |this, cx| {
+                                                            this.import_project_checkout(
+                                                                id, window, cx,
+                                                            )
+                                                        });
+                                                    }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new(crate::i18n::message!(language, "archivedAndMissingMenu"))
-                                                        .icon(
-                                                            Icon::default().path(
-                                                                LucideIcon::Archive.asset_path(),
-                                                            ),
-                                                        )
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ =
-                                                                archives.update(cx, |this, cx| {
-                                                                    this.select_project(
-                                                                        archive_project.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                    this.show_archived = true;
-                                                                    cx.notify();
-                                                                });
-                                                        }),
+                                                    PopupMenuItem::new(message!(
+                                                        language,
+                                                        "archivedAndMissingMenu"
+                                                    ))
+                                                    .on_click(move |_, window, cx| {
+                                                        let _ = archived.update(cx, |this, cx| {
+                                                            this.select_project(
+                                                                archive_project.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                            this.show_archived = true;
+                                                            cx.notify();
+                                                        });
+                                                    }),
                                                 )
                                                 .item(
-                                                    PopupMenuItem::new(
-                                                        crate::i18n::message!(language, "reviewBatchArchiveMenu"),
-                                                    )
-                                                    .icon(
-                                                        Icon::default().path(
-                                                            LucideIcon::ListChecks.asset_path(),
-                                                        ),
-                                                    )
+                                                    PopupMenuItem::new(message!(
+                                                        language,
+                                                        "reviewArchiveSuggestions"
+                                                    ))
                                                     .on_click(move |_, window, cx| {
                                                         let _ = batch.update(cx, |this, cx| {
                                                             this.review_archive_batch(
@@ -875,544 +928,229 @@ impl Workspace {
                                                         });
                                                     }),
                                                 )
-                                                .item(
-                                                    PopupMenuItem::new(crate::i18n::message!(language, "hideFromSidebar"))
-                                                        .icon(
-                                                            Icon::default().path(
-                                                                LucideIcon::EyeOff.asset_path(),
-                                                            ),
-                                                        )
+                                            },
+                                        )
+                                        .separator()
+                                        .item(
+                                            PopupMenuItem::new(message!(
+                                                language,
+                                                "hideFromSidebar"
+                                            ))
+                                            .icon(
+                                                Icon::default()
+                                                    .path(LucideIcon::EyeOff.asset_path()),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                let _ = hide.update(cx, |this, cx| {
+                                                    this.hide_project_from_sidebar(id, window, cx)
+                                                });
+                                            }),
+                                        )
+                                        .item(
+                                            PopupMenuItem::new(message!(language, "projectRemove"))
+                                                .danger()
+                                                .icon(
+                                                    Icon::default()
+                                                        .path(LucideIcon::Trash2.asset_path()),
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    let _ = remove.update(cx, |this, cx| {
+                                                        this.confirm_remove_project(id, window, cx)
+                                                    });
+                                                }),
+                                        )
+                                    },
+                                ),
+                            )
+                            .child(
+                                icon_control(
+                                    format!("project-add-agent-{id}"),
+                                    LucideIcon::Plus,
+                                    message!(language, "projectAddAgent"),
+                                )
+                                .custom(ButtonCustomVariant::new(cx))
+                                .xsmall()
+                                .disabled(accounts.is_empty())
+                                .dropdown_menu_with_anchor(
+                                    Anchor::TopRight,
+                                    move |menu, _, _| {
+                                        accounts.iter().fold(
+                                            menu,
+                                            |menu, (account, label, enabled)| {
+                                                let account = account.clone();
+                                                let target = membership_target.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new(label.clone())
+                                                        .checked(*enabled)
                                                         .on_click(move |_, window, cx| {
-                                                            let _ = hide.update(cx, |this, cx| {
-                                                                this.hide_project(id, window, cx)
-                                                            });
+                                                            let _ =
+                                                                target.update(cx, |this, cx| {
+                                                                    this.toggle_project_account(
+                                                                        id,
+                                                                        account.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                });
                                                         }),
                                                 )
                                             },
-                                        ),
-                                    ),
+                                        )
+                                    },
+                                ),
                             )
                     }),
             )
             .when(expanded, |row| {
+                let chats: Vec<_> = self
+                    .project_sessions
+                    .as_ref()
+                    .and_then(|state| state.projects.get(&id))
+                    .into_iter()
+                    .flat_map(|session| session.chats.keys().copied())
+                    .filter_map(|chat| Some((chat, self.project_chat_account(id, chat)?)))
+                    .collect();
+                let guide = rgb(colors(cx).border);
                 row.child(
                     div()
                         .ml(spacing::SIDEBAR_INDENT)
-                        .children(match self.project_checkouts.get(&id) {
-                            Some(Ok(checkouts)) => checkouts
-                                .iter()
-                                .enumerate()
-                                .map(|(index, checkout)| {
-                                    self.checkout_sidebar_row(project, index, checkout, cx)
-                                        .into_any_element()
-                                })
-                                .collect(),
-                            Some(Err(_)) => vec![
-                                div()
-                                    .px_2()
-                                    .text_xs()
-                                    .text_color(rgb(colors(cx).error))
-                                    .child(crate::i18n::message!(language, "repositoryUnavailable"))
-                                    .into_any_element(),
-                            ],
-                            None => vec![
-                                div()
-                                    .px_2()
-                                    .text_xs()
-                                    .text_color(rgb(colors(cx).muted))
-                                    .child(crate::i18n::message!(language, "loadingWorkspaces"))
-                                    .into_any_element(),
-                            ],
-                        }),
+                        .mt_1()
+                        .flex()
+                        .flex_col()
+                        .children(chats.iter().enumerate().map(|(index, (chat, account))| {
+                            let last = index + 1 == chats.len();
+                            div()
+                                .relative()
+                                .pl_3()
+                                .py_0p5()
+                                .child(
+                                    div().absolute().top_0().left_0().w(px(1.)).bg(guide)
+                                        .h(relative(if last { 0.5 } else { 1. })),
+                                )
+                                .child(
+                                    div().absolute().left_0().top(relative(0.5))
+                                        .w_3().h(px(1.)).bg(guide),
+                                )
+                                .child(self.project_chat_row(id, *chat, account, cx))
+                        })),
                 )
             })
     }
 
-    fn checkout_sidebar_row(
+    fn project_chat_row(
         &self,
-        project: &crate::projects::Project,
-        index: usize,
-        checkout: &crate::git::Checkout,
+        project: uuid::Uuid,
+        chat: uuid::Uuid,
+        account: &Account,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        const WORKSPACE_CARD_GROUP: &str = "workspace-card";
-        let id = project.id;
-        let path = checkout.path.clone();
-        let menu_path = path.clone();
-        let editor_apps = self.layout.open_in_apps.clone();
+        let bound = self.project_sessions.as_ref()
+            .and_then(|state| state.projects.get(&project))
+            .and_then(|session| session.chats.get(&chat))
+            .and_then(|binding| binding.worktree);
+        let mut worktrees: Vec<_> = self.project_worktrees.get(&project).into_iter().flatten()
+            .filter(|worktree| worktree.phase == crate::projects::CheckoutPhase::Ready)
+            .map(|worktree| {
+                let branch = worktree.branch.trim_start_matches("refs/heads/");
+                (worktree.id, worktree.name.clone().unwrap_or_else(|| branch.to_owned()))
+            })
+            .collect();
+        worktrees.sort_by(|(_, left), (_, right)| left.cmp(right));
+        let selected = self.active == Some(Tab::ProjectChat { project, chat });
+        let activity_available = crate::provider::registry().supports(&account.provider, crate::provider::Capability::Activity);
         let target = cx.weak_entity();
-        let open_project = project.clone();
-        let menu_project = project.clone();
-        let branch = checkout
-            .branch
-            .as_deref()
-            .map(|name| name.trim_start_matches("refs/heads/"))
-            .unwrap_or("HEAD")
-            .to_owned();
-        let label = if index == 0 {
-            project.name.clone()
-        } else if let Some(name) = &checkout.name {
-            name.clone()
-        } else {
-            checkout
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .filter(|name| uuid::Uuid::parse_str(name).is_err())
-                .map(str::to_owned)
-                .unwrap_or_else(|| branch.rsplit('/').next().unwrap_or(&branch).to_owned())
-        };
-        let available = !checkout.bare && !checkout.prunable;
-        let can_archive = checkout.managed && !checkout.locked;
-        let accounts = self.accounts.clone();
-        let sessions = self
-            .layout
-            .checkout_sessions
-            .iter()
-            .filter(|session| {
-                session.project == id && project.current_checkout(&session.path) == checkout.path
-            })
-            .filter_map(|session| {
-                self.agent(&session.account)
-                    .map(|account| (session, account))
-            })
-            .collect::<Vec<_>>();
-        let active = self.checkout_terminal_is_active(&checkout.path)
-            || sessions.iter().any(|(session, account)| {
-                self.layout.active_checkouts.get(&account.id) == Some(&session.id)
-                    && matches!(&self.active, Some(Tab::Agent(current)) if current == &account.id)
-            });
-        let badge = if !available {
-            Some(crate::i18n::message!(language, "workspaceMissing"))
-        } else if checkout.locked {
-            Some(crate::i18n::message!(language, "workspaceLocked"))
-        } else if index == 0 {
-            Some(crate::i18n::message!(language, "primaryWorkspace"))
-        } else if checkout.imported {
-            Some(crate::i18n::message!(language, "importedWorkspace"))
-        } else if !checkout.managed {
-            Some(crate::i18n::message!(language, "externalWorkspace"))
-        } else {
-            None
-        };
-        let title = label;
-        let header = div()
-            .id(SharedString::from(format!("checkout-header-{id}-{index}")))
-            .group(WORKSPACE_CARD_GROUP)
-            .flex()
-            .items_center()
-            .gap_2()
-            .p(spacing::SIDEBAR_INSET)
-            .rounded_md()
-            .when(available && !active, |row| {
-                row.hover(|row| row.bg(rgb(colors(cx).hover)))
-            })
-            .child(
-                div()
-                    .id(SharedString::from(format!("checkout-{id}-{index}")))
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .w_full()
-                            .text_sm()
-                            .line_height(rems(1.25))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .when_some(badge, |row, badge| {
-                                row.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .rounded_sm()
-                                        .px_1()
-                                        .bg(rgb(colors(cx).chrome))
-                                        .text_size(crate::theme::ui_rem(10.))
-                                        .line_height(rems(1.))
-                                        .text_color(rgb(colors(cx).muted))
-                                        .child(badge),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1p5()
-                            .w_full()
-                            .items_center()
-                            .text_xs()
-                            .line_height(rems(1.))
-                            .text_color(rgb(colors(cx).muted))
-                            .child(
-                                Icon::default()
-                                    .path(LucideIcon::GitBranch.asset_path())
-                                    .size(crate::theme::ui_rem(12.))
-                                    .flex_shrink_0(),
-                            )
-                            .child(div().truncate().child(branch)),
-                    )
-                    .when(available, |row| {
-                        row.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_checkout_terminal(
-                                    open_project.clone(),
-                                    path.clone(),
-                                    window,
-                                    cx,
-                                );
-                            }))
-                    }),
-            )
-            .when(available, |row| {
-                let default_agent = project
-                    .preferences
-                    .default_agent
-                    .as_ref()
-                    .and_then(|id| self.agent(id));
-                row.when_some(default_agent, |row, agent| {
-                    let path = checkout.path.clone();
-                    let account_id = agent.id.clone();
-                    row.child(
-                        icon_control(
-                            SharedString::from(format!("checkout-agent-{id}-{index}")),
-                            LucideIcon::Bot,
-                            crate::i18n::message!(language, "openDefaultAgent"),
-                        )
-                        .tooltip(crate::i18n::message!(language, "openNamedAgent", name = agent.name.as_str()))
-                        .custom(ButtonCustomVariant::new(cx))
-                        .xsmall()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_checkout_agent(
-                                    id,
-                                    path.clone(),
-                                    account_id.clone(),
-                                    window,
-                                    cx,
-                                );
-                            },
-                        )),
-                    )
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "checkout-menu-action-{id}-{index}"
-                        )))
-                        .flex_shrink_0()
-                        .when(!active, |action| {
-                            action
-                                .invisible()
-                                .group_hover(WORKSPACE_CARD_GROUP, |style| style.visible())
-                        })
-                        .child(
-                            icon_control(
-                                SharedString::from(format!("checkout-menu-{id}-{index}")),
-                                LucideIcon::Ellipsis,
-                                crate::i18n::message!(language, "workspaceActions"),
-                            )
-                            .custom(ButtonCustomVariant::new(cx))
-                            .xsmall()
-                            .tooltip(crate::i18n::message!(language, "workspaceActions"))
-                            .dropdown_menu_with_anchor(
-                                Anchor::TopRight,
-                                move |menu, _, _| {
-                                    let archive = target.clone();
-                                    let archive_project = menu_project.clone();
-                                    let archive_path = menu_path.clone();
-                                    let menu = if can_archive {
-                                        menu.item(PopupMenuItem::new(crate::i18n::message!(language, "archiveWorkspaceMenu")).on_click(
-                                            move |_, window, cx| {
-                                                let _ = archive.update(cx, |this, cx| {
-                                                    this.select_project(
-                                                        archive_project.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                    this.preview_archive(
-                                                        archive_project.clone(),
-                                                        archive_path.clone(),
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            },
-                                        ))
-                                    } else {
-                                        menu
-                                    };
-                                    let menu = std::iter::once((
-                                        crate::i18n::message!(language, "showInFileManager"),
-                                        None,
-                                    ))
-                                    .chain(editor_apps.iter().map(|app| {
-                                        (crate::i18n::message!(language, "openWithApp", app = app.name.as_str()), Some(app.clone()))
+        ListItem::new(SharedString::from(format!("project-chat-{chat}")))
+            .cursor_pointer()
+            .px(spacing::SIDEBAR_INSET)
+            .py_1()
+            .rounded(rems(0.625))
+            .selected(selected)
+            .child(provider_title(
+                cx,
+                &account.provider,
+                self.project_chat_turn_status(chat),
+                div().min_w_0().truncate().child(account.name.clone()),
+            ))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_project_chat(project, chat, window, cx)))
+            .suffix(move |_, cx| {
+                let worktrees = worktrees.clone();
+                let target = target.clone();
+                div().id(SharedString::from(format!("project-chat-worktree-menu-{chat}")))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(icon_control(
+                        SharedString::from(format!("project-chat-worktrees-{chat}")),
+                        LucideIcon::Ellipsis,
+                        crate::i18n::message!(language, "workspaceActions"),
+                    ).custom(ButtonCustomVariant::new(cx)).xsmall()
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
+                            let activity = target.clone();
+                            let private = target.clone();
+                            let move_to = target.clone();
+                            let new_chat = target.clone();
+                            let destinations = worktrees.clone();
+                            let menu = menu.item(PopupMenuItem::new(crate::i18n::message!(language, "projectChatPrivateWorktree"))
+                                .checked(bound.is_none() || bound == Some(chat))
+                                .on_click(move |_, window, cx| {
+                                    let _ = private.update(cx, |this, cx| this.move_project_chat(project, chat, chat, window, cx));
+                                }));
+                            let menu = if activity_available {
+                                menu.item(PopupMenuItem::new(crate::i18n::message!(language, "activity")).on_click(move |_, window, cx| {
+                                    let _ = activity.update(cx, |this, cx| {
+                                        this.open_project_chat(project, chat, window, cx);
+                                        if let Some(id) = this.project_chat_account(project, chat).map(|account| account.id.clone()) {
+                                            this.toggle_inspector(&id, Inspector::Activity, window, cx);
+                                        }
+                                    });
+                                }))
+                            } else {
+                                menu
+                            };
+                            let hide = target.clone();
+                            let remove = target.clone();
+                            let menu = menu.separator()
+                                .item(PopupMenuItem::new(message!(language, "hideFromSidebar"))
+                                    .icon(Icon::default().path(LucideIcon::EyeOff.asset_path()))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = hide.update(cx, |this, cx| this.hide_project_chat(project, chat, window, cx));
                                     }))
-                                    .fold(
-                                        menu,
-                                        |menu, (label, editor)| {
-                                            let target = target.clone();
-                                            let project = menu_project.clone();
-                                            let path = menu_path.clone();
-                                            menu.item(PopupMenuItem::new(label).on_click(
-                                                move |_, window, cx| {
-                                                    let _ = target.update(cx, |this, cx| {
-                                                        this.open_checkout_externally(
-                                                            project.clone(),
-                                                            path.clone(),
-                                                            editor.clone(),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                },
-                                            ))
-                                        },
-                                    );
-                                    accounts.iter().fold(menu, |menu, account| {
-                                        let target = target.clone();
-                                        let path = menu_path.clone();
-                                        let account_id = account.id.clone();
-                                        menu.item(
-                                            PopupMenuItem::new(crate::i18n::message!(
-                                                language, "openWorkspaceAgent", name = account.name.as_str()
-                                            ))
-                                            .on_click(move |_, window, cx| {
-                                                let _ = target.update(cx, |this, cx| {
-                                                    this.open_checkout_agent(
-                                                        id,
-                                                        path.clone(),
-                                                        account_id.clone(),
-                                                        window,
-                                                        cx,
-                                                    )
-                                                });
-                                            }),
-                                        )
+                                .item(PopupMenuItem::new(message!(language, "delete")).danger()
+                                    .icon(Icon::default().path(LucideIcon::Trash2.asset_path()))
+                                    .on_click(move |_, window, cx| {
+                                        let _ = remove.update(cx, |this, cx| this.confirm_remove_project_chat(project, chat, window, cx));
+                                    }));
+                            if worktrees.is_empty() {
+                                return menu;
+                            }
+                            menu.submenu(crate::i18n::message!(language, "projectChatMoveWorktree"), window, cx, move |menu, _, _| {
+                                destinations.iter().fold(menu, |menu, (id, label)| {
+                                    let id = *id;
+                                    let target = move_to.clone();
+                                    menu.item(PopupMenuItem::new(label.clone()).checked(bound == Some(id))
+                                        .on_click(move |_, window, cx| {
+                                            let _ = target.update(cx, |this, cx| this.move_project_chat(project, chat, id, window, cx));
+                                        }))
+                                })
+                            }).submenu(crate::i18n::message!(language, "projectChatNewInWorktree"), window, cx, {
+                                let worktrees = worktrees.clone();
+                                move |menu, _, _| {
+                                    worktrees.iter().fold(menu, |menu, (id, label)| {
+                                        let id = *id;
+                                        let target = new_chat.clone();
+                                        menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
+                                            let _ = target.update(cx, |this, cx| this.new_chat_in_worktree(project, chat, id, window, cx));
+                                        }))
                                     })
-                                },
-                            ),
-                        ),
-                )
-            });
-        div()
-            .mb_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(if active { colors(cx).muted } else { colors(cx).border }))
-            .bg(rgb(if active { colors(cx).selected } else { colors(cx).surface }))
-            .child(header)
-            .when(available, |card| {
-                card.children(sessions.into_iter().map(|(session, account)| {
-                    let account_id = account.id.clone();
-                    let path = checkout.path.clone();
-                    let status = (self.layout.active_checkouts.get(&account_id) == Some(&session.id))
-                        .then(|| self.agent_turn_status(&account_id))
-                        .unwrap_or_default();
-                    div()
-                        .id(SharedString::from(format!(
-                            "checkout-session-{}",
-                            session.id
-                        )))
-                        .cursor_pointer()
-                        .ml(spacing::SIDEBAR_INDENT)
-                        .p(spacing::CONTROL_INSET)
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(rgb(colors(cx).muted))
-                        .hover(|row| row.bg(rgb(colors(cx).hover)))
-                        .child(agent_title(cx, account, status))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_checkout_agent(
-                                id,
-                                path.clone(),
-                                account_id.clone(),
-                                window,
-                                cx,
-                            )
+                                }
+                            })
                         }))
-                }))
             })
     }
 
-    fn agent_turn_status(&self, id: &AccountId) -> TurnStatus {
-        match self.agents.get(id) {
+    fn project_chat_turn_status(&self, chat: uuid::Uuid) -> TurnStatus {
+        match self.project_agents.get(&chat) {
             Some(AgentState::Ready { turn_status, .. }) => *turn_status,
             _ => TurnStatus::Idle,
-        }
-    }
-
-    fn agent_row(&self, account: &Account, cx: &Context<Self>) -> impl IntoElement {
-        let language = crate::i18n::Language::resolve(self.layout.language);
-        const AGENT_ROW_GROUP: &str = "agent-row";
-        let id = account.id.clone();
-        let selected = self.active.as_ref() == Some(&Tab::Agent(id.clone()));
-        let status = match self.agents.get(&id) {
-            Some(AgentState::Starting { .. }) => crate::i18n::message!(language, "sessionOpening"),
-            Some(AgentState::Ready { .. }) => crate::i18n::message!(language, "sessionOpen"),
-            Some(AgentState::Failed(_)) => crate::i18n::message!(language, "sessionFailed"),
-            None => crate::i18n::message!(language, "sessionClosed"),
-        };
-        let menu = self.agent_menu(account, cx);
-        let trigger_menu = menu.clone();
-        let menu_id = SharedString::from(account.id.clone());
-        let status_tooltip = crate::i18n::message!(language, "agentSessionStatus", name = account.name.as_str(), status = status);
-        ListItem::new((ElementId::from("agent-row"), SharedString::from(id.clone())))
-            .group(AGENT_ROW_GROUP)
-            .accessibility_label(account.name.clone())
-            .cursor_pointer()
-            .my_0p5()
-            .min_h(rems(2.))
-            .p(spacing::SIDEBAR_INSET)
-            .text_sm()
-            .rounded_md()
-            .selected(selected)
-            .child(agent_title(cx, account, self.agent_turn_status(&id)).w_full())
-            .tooltip(move |window, cx| Tooltip::new(status_tooltip.clone()).build(window, cx))
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.open_agent(id.clone(), window, cx)),
-            )
-            .suffix(move |_, cx| {
-                let menu = trigger_menu.clone();
-                div()
-                    .id((ElementId::from("agent-menu-action"), menu_id.clone()))
-                    .flex()
-                    .items_center()
-                    .when(!selected, |action| {
-                        action
-                            .invisible()
-                            .group_hover(AGENT_ROW_GROUP, |style| style.visible())
-                    })
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        icon_control(
-                            (ElementId::from("agent-menu"), menu_id.clone()),
-                            LucideIcon::Ellipsis,
-                            crate::i18n::message!(language, "agentActions"),
-                        )
-                        .custom(ButtonCustomVariant::new(cx))
-                        .xsmall()
-                        .tooltip(crate::i18n::message!(language, "agentActions"))
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, _| {
-                            menu(popup)
-                        }),
-                    )
-            })
-            .context_menu(move |popup, _, _| menu(popup))
-    }
-
-    fn agent_menu(
-        &self,
-        account: &Account,
-        cx: &Context<Self>,
-    ) -> impl Fn(PopupMenu) -> PopupMenu + Clone + 'static {
-        let language = crate::i18n::Language::resolve(self.layout.language);
-        let id = account.id.clone();
-        let pinned = account.pinned;
-        let open = self.tabs.contains(&Tab::Agent(id.clone()));
-        let weak = cx.entity().downgrade();
-        let inspector_enabled = self.active.as_ref() == Some(&Tab::Agent(id.clone()))
-            && matches!(self.agents.get(&id), Some(AgentState::Ready { .. }));
-        let inspector = self.inspector;
-        // Providers without these features keep them out of the menu.
-        let registry = crate::provider::registry();
-        let history = registry.supports(&account.provider, crate::provider::Capability::ListConversations);
-        let activity = registry.supports(&account.provider, crate::provider::Capability::Activity);
-        move |popup| {
-            let inspector_items: Vec<_> = [
-                (crate::i18n::message!(language, "conversationHistory"), LucideIcon::Clock, Inspector::History, history),
-                (crate::i18n::message!(language, "activity"), LucideIcon::Activity, Inspector::Activity, activity),
-            ]
-            .into_iter()
-            .filter(|item| item.3)
-            .collect();
-            let popup = if inspector_enabled && !inspector_items.is_empty() {
-                inspector_items
-                .into_iter()
-                .fold(popup, |popup, (label, icon, pane, _)| {
-                    let weak = weak.clone();
-                    let id = id.clone();
-                    popup.item(
-                        PopupMenuItem::new(label)
-                            .icon(Icon::default().path(icon.asset_path()))
-                            .checked(inspector == Some(pane))
-                            .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.toggle_inspector(&id, pane, window, cx)
-                                });
-                            }),
-                    )
-                })
-                .separator()
-            } else {
-                popup
-            };
-            popup
-                .item(
-                    PopupMenuItem::new(crate::i18n::message!(language, "openSession"))
-                        .icon(Icon::default().path(LucideIcon::Terminal.asset_path()))
-                        .on_click({
-                            let weak = weak.clone();
-                            let id = id.clone();
-                            move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.open_agent(id.clone(), window, cx));
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(if pinned { crate::i18n::message!(language, "unpinTab") } else { crate::i18n::message!(language, "pinTab") })
-                        .icon(Icon::default().path(
-                            if pinned { LucideIcon::PinOff } else { LucideIcon::Pin }.asset_path(),
-                        ))
-                        .checked(pinned)
-                        .on_click({
-                            let weak = weak.clone();
-                            let id = id.clone();
-                            move |_, window, cx| {
-                                let _ =
-                                    weak.update(cx, |this, cx| this.toggle_pin(&id, window, cx));
-                            }
-                        }),
-                )
-                .separator()
-                .item(
-                    PopupMenuItem::new(crate::i18n::message!(language, "rename"))
-                        .icon(Icon::default().path(LucideIcon::Pencil.asset_path()))
-                        .on_click({
-                            let weak = weak.clone();
-                            let id = id.clone();
-                            move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.edit(id.clone(), window, cx));
-                            }
-                        }),
-                )
-                .item(
-                    PopupMenuItem::new(crate::i18n::message!(language, "closeTab"))
-                        .icon(Icon::default().path(LucideIcon::X.asset_path()))
-                        .disabled(pinned || !open)
-                        .on_click({
-                            let weak = weak.clone();
-                            let tab = Tab::Agent(id.clone());
-                            move |_, window, cx| {
-                                let _ =
-                                    weak.update(cx, |this, cx| this.close(tab.clone(), window, cx));
-                            }
-                        }),
-                )
         }
     }
 
@@ -1436,17 +1174,15 @@ impl Workspace {
             .pr_2()
             .pt(crate::theme::ui_rem(4.))
             .bg(rgb(colors(cx).chrome))
-            .children(self.tabs.iter().filter_map(|tab| {
+            .children(self.visible_tabs().filter_map(|tab| {
                 let (id, name, account) = match tab {
-                    Tab::Agent(id) => {
-                        let account = self.agent(id)?;
-                        let label = match self.agents.get(id) {
-                            Some(AgentState::Ready { conversation_title: Some(title), .. }) => {
-                                title.trim().to_owned()
-                            }
-                            _ => crate::i18n::message!(language, "untitledConversation"),
+                    Tab::ProjectChat { project, chat } => {
+                        let account = self.project_chat_account(*project, *chat)?;
+                        let name = match self.project_agents.get(chat) {
+                            Some(AgentState::Ready { conversation_title: Some(title), .. }) => title.trim().to_owned(),
+                            _ => account.name.clone(),
                         };
-                        (format!("agent-{id}"), label, Some(account))
+                        (format!("project-chat-{chat}"), name, Some(account))
                     }
                     Tab::Terminal(id) => (
                         id.to_string(),
@@ -1477,7 +1213,10 @@ impl Workspace {
                     Some(account) => provider_title(
                         cx,
                         &account.provider,
-                        self.agent_turn_status(&account.id),
+                        match tab {
+                            Tab::ProjectChat { chat, .. } => self.project_chat_turn_status(*chat),
+                            Tab::Terminal(_) => TurnStatus::Idle,
+                        },
                         title,
                     ),
                     None => title,
@@ -1488,8 +1227,7 @@ impl Workspace {
                     .min_w_0()
                     .gap_1()
                     .child(label)
-                    .when(!self.is_pinned(tab), |content| {
-                        content.child(
+                    .child(
                             div()
                                 .id((ElementId::from("close-tab-action"), id.clone()))
                                 .flex()
@@ -1512,8 +1250,7 @@ impl Workspace {
                                         this.close(close.clone(), window, cx);
                                     })),
                                 ),
-                        )
-                    });
+                    );
                 Some(
                     div().occlude().flex_shrink_0().child(ListItem::new((ElementId::from("select-tab"), id.clone()))
                         .group(TAB_GROUP)
@@ -1556,7 +1293,8 @@ impl Workspace {
                     Err(error) => message(cx, error.localized(language)).into_any_element(),
                 },
             ),
-            Tab::Agent(id) => self.agent_view(id, cx).into_any_element(),
+            Tab::ProjectChat { project, chat } => self.project_chat_view(*project, *chat, cx).into_any_element(),
+
         };
         let main = self.main_terminal(tab);
         let split = self
@@ -1832,83 +1570,20 @@ impl Workspace {
             })
     }
 
-    fn agent_view(&self, id: &AccountId, cx: &Context<Self>) -> impl IntoElement {
+    fn project_chat_view(&self, project: uuid::Uuid, chat: uuid::Uuid, cx: &Context<Self>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        let status = self.agents.get(id);
-        let content = match status {
-            Some(AgentState::Ready { terminal, .. }) => {
-                self.terminal_surface(terminal).into_any_element()
-            }
-            Some(AgentState::Failed(error)) => {
-                let retry_id = id.clone();
-                let recovery_id = id.clone();
-                message(cx, error.localized(language))
-                    .child(control("retry", crate::i18n::message!(language, "tryAgain")).on_click(cx.listener(
-                        move |this, _, window, cx| this.start_agent(&retry_id, window, cx),
-                    )))
-                    .child(
-                        control("find-conversations", crate::i18n::message!(language, "chooseExistingConversation")).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.find_conversations(&recovery_id, window, cx)
-                            }),
-                        ),
-                    )
-                    .children(
-                        self.details
-                            .get(id)
-                            .and_then(|details| details.conversations.as_ref())
-                            .map(|result| match result {
-                                Ok(conversations) if conversations.is_empty() => {
-                                    message(cx, crate::i18n::message!(language, "noLocalConversations")).into_any_element()
-                                }
-                                Ok(conversations) => div()
-                                    .id("recovery-list")
-                                    .max_h(crate::theme::ui_rem(300.))
-                                    .overflow_y_scroll()
-                                    .flex()
-                                    .flex_col()
-                                    .children(conversations.iter().map(|conversation| {
-                                        let account = id.clone();
-                                        let thread = conversation.id.clone();
-                                        control(
-                                            (
-                                                ElementId::from("resume-thread"),
-                                                SharedString::from(thread.clone()),
-                                            ),
-                                            conversation.title.clone(),
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.start_conversation(
-                                                    &account,
-                                                    Some(thread.clone()),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                    }))
-                                    .into_any_element(),
-                                Err(error) => message(cx, error.localized(language)).into_any_element(),
-                            }),
-                    )
-                    .into_any_element()
-            }
+        let content = match self.project_agents.get(&chat) {
+            Some(AgentState::Ready { terminal, .. }) => self.terminal_surface(terminal).into_any_element(),
+            Some(AgentState::Failed(error)) => message(cx, error.localized(language))
+                .child(control("retry-project-chat", crate::i18n::message!(language, "tryAgain"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.start_project_chat(project, chat, window, cx))))
+                .into_any_element(),
             _ => message(cx, crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
         };
-        div().size_full().flex().flex_col().child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .overflow_hidden()
-                .child(div().flex_1().min_w_0().overflow_hidden().child(content))
-                .when_some(
-                    self.inspector
-                        .filter(|_| matches!(status, Some(AgentState::Ready { .. }))),
-                    |body, pane| body.child(self.inspector_view(id, pane, cx)),
-                ),
-        )
+        let inspector = self.inspector.zip(self.project_chat_account(project, chat));
+        div().size_full().min_h_0().flex().overflow_hidden()
+            .child(div().flex_1().min_w_0().overflow_hidden().child(content))
+            .when_some(inspector, |view, (pane, account)| view.child(self.inspector_view(&account.id, pane, cx)))
     }
 
     fn inspector_view(
@@ -2243,6 +1918,46 @@ impl Workspace {
                     .child(message!(language, "accountAndProvider", account = account.name.as_str(), provider = account.provider.to_string()))
                     .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(reason.localized(language)))
             }))
+    }
+
+    pub(crate) fn open_project_accounts_dialog(
+        &self,
+        project: uuid::Uuid,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let body = owner.update(cx, |this, cx| {
+                let language = Language::resolve(this.layout.language);
+                let session = this.project_sessions.as_ref().and_then(|state| state.projects.get(&project));
+                div().flex().flex_col().gap_2()
+                    .child(div().text_sm().child(message!(language, "agents")))
+                    .child(div().id("project-account-choices").max_h(rems(18.)).overflow_y_scroll()
+                        .children(this.accounts.iter().map(|account| {
+                            let id = account.id.clone();
+                            let checked = session.is_some_and(|session| session.account_fully_enabled(&id));
+                            Checkbox::new(SharedString::from(format!("project-account-{id}")))
+                                .label(account.name.clone())
+                                .checked(checked)
+                                .cursor_pointer()
+                                .on_change(cx.listener(move |this, _: &bool, window, cx| {
+                                    this.toggle_project_account(project, id.clone(), window, cx);
+                                }))
+                        })))
+                    .children(this.error.iter().map(|error| {
+                        div().text_sm().text_color(rgb(colors(cx).error)).child(error.localized(language))
+                    }))
+            });
+            let Ok(body) = body else { return dialog };
+            dialog.centered()
+                .bg(rgb(colors(cx).surface))
+                .w(px(400.).min(window.viewport_size().width * 0.9))
+                .title(name.clone())
+                .overlay(true)
+                .child(body)
+        });
     }
 
     pub(crate) fn open_add_account_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2713,15 +2428,6 @@ pub(crate) fn provider_mark(
         .items_center()
         .justify_center()
         .child(mark)
-}
-
-fn agent_title(cx: &App, account: &Account, status: TurnStatus) -> Div {
-    provider_title(
-        cx,
-        &account.provider,
-        status,
-        div().min_w_0().truncate().child(account.name.clone()),
-    )
 }
 
 fn provider_title(cx: &App, provider: &ProviderId, status: TurnStatus, title: impl IntoElement) -> Div {

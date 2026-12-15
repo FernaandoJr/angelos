@@ -25,6 +25,10 @@ const PROMPT_INPUT: PromptInput = PromptInput {
 pub(crate) struct CodexAdapter;
 
 impl ProviderAdapter for CodexAdapter {
+    fn can_move_conversation(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> ProviderId {
         ProviderId::CODEX
     }
@@ -61,7 +65,10 @@ impl ProviderAdapter for CodexAdapter {
         request: SessionRequest<'_>,
         program: &Path,
     ) -> io::Result<Box<dyn AgentSession>> {
-        let options = session_options(&request.account.home, request.executable)?;
+        let mut options = Vec::from(session_options(&request.account.home, request.executable)?);
+        if let Some(checkout) = &request.checkout {
+            options.push(format!("mcp_servers.angelos.env.ANGELOS_PROJECT_CHAT=\"{}\"", checkout.id));
+        }
         let checkout = request
             .checkout
             .as_ref()
@@ -178,6 +185,10 @@ pub(crate) fn session_options(home: &Path, executable: &Path) -> io::Result<[Str
 }
 
 impl AgentSession for live::LiveSession {
+    fn confirm_checkout_move(&self) -> io::Result<()> {
+        live::LiveSession::confirm_checkout_move(self)
+    }
+
     fn terminal(&self) -> PtyCommand {
         live::LiveSession::terminal(self)
     }
@@ -192,6 +203,10 @@ impl AgentSession for live::LiveSession {
 
     fn take_new_approvals(&self) -> Vec<&'static str> {
         live::LiveSession::take_new_approvals(self)
+    }
+
+    fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
+        live::LiveSession::conversation_identity(self)
     }
 
     fn conversation_title_source(&self) -> Option<ConversationTitleSource> {
@@ -283,6 +298,10 @@ impl DelegationTarget for CodexTarget {
 
     fn check_conversation(&self, expected: Option<&str>) -> io::Result<()> {
         self.0.check_thread(expected)
+    }
+
+    fn check_workspace(&self, chat: uuid::Uuid, directory: &Path) -> io::Result<()> {
+        self.0.check_workspace(chat, directory)
     }
 
     fn send(
