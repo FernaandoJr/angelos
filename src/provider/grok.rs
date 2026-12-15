@@ -37,15 +37,38 @@ impl ProviderAdapter for Grok {
         PROGRAM
     }
 
+    fn installer(&self) -> Option<install::Installer> {
+        #[cfg(windows)]
+        return install::Installer::powershell_script("https://x.ai/cli/unified/install.ps1");
+        #[cfg(target_os = "linux")]
+        return install::Installer::native_script("https://x.ai/cli/unified/install.sh");
+        #[cfg(not(any(windows, target_os = "linux")))]
+        return None;
+    }
+
+    fn locate(&self) -> Result<std::path::PathBuf, Unavailable> {
+        find_in_path(PROGRAM)
+            .or_else(|| {
+                let home = std::env::var_os("GROK_HOME")
+                    .map(std::path::PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .or_else(|| std::env::home_dir().map(|home| home.join(".grok")))?;
+                let executable = home.join("bin").join(PROGRAM);
+                executable_file(&executable).then_some(executable)
+            })
+            .ok_or_else(|| Unavailable::CliMissing {
+                provider: self.id(),
+                program: PROGRAM.to_owned(),
+            })
+    }
+
     fn support(&self, action: Capability) -> Support {
         match action {
             Capability::SignIn
             | Capability::ResumeConversation
             | Capability::Usage
             | Capability::McpTools => Support::Supported,
-            Capability::AutomaticUsageWindow => {
-                Support::Unsupported("grokWindowPending")
-            }
+            Capability::AutomaticUsageWindow => Support::Unsupported("grokWindowPending"),
             _ => Support::Unsupported("grokFeatureUnavailable"),
         }
     }
@@ -161,7 +184,10 @@ fn parse_identity(stdout: &[u8]) -> io::Result<LoginState> {
             Ok(LoginState::LoggedIn)
         }
         serde_json::Value::Null if about.get("userEmail").is_some() => Ok(LoginState::LoggedOut),
-        _ => Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidGrokLoginStatus")),
+        _ => Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "invalidGrokLoginStatus",
+        )),
     }
 }
 
