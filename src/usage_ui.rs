@@ -133,10 +133,15 @@ impl Workspace {
                         .unwrap_or_else(|_| div().into_any_element())
                     }),
             )
-            .child(self.usage_refresh_button(cx.entity().downgrade(), "usage-footer-refresh"))
+            .child(self.usage_refresh_button(cx.entity().downgrade(), "usage-footer-refresh", None))
     }
 
-    fn usage_refresh_button(&self, workspace: WeakEntity<Self>, id: &'static str) -> Button {
+    fn usage_refresh_button(
+        &self,
+        workspace: WeakEntity<Self>,
+        id: &'static str,
+        provider: Option<ProviderId>,
+    ) -> Button {
         let language = Language::resolve(self.layout.language);
         crate::ui::action_button(id)
             .ghost()
@@ -153,7 +158,9 @@ impl Workspace {
             .disabled(self.usage_refreshing)
             .when(self.usage_refreshing, |button| button.cursor_default())
             .on_click(move |_, _, cx| {
-                let _ = workspace.update(cx, |this, cx| this.request_usage_refresh(cx));
+                let _ = workspace.update(cx, |this, cx| {
+                    this.request_scoped_usage_refresh(provider.clone(), cx)
+                });
             })
     }
 
@@ -176,7 +183,7 @@ impl Workspace {
         let active = self.usage_provider.clone();
         let viewport = window.viewport_size();
         let side_by_side = viewport.width >= px(600.);
-        let menu_width = (viewport.width - px(32.)).clamp(px(170.), px(244.));
+        let menu_width = (viewport.width - px(32.)).clamp(px(170.), px(280.));
         let detail_width = (viewport.width - menu_width - px(48.)).clamp(px(220.), px(430.));
         let max_height = viewport.height * if side_by_side { 0.48 } else { 0.31 };
         let mode = workspace.clone();
@@ -209,7 +216,11 @@ impl Workspace {
                             .truncate()
                             .child(message!(language, "agentUsage")),
                     )
-                    .child(self.usage_refresh_button(workspace.clone(), "usage-panel-refresh"))
+                    .child(self.usage_refresh_button(
+                        workspace.clone(),
+                        "usage-panel-refresh",
+                        None,
+                    ))
                     .child(
                         crate::ui::action_button("usage-display-toggle")
                             .ml_auto()
@@ -346,8 +357,24 @@ impl Workspace {
                         })
                         .child(
                             div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(provider::display_name(&provider)),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(usage_icon(cx, Some(&provider)))
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(provider::display_name(&provider)),
+                                )
+                                .child(
+                                    self.usage_refresh_button(
+                                        workspace.clone(),
+                                        "usage-provider-refresh",
+                                        Some(provider.clone()),
+                                    )
+                                    .ml_auto()
+                                    .flex_shrink_0(),
+                                ),
                         )
                         .child(
                             div()
