@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v0.5.3
+
+### Fixed
+
+- **Windows startup.** Angelos opens without a separate console window. MCP continues to use redirected standard input and output.
+
 ## v0.5.2
 
 ### Improved
