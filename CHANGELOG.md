@@ -2,15 +2,25 @@
 
 ## Unreleased
 
+## v0.7.0
+
+### Added
+
+- **Project-scoped agents and tabs.** Choose which provider accounts belong to each repository. Each project restores its own conversations, active tab, and terminal directories. Switch projects while agents keep working.
+- **Isolated Git worktrees.** New project chats start in private worktrees created on demand. Agents can share a checkout while keeping independent conversations. The sidebar shows the chats under each project.
+- **Project identity and visibility.** Rename projects, choose initials, a Lucide icon, or an emoji, and set a custom color. Use the GitHub repository owner's avatar or import a local image. Hide and restore projects from Settings, and hide or remove individual chats from their menus.
+- **Cross-project MCP delegation.** Discover projects, chats, and managed worktrees using stable IDs. Delegate to an exact chat across projects. Angelos verifies the destination conversation and checkout before sending.
+
 ### Improved
 
-- **Window layout.** Session tabs share the title bar with the window controls. Use the history arrows to revisit open tabs and the title-bar button to toggle source control.
+- **Window layout.** Session tabs share the title bar with the window controls. History arrows revisit tabs within the current project, and the title-bar button toggles source control.
+- **Project navigation.** Project actions are available next to the name, and Settings lists projects as individual sidebar items. Agent chats use compact tree indentation and rounded selection states.
 
 ### Fixed
 
-- **Terminal background.** A full-screen terminal's background fills the panel, including the padding around the grid.
-
-- **Codex light terminal.** Sent messages use the same background as the input field.
+- **Worktree creation on Windows.** Closing the creation dialog no longer attempts to translate an empty title. Localization diagnostics tolerate a failed write to stderr.
+- **OpenCode reply collection.** Transient polling timeouts retry the read without resubmitting the turn.
+- **Terminal rendering.** Full-screen terminal backgrounds fill the surrounding gutters. Sent Codex prompts use the same light-mode background as the composer.
 
 ## v0.6.1
 
