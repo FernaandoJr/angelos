@@ -180,14 +180,15 @@ pub(crate) fn apply_app_icon(selection: u8, window: &Window, cx: &mut App) {
             let icons = WindowIcons {
                 dpi,
                 handles: sizes.map(|(x, y)| unsafe {
-                    LoadImageW(
-                        module,
-                        resource,
-                        IMAGE_ICON,
-                        GetSystemMetricsForDpi(x, dpi),
-                        GetSystemMetricsForDpi(y, dpi),
-                        0,
-                    )
+                    let mut width = GetSystemMetricsForDpi(x, dpi);
+                    let mut height = GetSystemMetricsForDpi(y, dpi);
+                    // Explorer can use ICON_SMALL for a 24 logical pixel taskbar slot.
+                    if x == SM_CXSMICON {
+                        let taskbar_size = ((24 * dpi + 48) / 96) as i32;
+                        width = width.max(taskbar_size);
+                        height = height.max(taskbar_size);
+                    }
+                    LoadImageW(module, resource, IMAGE_ICON, width, height, 0)
                 }),
             };
             if icons.handles.iter().all(|icon| !icon.is_null()) {
