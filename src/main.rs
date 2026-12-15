@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod accounts;
 mod app_icon;
 mod automatic_window;
@@ -47,6 +49,8 @@ fn main() -> io::Result<()> {
             args.next();
             return provider::run_hook(args.next().and_then(|id| id.into_string().ok()));
         }
+        #[cfg(windows)]
+        attach_agent_console();
         return accounts::agent_cli(args);
     }
     let language = i18n::Language::resolve(accounts::saved_language());
@@ -56,6 +60,21 @@ fn main() -> io::Result<()> {
         std::process::exit(1);
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn attach_agent_console() {
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE},
+    };
+
+    // Keep redirected output intact. A GUI process launched from Explorer
+    // has no parent console to attach to.
+    let stdout = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
+    if stdout.is_null() || stdout == INVALID_HANDLE_VALUE {
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
 }
 
 fn run_desktop(
