@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## v0.5.1
+
+### Improved
+
+- **Usage popover.** The footer now groups accounts by provider. Open a provider submenu to see each account's reported limits, reset times, or conversation token totals where available.
+
+### Fixed
+
+- **Windows taskbar icon.** Angelos uses an icon sized for the taskbar and the current monitor's display scale. This keeps the icon sharp and refreshes it when the window moves between monitors with different scaling.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
+
 ## v0.5.0
 
 Angelos has a new logo and a built-in app icon picker.
