@@ -328,7 +328,7 @@ impl Workspace {
                         div().w(RAIL_WIDTH).h_full().flex_shrink_0().flex()
                             .items_center().justify_center()
                             .border_r_1().border_color(rgb(colors(cx).border))
-                            .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(16.))),
+                            .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(24.))),
                     )
                     .when(self.settings_page.is_none(), |bar| {
                         bar.when(!compact, |bar| {
@@ -669,9 +669,11 @@ impl Workspace {
             strikethrough: None,
         };
         let card_inset = spacing::SIDEBAR_INSET * 0.5;
+        let row_inset = card_inset * 0.5;
         let icon_size = rems(1.5);
-        let title_width = (crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.) - 115.)
-            - card_inset * 2.)
+        let title_width = (crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.) - 99.)
+            - card_inset * 2.
+            - row_inset * 2.)
             .to_pixels(window.rem_size())
             - (icon_size - rems(1.)).to_pixels(window.rem_size());
         let truncated = window
@@ -706,8 +708,7 @@ impl Workspace {
                         row.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     })
                     .cursor_pointer()
-                    .min_h(rems(1.75))
-                    .px(spacing::SIDEBAR_INSET)
+                    .p(row_inset)
                     .text_sm()
                     .rounded(rems(0.625))
                     .child(

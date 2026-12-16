@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Improved
+
+- Increase the size of the app logo in the title bar.
+
+### Fixed
+
+- Use consistent padding around project rows in the sidebar.
+
 ## v0.7.1
 
 ### Improved
