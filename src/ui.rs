@@ -1377,6 +1377,15 @@ impl Workspace {
                                 .when(main.is_some() || split.is_none(), |pane| {
                                     pane.child(
                                         controls(main)
+                                            .when_some(
+                                                main.and_then(|_| self.tab_checkout_label(tab)),
+                                                |bar, label| {
+                                                    bar.child(div().relative().max_w(rems(12.))
+                                                        .px_1().truncate().text_xs()
+                                                        .text_color(rgb(colors(cx).muted))
+                                                        .child(label))
+                                                },
+                                            )
                                             .when(main.is_some(), |bar| bar.child(self.terminal_search(cx)))
                                             .when(split.is_none(), |bar| {
                                                 bar.child(

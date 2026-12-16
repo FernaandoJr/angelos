@@ -1261,6 +1261,17 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn tab_checkout_label(&self, tab: &Tab) -> Option<String> {
+        let (id, path) = self.tab_checkout(tab)?;
+        let project = self.projects.iter().find(|project| project.id == id)?;
+        let folder = path.file_name()?.to_str()?;
+        if path == project.primary_checkout || Uuid::parse_str(folder).is_ok() {
+            Some(project.name.clone())
+        } else {
+            Some(format!("{} / {folder}", project.name))
+        }
+    }
+
     pub(crate) fn visible_tabs(&self) -> impl Iterator<Item = &Tab> {
         self.tabs.iter().filter(|tab| {
             let project = match tab {
@@ -2534,7 +2545,7 @@ impl Workspace {
             review.project == id
                 && review.branch == branch
                 && review.base == base
-                && review.workspace.name.as_deref().unwrap_or_default() == name
+                && review.requested_name.as_deref().unwrap_or_default() == name
         });
         let Some(reviewed) = reviewed else {
             cx.spawn_in(window, async move |this, cx| {
@@ -3126,11 +3137,7 @@ impl Workspace {
                     let data = crate::platform::data_dir()?;
                     let guard = project.session_guard(&data)?;
                     let path = project.resolve_checkout(&path)?;
-                    let worktree = path.file_name().and_then(|name| name.to_str())
-                        .and_then(|name| Uuid::parse_str(name).ok())
-                        .filter(|id| project.managed_checkout(&data, *id).is_ok_and(|record| {
-                            record.phase == crate::projects::CheckoutPhase::Ready && record.path == path
-                        }));
+                    let worktree = project.managed_checkout_at(&data, &path)?.map(|record| record.id);
                     Ok::<_, io::Error>((path, guard, worktree))
                 })
                 .await;

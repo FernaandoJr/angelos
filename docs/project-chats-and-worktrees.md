@@ -8,6 +8,8 @@ Each chat starts in a private managed worktree created on first use. A user can 
 
 ## Implementation
 
+New managed checkout paths use a repository folder and a generated two-word name, for example `worktrees/portfolio/quiet-falcon`. Private chat branches use `angelos/quiet-falcon`. Manually created worktrees keep the branch and optional display name chosen in the form. The catalog keeps stable IDs and absolute paths for routing, retries, archive, and restore. Existing checkouts retain their stored paths and branches.
+
 1. Persist project membership, stable chat IDs, worktree bindings, and tab descriptors in a project state store. Reuse registered repositories and provider accounts. Keep provider data and old conversations on disk.
 2. Reuse the managed Git worktree catalog and activity guards. Create a branch and checkout on demand under the app data directory, or under the user's configured worktree root. Reconcile retries and missing checkouts. Archive through Git after revalidating ownership, activity, local edits, and branch state.
 3. Route desktop actions using project, chat, and tab IDs. Restore the active project, tab order, and terminal working directories. Keep runtime processes keyed by chat or terminal ID. Enforce provider-specific limits on concurrent use of the same profile.

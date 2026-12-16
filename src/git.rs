@@ -922,12 +922,43 @@ mod tests {
         let retried = project.ensure_chat_checkout(&data, chat)?;
         assert_eq!(first.id, chat);
         assert_eq!(retried.path, first.path);
+        assert_eq!(retried.name, first.name);
         assert_ne!(first.path, second.path);
         assert_ne!(first.branch, second.branch);
         assert!(first.path.starts_with(data.canonicalize()?));
+        let name = first.name.as_deref().unwrap();
+        assert_eq!(first.path.file_name().and_then(|file| file.to_str()), Some(name));
+        assert_eq!(name.split('-').count(), 2);
+        assert_eq!(first.branch, format!("refs/heads/angelos/{name}"));
+        assert_eq!(first.path.parent().unwrap().file_name(), project.primary_checkout.file_name());
+        assert_eq!(project.managed_checkout_at(&data, &first.path)?.unwrap().id, chat);
         std::fs::write(first.path.join("draft.txt"), "private edit")?;
         assert!(!second.path.join("draft.txt").exists());
         assert!(!project.primary_checkout.join("draft.txt").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_chat_creation_and_same_named_projects_keep_separate_paths() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let data = fixture.path().join("data");
+        let other = fixture.path().join("other");
+        std::fs::create_dir(&other)?;
+        let project = fixture_project(fixture.path())?;
+        let other = fixture_project(&other)?;
+        let chat = uuid::Uuid::new_v4();
+        let (first, retried, concurrent) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| project.ensure_chat_checkout(&data, chat));
+            let retried = scope.spawn(|| project.ensure_chat_checkout(&data, chat));
+            let concurrent = scope.spawn(|| other.ensure_chat_checkout(&data, uuid::Uuid::new_v4()));
+            (first.join().unwrap(), retried.join().unwrap(), concurrent.join().unwrap())
+        });
+        let first = first?;
+        assert_eq!(first.path, retried?.path);
+        let concurrent = concurrent?;
+        let roots = [first.path.parent().unwrap().file_name().unwrap(), concurrent.path.parent().unwrap().file_name().unwrap()];
+        assert!(roots.contains(&std::ffi::OsStr::new("repository")));
+        assert!(roots.contains(&std::ffi::OsStr::new("repository-2")));
         Ok(())
     }
 
@@ -1207,7 +1238,7 @@ mod tests {
         let data = fixture.path().join("data");
         let mut project = fixture_project(fixture.path())?;
         let mut destination = fixture.path().join("trabalho do João");
-        for _ in 0..8 {
+        for _ in 0..12 {
             destination.push("pasta com um nome extenso");
         }
         #[cfg(windows)]
@@ -1266,8 +1297,8 @@ mod tests {
             ],
         )?;
         let project = crate::projects::register_in(&data, &repo)?;
-        project.create_checkout_in(&data, "keep", Some("HEAD"), None)?;
-        project.create_checkout_in(&data, "archive", Some("HEAD"), None)?;
+        project.create_checkout_in(&data, "keep", Some("HEAD"), Some("keep"))?;
+        project.create_checkout_in(&data, "archive", Some("HEAD"), Some("archive"))?;
         let mut rows = project.archive_candidates(&data)?;
         assert_eq!(
             rows.iter()
@@ -1725,10 +1756,9 @@ mod tests {
         );
         assert!(changed.archive_preview(&data, &linked).is_err());
         let recovery_id = uuid::Uuid::new_v4();
-        let recovery_path = custom_root
-            .join(changed.id.to_string())
-            .canonicalize()?
-            .join(recovery_id.to_string());
+        let legacy_root = custom_root.join(changed.id.to_string());
+        std::fs::create_dir_all(&legacy_root)?;
+        let recovery_path = legacy_root.canonicalize()?.join(recovery_id.to_string());
         let head = repo.resolve_creation("recover/checkout", Some("HEAD"))?;
         let operation = crate::projects::ManagedCheckout {
             id: recovery_id,
