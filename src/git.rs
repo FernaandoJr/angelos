@@ -1039,9 +1039,9 @@ mod tests {
             "address": "ws://127.0.0.1:1", "token_file": root.join("private"),
             "workspace_session":session, "checkout":{"root":link.root,"git_dir":link.git_dir}
         });
-        std::fs::write(root.join("angelos-live.json"), endpoint.to_string())?;
+        std::fs::write(root.join(format!("angelos-live-{session}.json")), endpoint.to_string())?;
         std::fs::write(root.join("active-thread"), "open")?;
-        let dest = crate::live::Destination::capture(root)?;
+        let dest = crate::live::Destination::capture(root, Some(session))?;
         let context = dest.context()?;
         assert_eq!(context["branch"], "feature/context");
         assert_eq!(context["repository"], "repository");

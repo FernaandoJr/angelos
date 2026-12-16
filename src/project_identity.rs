@@ -6,6 +6,7 @@ use gpui_kit::{
         Disableable, Icon, Sizable,
         button::ButtonVariants,
         input::Input,
+        scroll::Scrollbar,
         tab::{Tab, TabBar},
     },
     prelude::FluentBuilder,
@@ -26,14 +27,68 @@ use crate::{
 const PALETTE: [u32; 7] = [
     0xe55760, 0xf18743, 0xe9ba43, 0x41b878, 0x25a8a8, 0x9671e6, 0xd95e9d,
 ];
-const GLYPHS: [LucideIcon; 6] = [
-    LucideIcon::Folder,
-    LucideIcon::Code,
-    LucideIcon::Terminal,
-    LucideIcon::Layers,
-    LucideIcon::Star,
-    LucideIcon::Zap,
+// Stored glyph indices remain stable across upgrades.
+const GLYPHS: [LucideIcon; 22] = [
+    LucideIcon::Folder, LucideIcon::Code, LucideIcon::Terminal, LucideIcon::Layers,
+    LucideIcon::Star, LucideIcon::Zap, LucideIcon::Bot, LucideIcon::Package,
+    LucideIcon::Database, LucideIcon::Globe, LucideIcon::Server, LucideIcon::Cpu,
+    LucideIcon::Braces, LucideIcon::Rocket, LucideIcon::Wrench, LucideIcon::Briefcase,
+    LucideIcon::Building, LucideIcon::Palette, LucideIcon::Gauge, LucideIcon::Shapes,
+    LucideIcon::Sparkles, LucideIcon::Box,
 ];
+const GLYPH_ROWS: [[usize; 10]; 2] = [
+    [0, 1, 2, 6, 7, 8, 9, 10, 11, 3],
+    [12, 13, 14, 15, 16, 17, 18, 20, 19, 21],
+];
+
+#[derive(Default)]
+struct GithubAvatars(std::collections::HashMap<Uuid, PathBuf>);
+impl Global for GithubAvatars {}
+
+pub(crate) fn watch_github_avatars(window: &Window, cx: &mut Context<Workspace>) {
+    cx.set_global(GithubAvatars::default());
+    cx.spawn_in(window, async move |workspace, cx| {
+        let mut checked = std::collections::HashSet::new();
+        loop {
+            let Ok(projects) = workspace.update_in(cx, |this, _, _| this.projects.clone()) else {
+                break;
+            };
+            checked.retain(|id| projects.iter().any(|project| project.id == *id && project.identity.icon.is_none()));
+            for project in projects.into_iter().filter(|project| project.identity.icon.is_none()) {
+                let id = project.id;
+                if !checked.insert(id) {
+                    continue;
+                }
+                let path = cx.background_spawn(async move { cached_github_avatar(&project) }).await;
+                if workspace.update_in(cx, |_, _, cx| {
+                    cx.update_global::<GithubAvatars, _>(|avatars, _| {
+                        avatars.0.remove(&id);
+                        if let Some(path) = path {
+                            avatars.0.insert(id, path);
+                        }
+                    });
+                    cx.notify();
+                }).is_err() {
+                    return;
+                }
+            }
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+        }
+    }).detach();
+}
+
+fn cached_github_avatar(project: &Project) -> Option<PathBuf> {
+    let remote = github_remote(project);
+    let owner = github_owner(&remote)?.to_ascii_lowercase();
+    let directory = crate::platform::data_dir().ok()?.join("github-avatars");
+    let path = directory.join(format!("{owner}.png"));
+    if !path.is_file() {
+        let bytes = fetch_owner_avatar(&owner).ok()?;
+        crate::platform::create_data_dir(&directory).ok()?;
+        crate::accounts::write_atomic(&path, &bytes).ok()?;
+    }
+    Some(path)
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct Identity {
@@ -124,6 +179,7 @@ pub(crate) struct Editor {
     busy: bool,
     error: Option<UiError>,
     github: Option<(Uuid, bool)>,
+    pub(crate) emoji_scroll: UniformListScrollHandle,
 }
 
 fn github_owner(remote: &str) -> Option<&str> {
@@ -159,6 +215,10 @@ fn fetch_avatar(project: &Project) -> Result<Vec<u8>, UiError> {
     let remote = github_remote(project);
     let owner =
         github_owner(&remote).ok_or_else(|| UiError::message("projectAvatarUnavailable"))?;
+    fetch_owner_avatar(owner)
+}
+
+fn fetch_owner_avatar(owner: &str) -> Result<Vec<u8>, UiError> {
     let result = gpui_pre_reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(12))
         .redirect(gpui_pre_reqwest::redirect::Policy::none())
@@ -176,11 +236,85 @@ fn fetch_avatar(project: &Project) -> Result<Vec<u8>, UiError> {
         .map_err(|_| UiError::message("projectAvatarUnavailable"))
 }
 
+fn fetch_favicon(value: &str) -> Result<Vec<u8>, UiError> {
+    let unavailable = || UiError::message("projectAvatarUnavailable");
+    let value = value.trim();
+    let url = if value.contains("://") {
+        gpui_pre_reqwest::Url::parse(value)
+    } else {
+        gpui_pre_reqwest::Url::parse(&format!("https://{value}"))
+    }.map_err(|_| unavailable())?;
+    let domain = url.domain()
+        .filter(|domain| domain.contains('.'))
+        .filter(|_| matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none())
+        .ok_or_else(unavailable)?;
+    // Use a fixed HTTPS endpoint so a project cannot make the desktop
+    // fetch arbitrary local addresses. Only send the domain, never the URL.
+    let response = gpui_pre_reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .redirect(gpui_pre_reqwest::redirect::Policy::none())
+        .build()
+        .and_then(|client| client.get("https://t3.gstatic.com/faviconV2")
+            .query(&[
+                ("client", "SOCIAL"),
+                ("type", "FAVICON"),
+                ("size", "128"),
+                ("fallback_opts", "TYPE,SIZE,URL"),
+                ("url", &format!("http://{domain}")),
+            ])
+            .send())
+        .and_then(|response| response.error_for_status())
+        .map_err(|_| unavailable())?;
+    crate::local_profile::normalize_photo(response).map_err(|_| unavailable())
+}
+
+fn emoji_catalog() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("../assets/emoji/names.tsv").lines().filter_map(|line| line.split_once('\t'))
+}
+
+fn search_emojis(query: &str) -> Vec<(&'static str, &'static str)> {
+    let query = query.to_lowercase();
+    let words = query.split(|c: char| c.is_whitespace() || c == '_' || c == ':')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    emoji_catalog()
+        .filter(|(emoji, name)| {
+            if words.is_empty() || *emoji == query.trim() {
+                return true;
+            }
+            let name = name.to_lowercase();
+            words.iter().all(|word| name.contains(word))
+        })
+        .collect()
+}
+
+fn emoji_glyph(emoji: impl Into<SharedString>) -> Div {
+    div()
+        .when(cfg!(windows), |glyph| glyph.font_family("Segoe UI Emoji"))
+        .when(cfg!(target_os = "macos"), |glyph| glyph.font_family("Apple Color Emoji"))
+        .child(emoji.into())
+}
+
 pub(crate) fn badge(project: &Project, size: Rems, cx: &App) -> impl IntoElement {
     let color = project.identity.color.unwrap_or(colors(cx).muted);
-    let fallback = Icon::default()
+    let fallback = move || Icon::default()
         .path(LucideIcon::Folder.asset_path())
-        .size(size * 0.68);
+        .size(size * 0.68)
+        .into_any_element();
+    let photo_path = match &project.identity.icon {
+        Some(ProjectIcon::Photo(id)) => photo_path(project.id, *id).ok(),
+        None => cx.try_global::<GithubAvatars>()
+            .and_then(|avatars| avatars.0.get(&project.id))
+            .cloned(),
+        _ => None,
+    };
+    let tinted = photo_path.is_none() && !matches!(&project.identity.icon, Some(ProjectIcon::Emoji(_)));
+    let photo = |path| img(path)
+        .size_full()
+        .rounded(size * 0.25)
+        .object_fit(ObjectFit::Cover)
+        .with_fallback(fallback)
+        .into_any_element();
     let content = match &project.identity.icon {
         Some(ProjectIcon::Letters) => {
             let letters: String = project
@@ -195,7 +329,7 @@ pub(crate) fn badge(project: &Project, size: Rems, cx: &App) -> impl IntoElement
                 .child(letters)
                 .into_any_element()
         }
-        Some(ProjectIcon::Emoji(emoji)) => div().child(emoji.clone()).into_any_element(),
+        Some(ProjectIcon::Emoji(emoji)) => emoji_glyph(emoji.clone()).into_any_element(),
         Some(ProjectIcon::Glyph(index)) => Icon::default()
             .path(
                 GLYPHS
@@ -205,28 +339,7 @@ pub(crate) fn badge(project: &Project, size: Rems, cx: &App) -> impl IntoElement
             )
             .size(size * 0.68)
             .into_any_element(),
-        Some(ProjectIcon::Photo(photo)) => photo_path(project.id, *photo).ok().map_or_else(
-            || {
-                Icon::default()
-                    .path(LucideIcon::Folder.asset_path())
-                    .size(size * 0.68)
-                    .into_any_element()
-            },
-            |path| {
-                img(path)
-                    .size_full()
-                    .rounded(size * 0.25)
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(move || {
-                        Icon::default()
-                            .path(LucideIcon::Folder.asset_path())
-                            .size(size * 0.68)
-                            .into_any_element()
-                    })
-                    .into_any_element()
-            },
-        ),
-        None => fallback.into_any_element(),
+        Some(ProjectIcon::Photo(_)) | None => photo_path.map_or_else(fallback, photo),
     };
     div()
         .size(size)
@@ -236,7 +349,11 @@ pub(crate) fn badge(project: &Project, size: Rems, cx: &App) -> impl IntoElement
         .justify_center()
         .rounded_md()
         .overflow_hidden()
-        .bg(rgb(colors(cx).surface))
+        .bg(if tinted {
+            Hsla::from(rgb(color)).opacity(0.18)
+        } else {
+            rgb(colors(cx).surface).into()
+        })
         .text_color(rgb(color))
         .text_size(size * 0.64)
         .child(content)
@@ -286,22 +403,19 @@ impl Workspace {
             (_, true) => Mode::Avatar,
             _ => Mode::Letters,
         };
-        let color = project
-            .identity
-            .color
-            .map(|color| format!("#{color:06X}"))
-            .unwrap_or_default();
-        let emoji = match &project.identity.icon {
-            Some(ProjectIcon::Emoji(emoji)) => emoji.as_str(),
-            _ => "",
-        };
         for (input, value) in
             self.project_identity_inputs
                 .iter()
-                .zip([project.name.as_str(), &color, emoji])
+                .zip([project.name.as_str(), "", ""])
         {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
+        self.project_identity_inputs[1].update(cx, |input, cx| {
+            input.set_placeholder("example.com", window, cx);
+        });
+        self.project_identity_inputs[2].update(cx, |input, cx| {
+            input.set_placeholder(message!(Language::resolve(self.layout.language), "projectSearchEmoji"), window, cx);
+        });
         self.show_settings_page(SettingsPage::Projects, window, cx);
         let project = project.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -486,6 +600,86 @@ impl Workspace {
         }))
     }
 
+    fn project_emoji_picker(&self, project: &Project, cx: &Context<Self>) -> impl IntoElement {
+        const COLUMNS: usize = 8;
+        let language = Language::resolve(self.layout.language);
+        let query = self.project_identity_inputs[2].read(cx).value();
+        let matches = search_emojis(query.as_ref());
+        let empty = matches.is_empty();
+        let selected = match &project.identity.icon {
+            Some(ProjectIcon::Emoji(value)) => Some(value.clone()),
+            _ => None,
+        };
+        let checked = selected.clone();
+        let project_id = project.id;
+        let busy = self.project_identity.busy;
+        let workspace = cx.entity().downgrade();
+        let theme = colors(cx);
+        let hover = rgb(theme.border);
+        let grid = uniform_list(
+            "project-emoji-grid",
+            matches.len().div_ceil(COLUMNS),
+            move |range, _, _| {
+                range.map(|row| {
+                    let start = row * COLUMNS;
+                    let end = (start + COLUMNS).min(matches.len());
+                    div().flex().w_full().h_9().children(matches[start..end].iter().map(|&(emoji, name)| {
+                        let workspace = workspace.clone();
+                        div().flex_1().min_w_0().h_full().flex().justify_center().items_center()
+                            .child(action_button(SharedString::from(emoji))
+                                .ghost()
+                                .w_full()
+                                .h_full()
+                                .px_0()
+                                .cursor_pointer()
+                                .when(checked.as_deref() == Some(emoji), |button| button.bg(hover))
+                                .disabled(busy)
+                                .child(emoji_glyph(emoji).text_lg())
+                                .tooltip(name)
+                                .on_click(move |_, window, cx| {
+                                    let _ = workspace.update(cx, |this, cx| {
+                                        this.change_project_identity(
+                                            project_id, Change::Icon(Some(ProjectIcon::Emoji(emoji.into()))),
+                                            window, cx,
+                                        );
+                                    });
+                                }))
+                    })).children((end..start + COLUMNS).map(|_| div().flex_1().min_w_0()))
+                }).collect()
+            },
+        ).track_scroll(&self.project_identity.emoji_scroll).h(rems(15.75)).w_full();
+        let selected_name = selected.as_deref().and_then(|value| {
+            emoji_catalog().find_map(|(emoji, name)| (emoji == value).then_some(name))
+        });
+        div()
+            .flex().flex_col().gap_1().overflow_hidden().rounded_md()
+            .border_1().border_color(rgb(theme.border))
+            .child(div().p_2().child(
+                Input::new(&self.project_identity_inputs[2])
+                    .aria_label(message!(language, "projectSearchEmoji"))
+                    .prefix(Icon::default().path(LucideIcon::Search.asset_path()).small()),
+            ))
+            .when_else(empty, |picker| {
+                picker.child(div().h(rems(15.75)).flex().items_center().justify_center()
+                    .text_sm().text_color(rgb(theme.muted))
+                    .child(message!(language, "projectNoEmojis")))
+            }, |picker| {
+                picker.child(div().relative().w_full().pr(Scrollbar::width())
+                    // The grid handles the wheel first. Keep the settings page still at either edge.
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(grid)
+                    .child(div().absolute().right_0().top_0().bottom_0()
+                        .w(Scrollbar::width())
+                        .child(Scrollbar::vertical(&self.project_identity.emoji_scroll))))
+            })
+            .children(selected.map(|emoji| {
+                div().flex().items_center().gap_2().px_3().py_2()
+                    .border_t_1().border_color(rgb(theme.border))
+                    .child(emoji_glyph(emoji))
+                    .children(selected_name.map(|name| div().text_sm().child(name)))
+            }))
+    }
+
     fn project_identity_form(&self, project: &Project, cx: &Context<Self>) -> impl IntoElement {
         let l = Language::resolve(self.layout.language);
         let id = project.id;
@@ -502,7 +696,6 @@ impl Workspace {
                 .flex_col()
                 .gap_3()
         };
-        let divider = || div().border_b_1().border_color(rgb(colors(cx).border));
         let save = |button_id, label: String, change: Change| {
             action_button(button_id)
                 .outline()
@@ -520,6 +713,7 @@ impl Workspace {
         ];
         let colors_row = div()
             .flex()
+            .items_center()
             .flex_wrap()
             .gap_2()
             .child(save(
@@ -561,18 +755,30 @@ impl Workspace {
                     .items_start()
                     .gap_2()
                     .child(
-                        action_button("project-use-github-avatar")
-                            .primary()
-                            .w_full()
-                            .disabled(busy || self.project_identity.github != Some((id, true)))
-                            .label(message!(l, "projectUseGithubAvatar"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let project = github.clone();
-                                let job = cx.background_spawn(async move {
-                                    fetch_avatar(&project).map(|image| Some(Change::Photo(image)))
-                                });
-                                this.run_project_identity_change(id, job, window, cx);
-                            })),
+                        div().flex().flex_wrap().items_center().gap_2()
+                            .child(
+                                action_button("project-use-github-avatar")
+                                    .outline()
+                                    .disabled(busy || self.project_identity.github != Some((id, true)))
+                                    .label(message!(l, "projectUseGithubAvatar"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let project = github.clone();
+                                        let job = cx.background_spawn(async move {
+                                            fetch_avatar(&project).map(|image| Some(Change::Photo(image)))
+                                        });
+                                        this.run_project_identity_change(id, job, window, cx);
+                                    })),
+                            )
+                            .child(
+                                action_button("project-upload-photo")
+                                    .outline()
+                                    .disabled(busy)
+                                    .icon(Icon::default().path(LucideIcon::Image.asset_path()))
+                                    .label(message!(l, "projectChooseImage"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.import_project_photo(id, window, cx)
+                                    })),
+                            ),
                     )
                     .when(self.project_identity.github == Some((id, false)), |row| {
                         row.child(
@@ -583,70 +789,53 @@ impl Workspace {
                         )
                     })
                     .child(
-                        action_button("project-upload-photo")
-                            .outline()
-                            .disabled(busy)
-                            .label(message!(l, "projectChooseImage"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.import_project_photo(id, window, cx)
-                            })),
+                        div().flex().w_full().items_center().gap_2()
+                            .child(div().flex_1().min_w_0().child(
+                                Input::new(&self.project_identity_inputs[1])
+                                    .aria_label(message!(l, "projectFavicon")),
+                            ))
+                            .child(action_button("project-fetch-favicon")
+                                .outline()
+                                .disabled(busy)
+                                .icon(Icon::default().path(LucideIcon::Link.asset_path()))
+                                .label(message!(l, "projectFavicon"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let value = this.project_identity_inputs[1].read(cx).value().to_string();
+                                    let job = cx.background_spawn(async move {
+                                        fetch_favicon(&value).map(|image| Some(Change::Photo(image)))
+                                    });
+                                    this.run_project_identity_change(id, job, window, cx);
+                                }))),
                     )
                     .into_any_element()
             }
             Mode::Icon => div()
                 .flex()
-                .gap_2()
-                .children(GLYPHS.into_iter().enumerate().map(|(index, glyph)| {
-                    action_button(format!("project-glyph-{index}"))
-                        .outline()
-                        .disabled(busy)
-                        .icon(Icon::default().path(glyph.asset_path()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.change_project_identity(
-                                id,
-                                Change::Icon(Some(ProjectIcon::Glyph(index as u8))),
-                                window,
-                                cx,
-                            );
-                        }))
+                .flex_col()
+                .w_full()
+                .gap_1()
+                .children(GLYPH_ROWS.into_iter().map(|row| {
+                    div().flex().w_full().children(row.into_iter().map(|index| {
+                        let selected = project.identity.icon == Some(ProjectIcon::Glyph(index as u8));
+                        div().flex_1().min_w_0().flex().justify_center().child(
+                            action_button(("project-glyph", index))
+                                .ghost()
+                                .when(selected, |button| button.outline())
+                                .disabled(busy)
+                                .icon(Icon::default().path(GLYPHS[index].asset_path()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.change_project_identity(
+                                        id,
+                                        Change::Icon(Some(ProjectIcon::Glyph(index as u8))),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }))
                 }))
                 .into_any_element(),
-            Mode::Emoji => div()
-                .flex()
-                .gap_2()
-                .child(
-                    Input::new(&self.project_identity_inputs[2])
-                        .aria_label(message!(l, "projectIconEmoji")),
-                )
-                .child(
-                    action_button("project-save-emoji")
-                        .outline()
-                        .disabled(busy)
-                        .label(message!(l, "save"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let value = this.project_identity_inputs[2]
-                                .read(cx)
-                                .value()
-                                .trim()
-                                .to_owned();
-                            if value.chars().count() <= 8
-                                && !value.is_empty()
-                                && !value.chars().any(char::is_control)
-                            {
-                                this.change_project_identity(
-                                    id,
-                                    Change::Icon(Some(ProjectIcon::Emoji(value))),
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                this.project_identity.error =
-                                    Some(UiError::message("projectInvalidEmoji"));
-                                cx.notify();
-                            }
-                        })),
-                )
-                .into_any_element(),
+            Mode::Emoji => self.project_emoji_picker(project, cx).into_any_element(),
         };
         let hidden = project.hidden;
         div()
@@ -702,7 +891,6 @@ impl Workspace {
                                     })),
                             ),
                     )
-                    .child(divider())
                     .child(
                         div()
                             .flex()
@@ -718,46 +906,6 @@ impl Workspace {
                     )
                     .child(div().child(message!(l, "projectIconColor")))
                     .child(colors_row)
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div().w_32().child(
-                                    Input::new(&self.project_identity_inputs[1])
-                                        .aria_label(message!(l, "projectCustomColor")),
-                                ),
-                            )
-                            .child(
-                                action_button("project-save-color")
-                                    .outline()
-                                    .disabled(busy)
-                                    .label(message!(l, "projectCustomColor"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let value = this.project_identity_inputs[1]
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .trim_start_matches('#')
-                                            .to_owned();
-                                        if let Some(color) = u32::from_str_radix(&value, 16)
-                                            .ok()
-                                            .filter(|_| value.len() == 6)
-                                        {
-                                            this.change_project_identity(
-                                                id,
-                                                Change::Color(Some(color)),
-                                                window,
-                                                cx,
-                                            );
-                                        } else {
-                                            this.project_identity.error =
-                                                Some(UiError::message("projectInvalidColor"));
-                                            cx.notify();
-                                        }
-                                    })),
-                            ),
-                    )
                     .child(
                         TabBar::new("project-icon-tabs")
                             .underline()
@@ -814,7 +962,16 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::github_owner;
+    use super::{github_owner, search_emojis};
+
+    #[test]
+    fn emoji_search_matches_names_shortcodes_and_complete_sequences() {
+        assert_eq!(search_emojis("")[0].0, "😀");
+        assert!(search_emojis(":GRINNING_FACE:").iter().any(|(emoji, _)| *emoji == "😀"));
+        assert!(search_emojis("woman technologist").iter().any(|(emoji, _)| *emoji == "👩‍💻"));
+        assert_eq!(search_emojis("👩‍💻"), vec![("👩‍💻", "woman technologist")]);
+        assert!(search_emojis("no matching emoji for this search").is_empty());
+    }
 
     #[test]
     fn only_github_repository_remotes_supply_an_avatar_owner() {

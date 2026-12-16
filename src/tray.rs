@@ -12,17 +12,19 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, WAIT_OBJECT_0},
+    Foundation::{HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM},
     System::LibraryLoader::GetModuleHandleW,
     System::Threading::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
     },
     UI::{
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LoadImageW, SM_CXICON,
             SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_SHOW, SendMessageW, ShowWindowAsync,
-            WM_SETICON,
+            HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDC_HAND, LoadCursorW,
+            SetCursor, WM_NCDESTROY, WM_SETCURSOR, WM_SETICON,
         },
     },
 };
@@ -68,6 +70,10 @@ pub(crate) fn request_activation() {
 }
 
 pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    if let Some(hwnd) = hwnd(window) {
+        // The HWND belongs to this UI thread and the subclass holds no Rust state.
+        unsafe { SetWindowSubclass(hwnd, Some(caption_cursor), 0, 0) };
+    }
     let selection = crate::app_icon::selected(workspace.read(cx).layout.app_icon);
     apply_app_icon(selection, window, cx);
     let name = activation_name();
@@ -120,6 +126,30 @@ pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &m
         })
         .detach();
     });
+}
+
+// GPUI registers the caption buttons as native hit-test regions. Override
+// only their cursor so Windows still handles clicks, resizing, and Snap Layouts.
+unsafe extern "system" fn caption_cursor(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        unsafe { RemoveWindowSubclass(hwnd, Some(caption_cursor), subclass) };
+    } else if message == WM_SETCURSOR
+        && matches!(lparam as u16 as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE)
+    {
+        let hand = unsafe { LoadCursorW(ptr::null_mut(), IDC_HAND) };
+        if !hand.is_null() {
+            unsafe { SetCursor(hand) };
+            return 1;
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
 fn build_icon(

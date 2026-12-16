@@ -35,7 +35,7 @@ fn project_discovery_returns_stable_ids_without_local_paths() -> Result<(), Box<
         "selected_project": backend,
         "projects": {(backend.to_string()): {
             "chats": {
-                (chat.to_string()): {"account": "sender", "enabled": true, "worktree": worktree},
+                (chat.to_string()): {"account": "sender", "enabled": true, "worktree": worktree, "thread": "current"},
                 (peer.to_string()): {"account": "peer", "enabled": true, "worktree": worktree}
             },
             "tabs": []
@@ -221,7 +221,7 @@ fn copilot_mcp_reports_live_session_tokens_without_account_limits()
 }
 
 #[test]
-fn project_delegation_requires_the_exact_cross_project_chat() -> Result<(), Box<dyn std::error::Error>> {
+fn project_delegation_reaches_the_exact_chat_with_the_same_account() -> Result<(), Box<dyn std::error::Error>> {
     check_delegation("codex", true)
 }
 
@@ -272,7 +272,7 @@ fn check_delegation(sender_provider: &str, project_scope: bool) -> Result<(), Bo
         fs::write(data.join("project-sessions.json"), json!({
             "projects": {
                 (source_project.to_string()): {"chats": {
-                    (source_chat.to_string()): {"account": "sender", "enabled": true},
+                    (source_chat.to_string()): {"account": "receiver", "enabled": true},
                     (other_chat.to_string()): {"account": "receiver", "enabled": true}
                 }, "tabs": []},
                 (peer_project.to_string()): {"chats": {
@@ -291,7 +291,11 @@ fn check_delegation(sender_provider: &str, project_scope: bool) -> Result<(), Bo
     fs::write(&token, "fixture")?;
     fs::write(receiver.join("active-thread"), "current")?;
     fs::write(
-        receiver.join("angelos-live.json"),
+        if project_scope {
+            receiver.join(format!("angelos-live-{peer_chat}.json"))
+        } else {
+            receiver.join("angelos-live.json")
+        },
         json!({
             "address":format!("ws://{}",listener.local_addr()?), "token_file":token,
             "checkout":{"root":root,"git_dir":root.join(".git")},
@@ -361,7 +365,7 @@ fn check_delegation(sender_provider: &str, project_scope: bool) -> Result<(), Bo
         .args(["agent", "serve"])
         .env("LOCALAPPDATA", fixture.path())
         .env("XDG_DATA_HOME", fixture.path())
-        .env("ANGELOS_AGENT", sender)
+        .env("ANGELOS_AGENT", if project_scope { &receiver } else { &sender })
         .env("ANGELOS_PROJECT_CHAT", if project_scope { source_chat.to_string() } else { String::new() })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -381,43 +385,52 @@ fn check_delegation(sender_provider: &str, project_scope: bool) -> Result<(), Bo
     };
     let usage = call("get_usage", json!({}));
     let own = &usage["profiles"][0];
-    assert_eq!(own["agent"], "sender");
-    assert_eq!(own["is_self"], true);
-    assert!(own["limits"].is_null());
-    let usage_supported = matches!(
-        sender_provider,
-        "codex" | "grok-build" | "github-copilot" | "opencode"
-    );
-    assert_eq!(own["usage_supported"], usage_supported, "{own}");
-    if usage_supported {
-        assert_eq!(
-            own["refresh_failed"],
-            matches!(sender_provider, "codex" | "grok-build")
+    if project_scope {
+        assert_eq!(own["agent"], "receiver");
+        assert_eq!(own["is_self"], true);
+        assert_eq!(own["session_open"], true);
+        assert!(own["thread_id"].is_null(), "must not return the sibling chat");
+        assert!(own["conversation_tokens"].is_null());
+        assert_eq!(own["limits"]["groups"][0]["windows"][0]["remaining_percent"], 72);
+    } else {
+        assert_eq!(own["agent"], "sender");
+        assert_eq!(own["is_self"], true);
+        assert!(own["limits"].is_null());
+        let usage_supported = matches!(
+            sender_provider,
+            "codex" | "grok-build" | "github-copilot" | "opencode"
         );
-    } else {
-        assert!(own["unavailable_reason"].is_string());
+        assert_eq!(own["usage_supported"], usage_supported, "{own}");
+        if usage_supported {
+            assert_eq!(
+                own["refresh_failed"],
+                matches!(sender_provider, "codex" | "grok-build")
+            );
+        } else {
+            assert!(own["unavailable_reason"].is_string());
+        }
+        assert_eq!(usage["profiles"][2]["usage_supported"], false);
+        let other = &usage["profiles"][1];
+        assert_eq!(other["agent"], "receiver");
+        if switched_during_refresh {
+            assert_eq!(other["thread_id"], "switched");
+            assert!(other["conversation_tokens"].is_null());
+            fs::write(active_thread, "current")?;
+        } else {
+            assert_eq!(other["thread_id"], "current");
+            assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
+        }
+        assert_eq!(other["limits"]["stale"], false);
+        assert_eq!(
+            other["limits"]["groups"][0]["windows"][0]["remaining_percent"],
+            72
+        );
+        assert_eq!(
+            other["limits"]["groups"][0]["windows"][1]["duration_minutes"],
+            10080
+        );
+        assert_eq!(other["limits"]["groups"][1]["limit_id"], "other");
     }
-    assert_eq!(usage["profiles"][2]["usage_supported"], false);
-    let other = &usage["profiles"][1];
-    assert_eq!(other["agent"], "receiver");
-    if switched_during_refresh {
-        assert_eq!(other["thread_id"], "switched");
-        assert!(other["conversation_tokens"].is_null());
-        fs::write(active_thread, "current")?;
-    } else {
-        assert_eq!(other["thread_id"], "current");
-        assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
-    }
-    assert_eq!(other["limits"]["stale"], false);
-    assert_eq!(
-        other["limits"]["groups"][0]["windows"][0]["remaining_percent"],
-        72
-    );
-    assert_eq!(
-        other["limits"]["groups"][0]["windows"][1]["duration_minutes"],
-        10080
-    );
-    assert_eq!(other["limits"]["groups"][1]["limit_id"], "other");
     let own = call("get_usage", json!({"scope":"self","refresh":false}));
     assert_eq!(own["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(own["profiles"][0]["is_self"], true);
@@ -426,6 +439,7 @@ fn check_delegation(sender_provider: &str, project_scope: bool) -> Result<(), Bo
         assert_eq!(agents.as_array().unwrap().len(), 2);
         assert!(agents.as_array().unwrap().iter().all(|row| row["project_id"] == json!(source_project)));
         assert_eq!(call("send_to_agent", json!({"agent": "receiver", "message": "ping"}))["isError"], true);
+        assert_eq!(call("send_to_agent", json!({"chat_id": source_chat, "message": "ping"}))["isError"], true);
         let target = call("get_agent", json!({"chat_id": peer_chat}));
         assert_eq!(target["available"], true, "{target}");
         assert_eq!(target["project_id"], json!(peer_project));
@@ -447,7 +461,40 @@ fn check_delegation(sender_provider: &str, project_scope: bool) -> Result<(), Bo
         args["thread_id"] = json!("old");
         assert_eq!(call(tool, args.clone())["isError"], true);
         args["thread_id"] = thread.clone();
+        let desktop = if project_scope && tool == "send_to_agent" {
+            let endpoint = receiver.join(format!("angelos-live-{peer_chat}.json"));
+            let saved_endpoint = fs::read(&endpoint)?;
+            fs::remove_file(&endpoint)?;
+            assert_eq!(call(tool, args.clone())["isError"], true);
+            args["open_if_closed"] = json!(true);
+            // Stand in for the desktop. Publish the endpoint only after the MCP requests activation.
+            let inbox = data.join("chat-open-requests");
+            Some(std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    let request = fs::read_dir(&inbox).into_iter().flatten()
+                        .filter_map(Result::ok)
+                        .find_map(|entry| fs::read(entry.path().join("request.json")).ok());
+                    if let Some(request) = request {
+                        let request: Value = serde_json::from_slice(&request).unwrap();
+                        assert_eq!(request["project"], json!(peer_project));
+                        assert_eq!(request["chat"], json!(peer_chat));
+                        assert_eq!(request["account"], "receiver");
+                        fs::write(endpoint, saved_endpoint).unwrap();
+                        break;
+                    }
+                    assert!(std::time::Instant::now() < deadline, "no activation request");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }))
+        } else {
+            None
+        };
         let mut result = call(tool, args);
+        if let Some(desktop) = desktop {
+            desktop.join().unwrap();
+            assert_eq!(fs::read_dir(data.join("chat-open-requests"))?.count(), 0);
+        }
         for _ in 0..100 {
             if result.get("delegation_id").is_none() || result["status"] == "completed" {
                 break;

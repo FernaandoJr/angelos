@@ -42,7 +42,7 @@ pub fn serve() -> io::Result<()> {
                 {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"send_to_agent","description":"Send a task to another Angelos agent using its configured provider account and wait for its response.","inputSchema":{
                     "type":"object",
-                    "properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
+                    "properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"open_if_closed":{"type":"boolean","default":false,"description":"With chat_id, start or resume the destination in the background if needed."},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
                     "required":["message"]
                 }}
             ]});
@@ -223,7 +223,7 @@ fn queue_delegation(
     }
 
     let body = argument(params, "message")?.to_owned();
-    let (source, agent, destination, route) = resolve_destination(params)?;
+    let (source, agent, destination, route) = resolve_destination(params, false)?;
     let thread = destination.conversation().to_owned();
     let trace = uuid::Uuid::new_v4().to_string();
     let mut control = DelegationControl::new();
@@ -365,6 +365,17 @@ pub(crate) fn capture_target_in(
         .capture(&agent.home)
 }
 
+fn capture_project_target(
+    agent: &crate::accounts::Account,
+    chat: uuid::Uuid,
+) -> io::Result<Box<dyn DelegationTarget>> {
+    crate::provider::registry()
+        .require(&agent.provider, Capability::Delegation)?
+        .delegation()
+        .ok_or_else(|| io::Error::other("Delegação indisponível."))?
+        .capture_project(&agent.home, chat)
+}
+
 #[derive(Clone)]
 struct ProjectRoute {
     data: std::path::PathBuf,
@@ -421,6 +432,7 @@ fn caller_chat(state: &crate::project_sessions::ProjectSessions, caller: &crate:
 
 fn resolve_destination(
     params: &Value,
+    open_if_closed: bool,
 ) -> io::Result<(crate::accounts::Account, String, Box<dyn DelegationTarget>, Option<ProjectRoute>)> {
     let (sender, mut agents) = participants()?;
     agents.push(sender.clone());
@@ -447,14 +459,41 @@ fn resolve_destination(
         if candidates.next().is_some() {
             return Err(io::Error::other("More than one chat matches. Specify chat_id."));
         }
-        if caller.is_some_and(|(_, sender_id)| sender_id == id) || account.id == sender.id {
-            return Err(io::Error::other("The destination uses the caller's provider account."));
+        if caller.is_some_and(|(_, sender_id)| sender_id == id)
+            || (caller.is_none() && account.id == sender.id)
+        {
+            return Err(io::Error::other("The destination is the caller."));
         }
         let project = crate::projects::list()?.into_iter().find(|project| project.id == project_id)
             .ok_or_else(|| io::Error::other("The destination project is unavailable."))?;
-        let worktree = chat.worktree.ok_or_else(|| io::Error::other("Open the destination project chat first."))?;
-        let path = project_checkout(&project, &data, worktree)?;
-        let target = capture_target(account)?;
+        let capture = || {
+            let state = crate::project_sessions::ProjectSessions::load(&data)?;
+            let binding = state.projects.get(&project_id)
+                .and_then(|session| session.chats.get(&id))
+                .filter(|binding| binding.enabled && binding.account == account.id)
+                .ok_or_else(|| io::Error::other("The destination project chat changed."))?;
+            Ok::<_, io::Error>(binding.worktree.map(|worktree| {
+                project_checkout(&project, &data, worktree).map(|path| (worktree, path))
+            }).transpose()?.and_then(|(worktree, path)| {
+                capture_project_target(account, id).ok().map(|target| (worktree, path, target))
+            }))
+        };
+        let (worktree, path, target) = if open_if_closed {
+            match capture()? {
+                Some(destination) => destination,
+                None => {
+                    if expected.zip(chat.thread.as_deref()).is_some_and(|(expected, saved)| expected != saved) {
+                        return Err(io::Error::other("The saved destination conversation changed. List agents again."));
+                    }
+                    crate::provider::registry().require(&account.provider, Capability::Delegation)?;
+                    wait_for_project_chat(&data, project_id, id, &account.id, capture)?
+                }
+            }
+        } else {
+            let worktree = chat.worktree.ok_or_else(|| io::Error::other("Open the destination project chat first."))?;
+            let path = project_checkout(&project, &data, worktree)?;
+            (worktree, path, capture_project_target(account, id)?)
+        };
         target.check_workspace(id, &path)?;
         target.check_conversation(expected)?;
         let route = ProjectRoute {
@@ -504,6 +543,8 @@ fn get_usage(params: &Value) -> io::Result<String> {
     };
     let (sender, others) = participants()?;
     let sender_id = sender.id.clone();
+    let project_sessions = crate::project_sessions::ProjectSessions::load(&crate::platform::data_dir()?)?;
+    let sender_chat = caller_chat(&project_sessions, &sender)?.map(|(_, chat)| chat);
     let agents = std::iter::once(sender).chain(others.into_iter().filter(|_| !own_only));
     let rows: Vec<_> = agents
         .map(|agent| {
@@ -523,7 +564,15 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     "unavailable_reason": unavailable.to_string(),
                 });
             };
-            let mut thread = source.usage_conversation(&agent.home);
+            let conversation = || {
+                if agent.id == sender_id && agent.provider == crate::provider::ProviderId::CODEX
+                    && let Some(chat) = sender_chat
+                {
+                    return crate::live::project_usage_thread(&agent.home, chat);
+                }
+                source.usage_conversation(&agent.home)
+            };
+            let mut thread = conversation();
             let mut session_open = thread.is_some() || source.session_open(&agent.home);
             let mut snapshot = usage::read(&agent.home, thread.as_deref());
             let mut refresh_failed = false;
@@ -539,7 +588,7 @@ fn get_usage(params: &Value) -> io::Result<String> {
                     source.refresh_closed_profile(&agent.home, true)
                 };
                 refresh_failed = result.is_err();
-                thread = source.usage_conversation(&agent.home);
+                thread = conversation();
                 session_open = thread.is_some() || source.session_open(&agent.home);
                 snapshot = usage::read(&agent.home, thread.as_deref());
             }
@@ -684,7 +733,16 @@ fn invoke(params: &Value) -> io::Result<String> {
         }
         Some("send_to_agent") => {
             let body = argument(params, "message")?;
-            let (sender, agent, destination, route) = resolve_destination(params)?;
+            let open = match params["arguments"].get("open_if_closed") {
+                Some(value) => value.as_bool().ok_or_else(|| io::Error::new(
+                    io::ErrorKind::InvalidInput, "open_if_closed must be a boolean.",
+                ))?,
+                None => false,
+            };
+            if open && optional_uuid(params, "chat_id")?.is_none() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "open_if_closed requires chat_id."));
+            }
+            let (sender, agent, destination, route) = resolve_destination(params, open)?;
             let thread = destination.conversation().to_owned();
             let mut control = DelegationControl::new();
             control.1 = route;
@@ -732,7 +790,7 @@ fn project_agents(project_id: Option<uuid::Uuid>) -> io::Result<Vec<Value>> {
             let target = (|| {
                 let worktree = chat.worktree.ok_or_else(|| io::Error::other("Open the project chat first."))?;
                 let path = project_checkout(project, &data, worktree)?;
-                let target = capture_target(account)?;
+                let target = capture_project_target(account, *chat_id)?;
                 target.check_workspace(*chat_id, &path)?;
                 let context = target.context()?;
                 Ok::<_, io::Error>(context)
@@ -751,9 +809,70 @@ fn project_agents(project_id: Option<uuid::Uuid>) -> io::Result<Vec<Value>> {
                 "can_use_angelos_mcp": crate::provider::registry()
                     .supports(&account.provider, Capability::McpTools),
                 "available": target.is_ok(),
+                "can_open_for_delegation": crate::provider::registry()
+                    .supports(&account.provider, Capability::Delegation),
                 "unavailable_reason": target.err().map(|error| error.to_string()),
             }));
         }
     }
     Ok(rows)
+}
+
+
+const CHAT_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct ChatOpenRequest {
+    pub project: uuid::Uuid,
+    pub chat: uuid::Uuid,
+    pub account: crate::accounts::AccountId,
+}
+
+fn wait_for_project_chat<T>(
+    data: &std::path::Path,
+    project: uuid::Uuid,
+    chat: uuid::Uuid,
+    account: &crate::accounts::AccountId,
+    capture: impl Fn() -> io::Result<Option<T>>,
+) -> io::Result<T> {
+    let directory = data.join("chat-open-requests");
+    std::fs::create_dir_all(&directory)?;
+    let request = tempfile::tempdir_in(directory)?;
+    let mut payload = tempfile::NamedTempFile::new_in(request.path())?;
+    serde_json::to_writer(&mut payload, &ChatOpenRequest { project, chat, account: account.clone() })?;
+    payload.persist(request.path().join("request.json"))?;
+    diagnostics::event("mcp.chat.open_requested", json!({"project":project, "chat":chat}));
+    let deadline = std::time::Instant::now() + CHAT_OPEN_TIMEOUT;
+    while std::time::Instant::now() < deadline {
+        if let Some(destination) = capture()? {
+            return Ok(destination);
+        }
+        match std::fs::read_to_string(request.path().join("failure")) {
+            Ok(error) => return Err(io::Error::other(error)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, "The destination chat did not become ready. Check that the Angelos desktop is running and the provider is signed in."))
+}
+
+pub(crate) fn pending_chat_opens(data: &std::path::Path) -> Vec<(std::path::PathBuf, ChatOpenRequest)> {
+    let Ok(entries) = std::fs::read_dir(data.join("chat-open-requests")) else {
+        return Vec::new();
+    };
+    entries.filter_map(|entry| {
+        let directory = entry.ok()?.path();
+        let request = directory.join("request.json");
+        let age = request.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+        if age >= CHAT_OPEN_TIMEOUT {
+            // A terminated MCP process may leave its temporary request behind.
+            let _ = std::fs::remove_file(request);
+            let _ = std::fs::remove_file(directory.join("failure"));
+            let _ = std::fs::remove_dir(directory);
+            return None;
+        }
+        let bytes = std::fs::read(request).ok()?;
+        Some((directory, serde_json::from_slice(&bytes).ok()?))
+    }).collect()
 }

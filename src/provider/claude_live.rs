@@ -377,7 +377,7 @@ fn active_dir(home: &Path) -> io::Result<PathBuf> {
 pub(super) struct ClaudeActivity;
 
 impl ActivityFeed for ClaudeActivity {
-    fn stamp(&self, home: &Path) -> io::Result<SystemTime> {
+    fn stamp(&self, home: &Path, _chat: uuid::Uuid) -> io::Result<SystemTime> {
         let dir = active_dir(home)?;
         let lock = snapshot_lock(&dir)?;
         lock.lock_shared()?;
@@ -386,7 +386,7 @@ impl ActivityFeed for ClaudeActivity {
         result
     }
 
-    fn load(&self, home: &Path) -> io::Result<Timeline> {
+    fn load(&self, home: &Path, _chat: uuid::Uuid) -> io::Result<Timeline> {
         let dir = active_dir(home)?;
         let lock = snapshot_lock(&dir)?;
         lock.lock_shared()?;
@@ -395,7 +395,7 @@ impl ActivityFeed for ClaudeActivity {
         Ok(result?.timeline())
     }
 
-    fn load_older(&self, _home: &Path, _conversation: &str, _cursor: &str) -> io::Result<Timeline> {
+    fn load_older(&self, _home: &Path, _chat: uuid::Uuid, _conversation: &str, _cursor: &str) -> io::Result<Timeline> {
         Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "claudeNoOlderActivity"))
     }
 }

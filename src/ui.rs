@@ -1,7 +1,7 @@
 use crate::i18n::{Language, message};
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
-    Disableable, Icon, Selectable, Sizable, TitleBar, WindowExt,
+    Disableable, FocusableExt, Icon, Selectable, Sizable, TitleBar, WindowExt,
     accordion::Accordion,
     button::{Button, ButtonCustomVariant, ButtonVariants},
     form::{Form, field, v_form},
@@ -23,7 +23,7 @@ use crate::settings::SettingsPage;
 use crate::updates::{UpdateCheck, UpdateCheckSource};
 use crate::workspace::{
     AgentState, CloseTab, CreateWorkspace, ExpandTerminal, FindTerminal, FocusOtherTerminal,
-    Inspector, NextWorkspace, PreviousWorkspace, SearchAgents, ShowAccounts, SplitDirection,
+    NextWorkspace, PreviousWorkspace, SearchAgents, ShowAccounts, SplitDirection,
     SplitTerminalDown, SplitTerminalRight, Tab, ToggleSidebar, Workspace,
 };
 
@@ -656,6 +656,8 @@ impl Workspace {
         let menu_project = project.clone();
         let target = cx.weak_entity();
         let name = SharedString::from(project.name.clone());
+        let expanded = self.expanded_projects.contains(&id);
+        let palette = colors(cx);
         let mut font = window.text_style().font();
         font.weight = FontWeight::SEMIBOLD;
         let title_run = TextRun {
@@ -666,8 +668,12 @@ impl Workspace {
             underline: None,
             strikethrough: None,
         };
-        let title_width = crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.) - 115.)
-            .to_pixels(window.rem_size());
+        let card_inset = spacing::SIDEBAR_INSET * 0.5;
+        let icon_size = rems(1.5);
+        let title_width = (crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.) - 115.)
+            - card_inset * 2.)
+            .to_pixels(window.rem_size())
+            - (icon_size - rems(1.)).to_pixels(window.rem_size());
         let truncated = window
             .text_system()
             .shape_line(
@@ -678,27 +684,24 @@ impl Workspace {
             )
             .width
             > title_width;
-        let expanded = self.expanded_projects.contains(&id);
-        let accounts: Vec<_> = self
-            .accounts
-            .iter()
-            .map(|account| {
-                let enabled = self
-                    .project_sessions
-                    .as_ref()
-                    .and_then(|sessions| sessions.projects.get(&id))
-                    .is_some_and(|session| {
-                        session.account_fully_enabled(&account.id)
-                    });
-                (account.id.clone(), account.name.clone(), enabled)
-            })
-            .collect();
+        let no_accounts = self.accounts.is_empty();
 
         div()
-            .mb_1()
+            .id(SharedString::from(format!("project-card-{id}")))
+            .mb_2()
+            .w_full()
+            .flex()
+            .flex_col()
+            .p(card_inset)
+            .rounded(rems(0.625))
+            .hover(move |style| style.bg(rgb(palette.hover)))
+            .when(expanded || self.selected_project == Some(id), |card| card.bg(rgb(palette.hover)))
             .child(
-                ListItem::new(SharedString::from(format!("project-{id}")))
-                    .accessibility_label(name.clone())
+                div().id(SharedString::from(format!("project-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .aria_label(name.clone())
                     .when(truncated, |row| {
                         row.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     })
@@ -707,16 +710,14 @@ impl Workspace {
                     .px(spacing::SIDEBAR_INSET)
                     .text_sm()
                     .rounded(rems(0.625))
-                    .when(self.selected_project == Some(id), |row| {
-                        row.bg(rgb(colors(cx).surface))
-                    })
                     .child(
                         div()
                             .flex()
+                            .flex_1()
                             .items_center()
                             .min_w_0()
                             .gap_1p5()
-                            .child(crate::project_identity::badge(project, rems(1.), cx))
+                            .child(crate::project_identity::badge(project, icon_size, cx))
                             .child(
                                 div()
                                     .min_w_0()
@@ -733,13 +734,13 @@ impl Workspace {
                             cx.notify();
                         }
                     }))
-                    .suffix(move |_, cx| {
+                    .child({
                         let controls = target.clone();
                         let disclosure = disclosure_project.clone();
                         let settings = menu_project.clone();
                         let menu_target = controls.clone();
                         let membership_target = controls.clone();
-                        let accounts = accounts.clone();
+                        let project_name = menu_project.name.clone();
                         div()
                             .id(SharedString::from(format!("project-actions-{id}")))
                             .flex()
@@ -970,34 +971,12 @@ impl Workspace {
                                 )
                                 .custom(ButtonCustomVariant::new(cx))
                                 .xsmall()
-                                .disabled(accounts.is_empty())
-                                .dropdown_menu_with_anchor(
-                                    Anchor::TopRight,
-                                    move |menu, _, _| {
-                                        accounts.iter().fold(
-                                            menu,
-                                            |menu, (account, label, enabled)| {
-                                                let account = account.clone();
-                                                let target = membership_target.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new(label.clone())
-                                                        .checked(*enabled)
-                                                        .on_click(move |_, window, cx| {
-                                                            let _ =
-                                                                target.update(cx, |this, cx| {
-                                                                    this.toggle_project_account(
-                                                                        id,
-                                                                        account.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                });
-                                                        }),
-                                                )
-                                            },
-                                        )
-                                    },
-                                ),
+                                .disabled(no_accounts)
+                                .on_click(move |_, window, cx| {
+                                    let _ = membership_target.update(cx, |this, cx| {
+                                        this.open_project_accounts_dialog(id, project_name.clone(), window, cx);
+                                    });
+                                }),
                             )
                     }),
             )
@@ -1010,7 +989,7 @@ impl Workspace {
                     .flat_map(|session| session.chats.keys().copied())
                     .filter_map(|chat| Some((chat, self.project_chat_account(id, chat)?)))
                     .collect();
-                let guide = rgb(colors(cx).border);
+                let guide = rgb(palette.border);
                 row.child(
                     div()
                         .ml(spacing::SIDEBAR_INDENT)
@@ -1058,7 +1037,6 @@ impl Workspace {
             .collect();
         worktrees.sort_by(|(_, left), (_, right)| left.cmp(right));
         let selected = self.active == Some(Tab::ProjectChat { project, chat });
-        let activity_available = crate::provider::registry().supports(&account.provider, crate::provider::Capability::Activity);
         let target = cx.weak_entity();
         ListItem::new(SharedString::from(format!("project-chat-{chat}")))
             .cursor_pointer()
@@ -1084,7 +1062,6 @@ impl Workspace {
                         crate::i18n::message!(language, "workspaceActions"),
                     ).custom(ButtonCustomVariant::new(cx)).xsmall()
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                            let activity = target.clone();
                             let private = target.clone();
                             let move_to = target.clone();
                             let new_chat = target.clone();
@@ -1094,21 +1071,34 @@ impl Workspace {
                                 .on_click(move |_, window, cx| {
                                     let _ = private.update(cx, |this, cx| this.move_project_chat(project, chat, chat, window, cx));
                                 }));
-                            let menu = if activity_available {
-                                menu.item(PopupMenuItem::new(crate::i18n::message!(language, "activity")).on_click(move |_, window, cx| {
-                                    let _ = activity.update(cx, |this, cx| {
-                                        this.open_project_chat(project, chat, window, cx);
-                                        if let Some(id) = this.project_chat_account(project, chat).map(|account| account.id.clone()) {
-                                            this.toggle_inspector(&id, Inspector::Activity, window, cx);
-                                        }
-                                    });
-                                }))
-                            } else {
+                            let menu = if worktrees.is_empty() {
                                 menu
+                            } else {
+                                menu.submenu(crate::i18n::message!(language, "projectChatMoveWorktree"), window, cx, move |menu, _, _| {
+                                    destinations.iter().fold(menu, |menu, (id, label)| {
+                                        let id = *id;
+                                        let target = move_to.clone();
+                                        menu.item(PopupMenuItem::new(label.clone()).checked(bound == Some(id))
+                                            .on_click(move |_, window, cx| {
+                                                let _ = target.update(cx, |this, cx| this.move_project_chat(project, chat, id, window, cx));
+                                            }))
+                                    })
+                                }).submenu(crate::i18n::message!(language, "projectChatNewInWorktree"), window, cx, {
+                                    let worktrees = worktrees.clone();
+                                    move |menu, _, _| {
+                                        worktrees.iter().fold(menu, |menu, (id, label)| {
+                                            let id = *id;
+                                            let target = new_chat.clone();
+                                            menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
+                                                let _ = target.update(cx, |this, cx| this.new_chat_in_worktree(project, chat, id, window, cx));
+                                            }))
+                                        })
+                                    }
+                                })
                             };
                             let hide = target.clone();
                             let remove = target.clone();
-                            let menu = menu.separator()
+                            menu.separator()
                                 .item(PopupMenuItem::new(message!(language, "hideFromSidebar"))
                                     .icon(Icon::default().path(LucideIcon::EyeOff.asset_path()))
                                     .on_click(move |_, window, cx| {
@@ -1118,31 +1108,7 @@ impl Workspace {
                                     .icon(Icon::default().path(LucideIcon::Trash2.asset_path()))
                                     .on_click(move |_, window, cx| {
                                         let _ = remove.update(cx, |this, cx| this.confirm_remove_project_chat(project, chat, window, cx));
-                                    }));
-                            if worktrees.is_empty() {
-                                return menu;
-                            }
-                            menu.submenu(crate::i18n::message!(language, "projectChatMoveWorktree"), window, cx, move |menu, _, _| {
-                                destinations.iter().fold(menu, |menu, (id, label)| {
-                                    let id = *id;
-                                    let target = move_to.clone();
-                                    menu.item(PopupMenuItem::new(label.clone()).checked(bound == Some(id))
-                                        .on_click(move |_, window, cx| {
-                                            let _ = target.update(cx, |this, cx| this.move_project_chat(project, chat, id, window, cx));
-                                        }))
-                                })
-                            }).submenu(crate::i18n::message!(language, "projectChatNewInWorktree"), window, cx, {
-                                let worktrees = worktrees.clone();
-                                move |menu, _, _| {
-                                    worktrees.iter().fold(menu, |menu, (id, label)| {
-                                        let id = *id;
-                                        let target = new_chat.clone();
-                                        menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
-                                            let _ = target.update(cx, |this, cx| this.new_chat_in_worktree(project, chat, id, window, cx));
-                                        }))
-                                    })
-                                }
-                            })
+                                    }))
                         }))
             })
     }
@@ -1172,7 +1138,7 @@ impl Workspace {
             .items_center()
             .gap_1()
             .pr_2()
-            .pt(crate::theme::ui_rem(4.))
+            .py(px(4.))
             .bg(rgb(colors(cx).chrome))
             .children(self.visible_tabs().filter_map(|tab| {
                 let (id, name, account) = match tab {
@@ -1260,8 +1226,9 @@ impl Workspace {
                         })
                         .cursor_pointer()
                         .flex_shrink_0()
-                        .h(rems(1.875))
-                        .p(spacing::CONTROL_INSET)
+                        .h(px(26.))
+                        .px(spacing::CONTROL_INSET)
+                        .py_0()
                         .rounded_md()
                         .text_sm()
                         .line_height(rems(1.25))
@@ -1589,27 +1556,24 @@ impl Workspace {
                 .into_any_element(),
             _ => message(cx, crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
         };
-        let inspector = self.inspector.zip(self.project_chat_account(project, chat));
+        let inspector = self.inspector.and(self.project_chat_account(project, chat));
         div().size_full().min_h_0().flex().overflow_hidden()
             .child(div().flex_1().min_w_0().overflow_hidden().child(content))
-            .when_some(inspector, |view, (pane, account)| view.child(self.inspector_view(&account.id, pane, cx)))
+            .when_some(inspector, |view, account| view.child(self.inspector_view(chat, &account.id, cx)))
     }
 
     fn inspector_view(
         &self,
+        chat: uuid::Uuid,
         id: &AccountId,
-        pane: Inspector,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        let details = self.details.get(id);
+        let details = self.details.get(&chat);
         let timeline = details.and_then(|details| details.timeline.as_ref());
         let refresh_id = id.clone();
         let older_id = id.clone();
-        let title = match pane {
-            Inspector::History => crate::i18n::message!(language, "conversationHistoryTitle"),
-            Inspector::Activity => crate::i18n::message!(language, "receivedDelegations"),
-        };
+        let title = crate::i18n::message!(language, "conversationHistoryTitle");
         div()
             .w(crate::theme::ui_rem(306.))
             .max_w(relative(0.48))
@@ -1640,13 +1604,11 @@ impl Workspace {
                         )),
                     ),
             )
-            .when(pane == Inspector::History, |panel| {
-                panel.child(crate::usage_ui::conversation_tokens(
-                    cx,
-                    crate::i18n::Language::resolve(self.layout.language),
-                    self.usage.get(id).and_then(|value| value.tokens.as_ref()),
-                ))
-            })
+            .child(crate::usage_ui::conversation_tokens(
+                cx,
+                language,
+                self.usage.get(id).and_then(|value| value.tokens.as_ref()),
+            ))
             .child(
                 div()
                     .id((
@@ -1675,20 +1637,11 @@ impl Workspace {
                                     }),
                                 ))
                             })
-                            .child(match pane {
-                                Inspector::History => {
-                                    let label = self.agent(id)
-                                        .and_then(|account| crate::provider::registry().resolve(&account.provider).ok())
-                                        .map_or_else(|| crate::i18n::message!(language, "genericAgent"), |adapter| adapter.name().to_owned());
-                                    crate::chat::render(cx, language, timeline, label.into()).into_any_element()
-                                }
-                                Inspector::Activity => crate::chat::render_activity(
-                                    cx,
-                                    Language::resolve(self.layout.language),
-                                    timeline,
-                                    self.agent(id).map_or("", |account| account.name.as_str()),
-                                )
-                                .into_any_element(),
+                            .child({
+                                let label = self.agent(id)
+                                    .and_then(|account| crate::provider::registry().resolve(&account.provider).ok())
+                                    .map_or_else(|| crate::i18n::message!(language, "genericAgent"), |adapter| adapter.name().to_owned());
+                                crate::chat::render(cx, language, timeline, label.into())
                             })
                     }),
             )
@@ -1937,35 +1890,92 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let owner = cx.weak_entity();
+        let changes = cx.new(|_| std::collections::BTreeMap::<AccountId, bool>::new());
         window.open_dialog(cx, move |dialog, window, cx| {
+            let width = px(600.).min(window.viewport_size().width * 0.9);
+            let columns = if width >= px(480.) {
+                3
+            } else if width >= px(340.) {
+                2
+            } else {
+                1
+            };
             let body = owner.update(cx, |this, cx| {
                 let language = Language::resolve(this.layout.language);
                 let session = this.project_sessions.as_ref().and_then(|state| state.projects.get(&project));
-                div().flex().flex_col().gap_2()
-                    .child(div().text_sm().child(message!(language, "agents")))
-                    .child(div().id("project-account-choices").max_h(rems(18.)).overflow_y_scroll()
-                        .children(this.accounts.iter().map(|account| {
-                            let id = account.id.clone();
-                            let checked = session.is_some_and(|session| session.account_fully_enabled(&id));
-                            Checkbox::new(SharedString::from(format!("project-account-{id}")))
-                                .label(account.name.clone())
-                                .checked(checked)
-                                .cursor_pointer()
-                                .on_change(cx.listener(move |this, _: &bool, window, cx| {
-                                    this.toggle_project_account(project, id.clone(), window, cx);
-                                }))
-                        })))
+                let choices = div().id("project-account-choices")
+                    .w_full().p_1().flex().flex_col().gap_4()
+                    .when(this.accounts.is_empty(), |choices| choices.child(message!(language, "noAccounts")))
+                    .children(this.accounts.chunks(columns).map(|accounts| {
+                        div().w_full().flex().flex_shrink_0().gap_4()
+                            .children(accounts.iter().map(|account| {
+                                let id = account.id.clone();
+                                let initial = session.is_some_and(|session| session.account_fully_enabled(&id));
+                                let selected = changes.read(cx).get(&id).copied().unwrap_or(initial);
+                                let draft = changes.clone();
+                                action_button(format!("project-account-{id}"))
+                                    .outline().selected(selected).relative()
+                                    .focus_ring(false)
+                                    .flex_1().min_w_0().h(rems(5.25)).p_0()
+                                    .rounded_lg()
+                                    .when(selected, |card| card.border_color(rgb(colors(cx).primary)))
+                                    .accessibility_label(account.name.clone())
+                                    .tooltip(account.name.clone())
+                                    .child(div().size_full().relative().px_3().py_2()
+                                        .flex().flex_col().items_center().justify_center().gap_2()
+                                        .when(selected, |card| card.child(
+                                            div().absolute().top_2().right_2().size_5()
+                                                .rounded_full().bg(rgb(colors(cx).primary))
+                                                .text_color(rgb(colors(cx).primary_text))
+                                                .flex().items_center().justify_center()
+                                                .child(Icon::default().path(LucideIcon::Check.asset_path())
+                                                    .size(rems(0.75))),
+                                        ))
+                                        .child(provider_mark(cx, Some(&account.provider), rems(1.5), LucideIcon::Bot))
+                                        .child(div().w_full().truncate().text_center().text_sm()
+                                            .line_height(rems(1.25)).child(account.name.clone())))
+                                    .on_click(move |_, window, cx| {
+                                        draft.update(cx, |changes, _| {
+                                            if changes.remove(&id).is_none() {
+                                                changes.insert(id.clone(), !initial);
+                                            }
+                                        });
+                                        window.refresh();
+                                    })
+                            }))
+                            .children((accounts.len()..columns).map(|_| div().flex_1().min_w_0()))
+                    }));
+                (language, div().w_full().flex().flex_col().gap_2().pb_4()
+                    .child(div().px_1().text_sm().text_color(rgb(colors(cx).muted))
+                        .child(message!(language, "agents")))
+                    .child(choices)
                     .children(this.error.iter().map(|error| {
                         div().text_sm().text_color(rgb(colors(cx).error)).child(error.localized(language))
-                    }))
+                    })))
             });
-            let Ok(body) = body else { return dialog };
+            let Ok((language, body)) = body else { return dialog };
+            let owner = owner.clone();
+            let draft = changes.clone();
             dialog.centered()
                 .bg(rgb(colors(cx).surface))
-                .w(px(400.).min(window.viewport_size().width * 0.9))
+                .w(width)
                 .title(name.clone())
                 .overlay(true)
+                .on_ok(|_, _, _| false)
                 .child(body)
+                .footer(div().w_full().flex().items_center().justify_end().gap_3()
+                    .child(control("cancel-project-accounts", message!(language, "cancel"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)))
+                    .child(control("save-project-accounts", message!(language, "save"))
+                        .primary()
+                        .on_click(move |_, window, cx| {
+                            let selected = draft.read(cx).clone();
+                            if owner.update(cx, |this, cx| {
+                                this.save_project_account_selection(project, &selected, window, cx)
+                            }).unwrap_or(false) {
+                                window.close_dialog(cx);
+                            }
+                        })))
         });
     }
 

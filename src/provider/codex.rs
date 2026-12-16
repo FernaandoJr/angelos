@@ -237,6 +237,10 @@ impl UsageSource for CodexUsage {
         live::read_account_identity(home)
     }
 
+    fn session_open(&self, home: &Path) -> bool {
+        live::account_session_open(home)
+    }
+
     fn usage_conversation(&self, home: &Path) -> Option<String> {
         live::usage_thread(home)
     }
@@ -281,7 +285,10 @@ pub(crate) fn decode_sparse_usage(
 
 impl DelegationEndpoint for CodexDelegation {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {
-        Ok(Box::new(CodexTarget(live::Destination::capture(home)?)))
+        Ok(Box::new(CodexTarget(live::Destination::capture(home, None)?)))
+    }
+    fn capture_project(&self, home: &Path, chat: uuid::Uuid) -> io::Result<Box<dyn DelegationTarget>> {
+        Ok(Box::new(CodexTarget(live::Destination::capture(home, Some(chat))?)))
     }
 }
 
@@ -316,7 +323,7 @@ impl DelegationTarget for CodexTarget {
 
 struct CodexActivity;
 
-fn load_activity(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<Timeline> {
+fn load_activity(home: &Path, chat: uuid::Uuid, cursor: Option<(&str, &str)>) -> io::Result<Timeline> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Page {
@@ -324,23 +331,23 @@ fn load_activity(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<Timeli
         next_cursor: Option<String>,
     }
 
-    let (thread, response) = live::chat_page(home, cursor)?;
+    let (thread, response) = live::chat_page(home, chat, cursor)?;
     let mut page: Page = serde_json::from_value(response)?;
     page.data.reverse();
     Ok(Timeline::new(thread, page.data, page.next_cursor))
 }
 
 impl ActivityFeed for CodexActivity {
-    fn stamp(&self, home: &Path) -> io::Result<std::time::SystemTime> {
-        live::activity_stamp(home)
+    fn stamp(&self, home: &Path, chat: uuid::Uuid) -> io::Result<std::time::SystemTime> {
+        live::activity_stamp(home, chat)
     }
 
-    fn load(&self, home: &Path) -> io::Result<Timeline> {
-        load_activity(home, None)
+    fn load(&self, home: &Path, chat: uuid::Uuid) -> io::Result<Timeline> {
+        load_activity(home, chat, None)
     }
 
-    fn load_older(&self, home: &Path, conversation: &str, cursor: &str) -> io::Result<Timeline> {
-        load_activity(home, Some((conversation, cursor)))
+    fn load_older(&self, home: &Path, chat: uuid::Uuid, conversation: &str, cursor: &str) -> io::Result<Timeline> {
+        load_activity(home, chat, Some((conversation, cursor)))
     }
 }
 
