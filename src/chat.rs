@@ -234,58 +234,6 @@ fn delegation(turn: &Turn) -> Option<(&str, &str)> {
     (!sender.is_empty() && !sender.contains('\n')).then_some((sender, body))
 }
 
-pub fn render_activity(cx: &App, language: Language, timeline: &Timeline, destination: &str) -> impl IntoElement {
-    let mut calls = timeline
-        .turns
-        .iter()
-        .rev()
-        .filter_map(|turn| delegation(turn).map(|(sender, body)| (turn, sender, body)))
-        .peekable();
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .when(calls.peek().is_none(), |panel| {
-            panel.child(activity(cx, message!(language, "chatNoDelegations")))
-        })
-        .children(calls.map(|(turn, sender, body)| {
-            let status = match turn.status {
-                TurnStatus::Completed => message!(language, "chatCompleted"),
-                TurnStatus::InProgress => message!(language, "chatInProgress"),
-                TurnStatus::Failed => message!(language, "chatFailed"),
-                TurnStatus::Interrupted => message!(language, "chatInterrupted"),
-                TurnStatus::Unknown => message!(language, "chatStatusUnknown"),
-            };
-            let result = match turn.status {
-                TurnStatus::Completed => turn.items.iter().rev().find_map(|item| match item {
-                    Item::AgentMessage { text } => Some(text.as_str()),
-                    _ => None,
-                }),
-                TurnStatus::Failed | TurnStatus::Interrupted => {
-                    turn.error.as_ref().map(|error| error.message.as_str())
-                }
-                TurnStatus::InProgress | TurnStatus::Unknown => None,
-            };
-            div()
-                .rounded_md()
-                .bg(rgb(colors(cx).surface))
-                .py_2()
-                .child(activity(cx, format!("{sender} → {destination}")))
-                .child(activity(cx, format!("{status} · {}", activity_excerpt(body))))
-                .children(result.map(|text| activity(cx, activity_excerpt(text))))
-        }))
-}
-
-fn activity_excerpt(text: &str) -> String {
-    let mut characters = text.trim().chars();
-    let mut excerpt = characters.by_ref().take(180).collect::<String>();
-    if characters.next().is_some() {
-        excerpt.push('…');
-    }
-    excerpt
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;

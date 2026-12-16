@@ -241,16 +241,17 @@ impl LiveSession {
             "codex.session.start",
             json!({"profile": diagnostics::profile(home), "requested_thread": thread, "permission_mode": permission_mode}),
         );
+        let chat = checkout.map(|(_, id, _)| id);
         let profile_lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(home.join("angelos-session.lock"))?;
+            .open(session_lock_path(home, chat))?;
         profile_lock.try_lock().map_err(|error| {
             io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
         })?;
-        let registration = home.join("angelos-live.json");
-        if let Ok(previous) = read_endpoint(home)
+        let registration = registration_path(home, chat);
+        if let Ok(previous) = read_endpoint(&registration)
             && !previous.tracked
             && Rpc::connect(&previous).is_ok()
         {
@@ -635,7 +636,7 @@ pub(crate) fn prepare_history_switch(
     target: &str,
     checkout: Option<&Path>,
 ) -> io::Result<bool> {
-    let endpoint = live_endpoint(home)?;
+    let endpoint = session_endpoint(home, None)?;
     let _guard = endpoint.binding_lock()?;
     let current = endpoint.active_thread()?;
     if current == target {
@@ -896,7 +897,12 @@ fn run_relay(
                 {
                     diagnostics::event(
                         "codex.relay.error",
-                        json!({"profile": diagnostics::profile(home), "kind": format!("{:?}", error.kind())}),
+                        json!({
+                            "profile": diagnostics::profile(home),
+                            "chat": endpoint.workspace_session,
+                            "kind": format!("{:?}", error.kind()),
+                            "detail": error.to_string(),
+                        }),
                     );
                 }
                 approvals
@@ -935,8 +941,12 @@ fn relay_terminal(
         "Bearer {}",
         fs::read_to_string(&endpoint.token_file)?.trim()
     );
-    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
-    stream.set_write_timeout(Some(Duration::from_millis(500)))?;
+    // The listener is polled, but the accepted stream must wait for the
+    // complete handshake even on platforms that inherit nonblocking mode.
+    stream.set_nonblocking(false)?;
+    let handshake_timeout = Duration::from_secs(3);
+    stream.set_read_timeout(Some(handshake_timeout))?;
+    stream.set_write_timeout(Some(handshake_timeout))?;
     let mut terminal =
         tungstenite::accept_hdr(stream, move |request: &Request, response: Response| {
             if request
@@ -951,8 +961,8 @@ fn relay_terminal(
             *error.status_mut() = StatusCode::UNAUTHORIZED;
             Err(error)
         })
-        .map_err(io::Error::other)?;
-    let mut server = connect_socket(endpoint)?;
+        .map_err(|error| io::Error::other(format!("Terminal WebSocket handshake: {error}")))?;
+    let mut server = connect_relay_upstream(endpoint, stopped)?;
     for socket in [&terminal, &server] {
         socket
             .get_ref()
@@ -1243,8 +1253,22 @@ fn forward_frame(socket: &mut WebSocket<TcpStream>, message: Message) -> io::Res
     Ok(true)
 }
 
-fn read_endpoint(home: &Path) -> io::Result<Endpoint> {
-    let contents = fs::read(home.join("angelos-live.json")).map_err(|error| {
+fn session_lock_path(home: &Path, chat: Option<Uuid>) -> PathBuf {
+    match chat {
+        Some(id) => home.join(format!("angelos-session-{id}.lock")),
+        None => home.join("angelos-session.lock"),
+    }
+}
+
+fn registration_path(home: &Path, chat: Option<Uuid>) -> PathBuf {
+    match chat {
+        Some(id) => home.join(format!("angelos-live-{id}.json")),
+        None => home.join("angelos-live.json"),
+    }
+}
+
+fn read_endpoint(path: &Path) -> io::Result<Endpoint> {
+    let contents = fs::read(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             io::Error::other(
                 "A aba do agente está fechada. Abra a conversa no Angelos antes de enviar.",
@@ -1256,12 +1280,15 @@ fn read_endpoint(home: &Path) -> io::Result<Endpoint> {
     Ok(serde_json::from_slice(&contents)?)
 }
 
-fn live_endpoint(home: &Path) -> io::Result<Endpoint> {
-    let endpoint = read_endpoint(home)?;
+fn session_endpoint(home: &Path, chat: Option<Uuid>) -> io::Result<Endpoint> {
+    let endpoint = read_endpoint(&registration_path(home, chat))?;
+    if endpoint.workspace_session != chat {
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "profileSessionAlreadyOpen"));
+    }
     if endpoint.tracked {
         let owner = fs::OpenOptions::new()
             .write(true)
-            .open(home.join("angelos-session.lock"))?;
+            .open(session_lock_path(home, chat))?;
         match owner.try_lock() {
             Err(fs::TryLockError::WouldBlock) => {}
             Err(error) => return Err(error.into()),
@@ -1271,8 +1298,27 @@ fn live_endpoint(home: &Path) -> io::Result<Endpoint> {
     Ok(endpoint)
 }
 
+fn account_endpoints(home: &Path) -> impl Iterator<Item = Endpoint> + '_ {
+    let project_sessions = fs::read_dir(home).into_iter().flatten().filter_map(|item| {
+        let name = item.ok()?.file_name();
+        let id = name.to_str()?.strip_prefix("angelos-live-")?.strip_suffix(".json")?;
+        Uuid::parse_str(id).ok().map(Some)
+    });
+    std::iter::once(None).chain(project_sessions).filter_map(|chat| session_endpoint(home, chat).ok())
+}
+
+fn account_endpoint(home: &Path) -> io::Result<Endpoint> {
+    account_endpoints(home).next().ok_or_else(|| {
+        io::Error::other("Abra a conversa do agente no Angelos.")
+    })
+}
+
+pub(crate) fn account_session_open(home: &Path) -> bool {
+    account_endpoints(home).next().is_some()
+}
+
 pub(crate) fn read_account_identity(home: &Path) -> io::Result<Option<crate::usage::AccountIdentity>> {
-    if let Ok(endpoint) = live_endpoint(home)
+    if let Ok(endpoint) = account_endpoint(home)
         && let Ok(mut rpc) = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(2))
         && let Ok(identity) = account_identity(&mut rpc)
     {
@@ -1291,7 +1337,7 @@ fn account_identity(rpc: &mut Rpc<'_>) -> io::Result<Option<crate::usage::Accoun
 }
 
 pub(crate) fn read_rate_limits(home: &Path) -> io::Result<Value> {
-    let endpoint = live_endpoint(home)?;
+    let endpoint = account_endpoint(home)?;
     let mut rpc = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(4))?;
     rpc.call("account/rateLimits/read", Value::Null)
 }
@@ -1378,7 +1424,7 @@ impl crate::automatic_window::Connector for CodexAutomaticWindow {
                 run_window_check(rpc, &profile, check, deadline)
             });
         }
-        let endpoint = live_endpoint(home)?;
+        let endpoint = account_endpoint(home)?;
         let mut rpc = Rpc::connect(&endpoint)?;
         let binding = endpoint.binding_lock()?;
         if let Some(active) = read_thread_id(&endpoint.active_thread_path())? {
@@ -1493,11 +1539,20 @@ fn run_window_check(
 }
 
 pub(crate) fn usage_thread(home: &Path) -> Option<String> {
-    read_endpoint(home).ok()?.active_thread().ok()
+    let mut sessions = account_endpoints(home);
+    let session = sessions.next()?;
+    if sessions.next().is_some() {
+        return None;
+    }
+    session.active_thread().ok()
 }
 
-pub fn activity_stamp(home: &Path) -> io::Result<SystemTime> {
-    fs::metadata(live_endpoint(home)?.activity_path())?.modified()
+pub(crate) fn project_usage_thread(home: &Path, chat: Uuid) -> Option<String> {
+    session_endpoint(home, Some(chat)).ok()?.active_thread().ok()
+}
+
+pub fn activity_stamp(home: &Path, chat: Uuid) -> io::Result<SystemTime> {
+    fs::metadata(session_endpoint(home, Some(chat))?.activity_path())?.modified()
 }
 
 fn record_activity(endpoint: &Endpoint, event: &Value) {
@@ -1513,8 +1568,8 @@ fn record_activity(endpoint: &Endpoint, event: &Value) {
     }
 }
 
-pub fn chat_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<(String, Value)> {
-    let endpoint = live_endpoint(home)?;
+pub fn chat_page(home: &Path, chat: Uuid, cursor: Option<(&str, &str)>) -> io::Result<(String, Value)> {
+    let endpoint = session_endpoint(home, Some(chat))?;
     let thread = endpoint.active_thread()?;
     let mut params = json!({
         "threadId": thread,
@@ -1544,6 +1599,8 @@ pub fn chat_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<(Strin
 }
 
 const QUEUE_WAIT: Duration = Duration::from_secs(40);
+const REPLY_WAIT: Duration = Duration::from_secs(114);
+const QUEUE_TICKET_TTL: Duration = QUEUE_WAIT.saturating_add(REPLY_WAIT).saturating_add(Duration::from_secs(5));
 
 struct QueueTicket(PathBuf);
 
@@ -1569,7 +1626,7 @@ fn queue_head(directory: &Path) -> io::Result<Option<PathBuf>> {
         let modified = metadata.modified()?;
         if modified
             .elapsed()
-            .is_ok_and(|age| age > QUEUE_WAIT + Duration::from_secs(5))
+            .is_ok_and(|age| age > QUEUE_TICKET_TTL)
         {
             let _ = fs::remove_file(entry.path());
             continue;
@@ -1698,8 +1755,8 @@ impl Destination {
         Ok(())
     }
 
-    pub(crate) fn capture(home: &Path) -> io::Result<Self> {
-        let endpoint = live_endpoint(home)?;
+    pub(crate) fn capture(home: &Path, chat: Option<Uuid>) -> io::Result<Self> {
+        let endpoint = session_endpoint(home, chat)?;
         let _binding = endpoint.binding_lock()?;
         let thread = endpoint.active_thread()?;
         Ok(Self {
@@ -1716,7 +1773,7 @@ pub(crate) fn send_to(
     body: &str,
     control: Option<&crate::mcp::DelegationControl>,
 ) -> io::Result<Vec<String>> {
-    let reply_deadline = Instant::now() + Duration::from_secs(114);
+    let reply_deadline = Instant::now() + REPLY_WAIT;
     let Destination {
         endpoint,
         thread,
@@ -1729,7 +1786,9 @@ pub(crate) fn send_to(
     let deadline = Instant::now() + Duration::from_secs(4);
     let mut rpc = Rpc::connect_until(&endpoint, deadline)?;
     let binding = endpoint.binding_lock()?;
-    let (binding, ticket) = wait_to_send(&endpoint, &mut rpc, &thread, binding, control)?;
+    // Keep ownership of the queue until this exact turn completes. Codex can
+    // acknowledge turn/start before thread/read reports that the thread is busy.
+    let (binding, _ticket) = wait_to_send(&endpoint, &mut rpc, &thread, binding, control)?;
     if let Some(checkout) = &endpoint.checkout {
         checkout.validate()?;
         let response = rpc.call(
@@ -1751,7 +1810,6 @@ pub(crate) fn send_to(
         "threadId": thread,
         "input": [{"type":"text","text":format!("Mensagem de {sender} pelo Angelos:\n\n{body}"),"text_elements":[]}]
     }))?;
-    drop(ticket);
     drop(binding);
     rpc.deadline = reply_deadline;
     let turn_id = turn["turn"]["id"]
@@ -1845,6 +1903,19 @@ struct Rpc<'a> {
     transport: RpcTransport<'a>,
     next_id: u64,
     deadline: Instant,
+}
+
+fn connect_relay_upstream(endpoint: &Endpoint, stopped: &AtomicBool) -> io::Result<WebSocket<TcpStream>> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match connect_socket(endpoint) {
+            Ok(socket) => return Ok(socket),
+            Err(_) if !stopped.load(Ordering::Acquire) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            Err(error) => return Err(io::Error::new(error.kind(), format!("Codex upstream WebSocket handshake: {error}"))),
+        }
+    }
 }
 
 fn connect_socket(endpoint: &Endpoint) -> io::Result<WebSocket<TcpStream>> {
@@ -2025,6 +2096,147 @@ impl<'a> Rpc<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_retries_upstream_when_the_first_connection_is_closed() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let token_file = home.path().join("token");
+        fs::write(&token_file, "fixture")?;
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let endpoint = Endpoint {
+            address: format!("ws://{}", listener.local_addr()?),
+            token_file,
+            tracked: false,
+            checkout: None,
+            workspace_session: None,
+        };
+        let server = std::thread::spawn(move || -> io::Result<()> {
+            drop(listener.accept()?.0);
+            let (stream, _) = listener.accept()?;
+            tungstenite::accept(stream).map_err(io::Error::other)?;
+            Ok(())
+        });
+        let socket = connect_relay_upstream(&endpoint, &AtomicBool::new(false))?;
+        drop(socket);
+        server.join().expect("fixture server")?;
+        Ok(())
+    }
+
+    #[test]
+    fn codex_project_chats_hold_independent_locks_and_routes_for_one_profile() -> io::Result<()> {
+        let profile = tempfile::tempdir()?;
+        let home = profile.path();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let register = |chat, thread| -> io::Result<fs::File> {
+            let lock = fs::File::create(session_lock_path(home, Some(chat)))?;
+            lock.try_lock()?;
+            let folder = home.join(chat.to_string());
+            fs::create_dir(&folder)?;
+            let endpoint = Endpoint {
+                address: "ws://127.0.0.1:1".into(),
+                token_file: folder.join("token"),
+                tracked: true,
+                checkout: None,
+                workspace_session: Some(chat),
+            };
+            fs::write(endpoint.active_thread_path(), thread)?;
+            fs::write(
+                registration_path(home, Some(chat)),
+                serde_json::to_vec(&endpoint)?,
+            )?;
+            Ok(lock)
+        };
+
+        let first_lock = register(first, "first")?;
+        let _second_lock = register(second, "second")?;
+        let duplicate = fs::OpenOptions::new()
+            .write(true)
+            .open(session_lock_path(home, Some(first)))?;
+        assert!(matches!(duplicate.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        assert_eq!(Destination::capture(home, Some(first))?.thread, "first");
+        assert_eq!(Destination::capture(home, Some(second))?.thread, "second");
+        assert!(Destination::capture(home, None).is_err());
+        assert!(account_session_open(home));
+        assert_eq!(usage_thread(home), None);
+
+        first_lock.unlock()?;
+        assert!(Destination::capture(home, Some(first)).is_err());
+        assert_eq!(Destination::capture(home, Some(second))?.thread, "second");
+        assert_eq!(usage_thread(home).as_deref(), Some("second"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a native Codex CLI and an authenticated test profile"]
+    fn native_codex_runs_two_project_chats_with_one_profile() -> io::Result<()> {
+        let home = PathBuf::from(std::env::var_os("ANGELOS_TEST_CODEX_PROFILE")
+            .ok_or_else(|| io::Error::other("Set ANGELOS_TEST_CODEX_PROFILE"))?);
+        let program = CodexAdapter.locate()?;
+        let open = |root: &Path, id| -> io::Result<(LiveSession, Rpc<'static>)> {
+            assert!(std::process::Command::new("git").args(["init", "-q"]).arg(root).status()?.success());
+            let root = root.canonicalize()?;
+            let session = LiveSession::start_with_thread(
+                &program, &home, &[], None, Some((&root, id, &[])), AgentPermissionMode::Ask,
+            )?;
+            let relay = Endpoint {
+                address: session.terminal_address.clone(),
+                ..session.endpoint.clone()
+            };
+            let mut rpc = Rpc::connect(&relay)?;
+            let response = rpc.call("thread/start", json!({
+                "cwd": crate::platform::terminal_directory(&root), "approvalPolicy": "never", "sandbox": "read-only"
+            }))?;
+            let thread = response["thread"]["id"].as_str()
+                .ok_or_else(|| io::Error::other("Codex did not return a thread ID"))?;
+            assert_eq!(session.endpoint.active_thread()?, thread);
+            Ok((session, rpc))
+        };
+        let first_root = tempfile::tempdir()?;
+        let second_root = tempfile::tempdir()?;
+        let first_id = Uuid::new_v4();
+        let second_id = Uuid::new_v4();
+        let (first, first_terminal) = open(first_root.path(), first_id)?;
+        let (second, second_terminal) = open(second_root.path(), second_id)?;
+        let a = Destination::capture(&home, Some(first_id))?;
+        let b = Destination::capture(&home, Some(second_id))?;
+        a.check_workspace(first_id, first_root.path())?;
+        b.check_workspace(second_id, second_root.path())?;
+        assert_ne!(a.thread, b.thread);
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let turn = |destination, marker| {
+            let start = start.clone();
+            std::thread::spawn(move || {
+                start.wait();
+                let prompt = format!("Reply with exactly {marker}. Do not use tools.");
+                let result = send_to(destination, "Angelos smoke test", &prompt, None)?;
+                assert_eq!(result.concat().trim(), marker);
+                Ok::<_, io::Error>(())
+            })
+        };
+        let a = turn(a, "ANGELOS_FIRST_OK");
+        let b = turn(b, "ANGELOS_SECOND_OK");
+        let a = a.join().expect("first Codex turn");
+        let b = b.join().expect("second Codex turn");
+        let archive = |session: &LiveSession| -> io::Result<()> {
+            let thread = session.endpoint.active_thread()?;
+            Rpc::connect(&session.endpoint)?.call("thread/archive", json!({"threadId":thread}))?;
+            Ok(())
+        };
+        let first_cleanup = archive(&first);
+        drop(first_terminal);
+        drop(first);
+        assert!(Destination::capture(&home, Some(first_id)).is_err());
+        assert!(Destination::capture(&home, Some(second_id)).is_ok());
+        let second_cleanup = archive(&second);
+        drop(second_terminal);
+        drop(second);
+        a?;
+        b?;
+        first_cleanup?;
+        second_cleanup?;
+        Ok(())
+    }
 
     #[test]
     fn codex_launch_sets_permissions_on_the_server_and_in_the_thread() {

@@ -79,9 +79,9 @@ fn activity_ignores_other_conversations_and_marks_interruptions() -> io::Result<
     let snapshot = read_snapshot(host.dir())?;
     assert!(snapshot.turn_status() == TurnStatus::Completed);
     assert_eq!(snapshot.turns[1].response.as_deref(), Some("answer"));
-    ClaudeActivity.load(cwd)?;
+    ClaudeActivity.load(cwd, uuid::Uuid::nil())?;
     drop(host);
-    assert!(ClaudeActivity.load(cwd).is_err());
+    assert!(ClaudeActivity.load(cwd, uuid::Uuid::nil()).is_err());
     let resumed = LiveHost::start(cwd, Path::new("angelos"), id, binding.clone(), cwd)?;
     assert!(resumed.turn_status() == TurnStatus::Completed);
     drop(resumed);

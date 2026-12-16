@@ -309,12 +309,16 @@ pub trait DelegationTarget: Send {
 
 pub trait DelegationEndpoint: Send + Sync {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>>;
+
+    fn capture_project(&self, home: &Path, _chat: uuid::Uuid) -> io::Result<Box<dyn DelegationTarget>> {
+        self.capture(home)
+    }
 }
 
 pub trait ActivityFeed: Send + Sync {
-    fn stamp(&self, home: &Path) -> io::Result<std::time::SystemTime>;
-    fn load(&self, home: &Path) -> io::Result<Timeline>;
-    fn load_older(&self, home: &Path, conversation: &str, cursor: &str) -> io::Result<Timeline>;
+    fn stamp(&self, home: &Path, chat: uuid::Uuid) -> io::Result<std::time::SystemTime>;
+    fn load(&self, home: &Path, chat: uuid::Uuid) -> io::Result<Timeline>;
+    fn load_older(&self, home: &Path, chat: uuid::Uuid, conversation: &str, cursor: &str) -> io::Result<Timeline>;
 }
 
 pub trait ProviderAdapter: Send + Sync {
@@ -589,7 +593,7 @@ pub fn run_hook(provider: Option<String>) -> io::Result<()> {
 }
 
 /// Instructions that teach an agent how to use the Angelos MCP tools.
-pub(crate) const AGENT_INSTRUCTIONS: &str = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os chats do projeto atual com angelos.list_agents. Para outro projeto, consulte angelos.list_projects e passe project_id a angelos.list_agents. Use o chat_id retornado para escolher a conversa exata. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
+pub(crate) const AGENT_INSTRUCTIONS: &str = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os chats do projeto atual com angelos.list_agents. Para outro projeto, consulte angelos.list_projects e passe project_id a angelos.list_agents. Use o chat_id retornado para escolher a conversa exata. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Se o chat estiver fechado e aceitar delegações, use chat_id e open_if_closed=true em angelos.send_to_agent para abrir a conversa em segundo plano. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
 
 /// The registry of built-in adapters.
 pub fn registry() -> &'static Registry {

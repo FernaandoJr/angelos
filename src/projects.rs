@@ -59,6 +59,7 @@ pub(crate) struct CheckoutCreation {
     pub(crate) project: Uuid,
     pub(crate) branch: String,
     pub(crate) base: Option<String>,
+    pub(crate) requested_name: Option<String>,
     pub(crate) workspace: ManagedCheckout,
 }
 
@@ -188,44 +189,96 @@ impl Project {
         base: Option<&str>,
         name: Option<&str>,
     ) -> io::Result<CheckoutCreation> {
-        self.plan_checkout(data, Uuid::new_v4(), branch, base, name)
+        let state = self.checkout_state(data);
+        crate::platform::create_data_dir(&state)?;
+        let _lock = lock_file(&state.join("create.lock"))?;
+        self.plan_checkout(data, Uuid::new_v4(), Some(branch), base, name)
     }
 
     fn plan_checkout(
         &self,
         data: &Path,
         id: Uuid,
-        branch: &str,
+        branch: Option<&str>,
         base: Option<&str>,
         name: Option<&str>,
     ) -> io::Result<CheckoutCreation> {
-        let state = self.checkout_state(data);
-        let root = self
-            .preferences
-            .worktree_root
-            .as_ref()
-            .map_or_else(|| state.clone(), |root| root.join(self.id.to_string()));
+        let root = self.named_checkout_root(data)?;
         let repo = self.repository()?;
-        let head = repo.resolve_creation(branch, base)?;
-        let root = canonical_destination(&root)?;
-        let workspace = ManagedCheckout {
-            id,
-            name: name
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned),
-            path: root.join(id.to_string()),
-            branch: format!("refs/heads/{branch}"),
-            head: Some(head.clone()),
-            phase: CheckoutPhase::Creating,
+        let records = self.managed_checkouts(data)?;
+        let refs = if branch.is_none() {
+            crate::git::run(&repo.root, &["for-each-ref", "--format=%(refname)", "refs/heads"])?
+        } else {
+            Vec::new()
         };
-        crate::git::validate_checkout_root(&workspace.path)?;
+        let refs = String::from_utf8_lossy(&refs);
+        let requested_name = name.map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+        let (generated, path, branch) = choose_checkout_name(
+            &root, &records, refs.lines(), branch,
+            std::iter::repeat_with(generated_checkout_name).take(128),
+        )?;
+        let head = repo.resolve_creation(&branch, base)?;
+        crate::git::validate_checkout_root(&path)?;
         Ok(CheckoutCreation {
             project: self.id,
-            branch: branch.to_owned(),
+            workspace: ManagedCheckout {
+                id,
+                name: requested_name.clone().or(Some(generated)),
+                path,
+                branch: format!("refs/heads/{branch}"),
+                head: Some(head),
+                phase: CheckoutPhase::Creating,
+            },
+            requested_name,
+            branch,
             base: base.map(str::to_owned),
-            workspace,
         })
+    }
+
+    fn named_checkout_root(&self, data: &Path) -> io::Result<PathBuf> {
+        let state = self.checkout_state(data);
+        let base = self.preferences.worktree_root.clone().unwrap_or_else(|| data.join("worktrees"));
+        crate::git::validate_checkout_root(&base)?;
+        crate::platform::create_data_dir(&base)?;
+        let base = base.canonicalize()?;
+        let _lock = lock_file(&base.join(".angelos-projects.lock"))?;
+        let saved = state.join("project-directory");
+        let name = match fs::read_to_string(&saved) {
+            Ok(name) if safe_directory_name(&name) => name,
+            Ok(_) => return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidPath")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let repo_name = self.primary_checkout.file_name().and_then(|name| name.to_str());
+                project_directory_name(repo_name.unwrap_or(&self.name))
+            }
+            Err(error) => return Err(error),
+        };
+        for number in 1..=1024 {
+            let candidate = if number == 1 { name.clone() } else { format!("{name}-{number}") };
+            let path = base.join(candidate);
+            let owner = self.id.to_string();
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    accounts::write_atomic(&path.join(".angelos-project"), owner.as_bytes())?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                    if !fs::symlink_metadata(&path)?.is_dir()
+                        || path.canonicalize()? != path
+                        || fs::read_to_string(path.join(".angelos-project")).as_deref().ok() != Some(owner.as_str())
+                    {
+                        continue;
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+            if !saved.try_exists()? {
+                let folder = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
+                    crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidPath")
+                })?;
+                accounts::write_atomic(&saved, folder.as_bytes())?;
+            }
+            return Ok(path);
+        }
+        Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "workspaceDestinationBusy"))
     }
 
     /// Reserve a stable managed checkout for the chat, including when a launch
@@ -233,33 +286,25 @@ impl Project {
     pub(crate) fn ensure_chat_checkout(&self, data: &Path, chat: Uuid) -> io::Result<ManagedCheckout> {
         let state = self.checkout_state(data);
         crate::platform::create_data_dir(&state)?;
-        let _reservation = lock_file(&state.join(format!("chat-{chat}.lock")))?;
-        let branch = format!("angelos/chat/{chat}");
+        let _lock = lock_file(&state.join("create.lock"))?;
         match ManagedCheckout::load(&state, chat) {
             Ok(mut checkout) => {
-                let _lock = lock_file(&state.join("create.lock"))?;
                 self.reconcile_checkout(&state, &mut checkout)?;
-                if checkout.phase != CheckoutPhase::Ready
-                    || checkout.branch != format!("refs/heads/{branch}")
-                {
+                if checkout.phase != CheckoutPhase::Ready {
                     return Err(crate::i18n::io_message(
-                        io::ErrorKind::Other,
-                        "workspaceCheckoutRecordNeedsReview",
+                        io::ErrorKind::Other, "workspaceCheckoutRecordNeedsReview",
                     ));
                 }
                 self.resolve_checkout(&checkout.path)?;
                 Ok(checkout)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let plan = self.plan_checkout(
-                    data,
-                    chat,
-                    &branch,
-                    Some(self.preferences.base.as_deref().unwrap_or("HEAD")),
-                    None,
-                )?;
-                self.create_reviewed_checkout(data, plan)?;
-                ManagedCheckout::load(&state, chat)
+                ProjectOperation::run("worktree.create", Some(self.id), Some(chat), |op| {
+                    let plan = self.plan_checkout(
+                        data, chat, None, Some(self.preferences.base.as_deref().unwrap_or("HEAD")), None,
+                    )?;
+                    self.create_checkout_locked(&state, plan, op)
+                })
             }
             Err(error) => Err(error),
         }
@@ -270,56 +315,57 @@ impl Project {
         data: &Path,
         plan: CheckoutCreation,
     ) -> io::Result<Vec<Checkout>> {
-        ProjectOperation::run(
-            "worktree.create",
-            Some(self.id),
-            Some(plan.workspace.id),
-            |op| {
-                if plan.project != self.id {
-                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceReviewWrongProject"));
-                }
-                let state = self.checkout_state(data);
-                crate::platform::create_data_dir(&state)?;
-                let _lock = lock_file(&state.join("create.lock"))?;
-                let repo = self.repository()?;
-                let head = repo.resolve_creation(&plan.branch, plan.base.as_deref())?;
-                let mut managed = plan.workspace;
-                if managed.head.as_deref() != Some(&head) {
-                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceSourceChanged"));
-                }
-                let root = managed
-                    .path
-                    .parent()
-                    .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneDestination"))?;
-                if canonical_destination(root)? != root {
-                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationChanged"));
-                }
-                crate::platform::create_data_dir(root)?;
-                let id = managed.id;
-                if managed.path.try_exists()? || state.join(format!("{id}.json")).try_exists()? {
-                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationBusy"));
-                }
-                op.stage("reserve");
-                managed.save(&state)?;
-                op.stage("git_add");
-                if let Err(error) = repo.add_checkout(
-                    &managed.path,
-                    &plan.branch,
-                    plan.base.map(|_| head.as_str()),
-                    &managed.creation_lock_reason(),
-                ) {
-                    if matches!(managed.path.try_exists(), Ok(false)) {
-                        let _ = fs::remove_file(state.join(format!("{id}.json")));
-                    }
-                    return Err(error);
-                }
-                op.stage("verify");
-                if !self.finish_locked_creation(&repo, &state, &mut managed)? {
-                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceCheckoutRecordNeedsReview"));
-                }
-                self.filter_checkouts(data, repo.checkouts()?)
-            },
-        )
+        ProjectOperation::run("worktree.create", Some(self.id), Some(plan.workspace.id), |op| {
+            let state = self.checkout_state(data);
+            crate::platform::create_data_dir(&state)?;
+            let _lock = lock_file(&state.join("create.lock"))?;
+            if self.managed_checkouts(data)?.iter().any(|record| record.path == plan.workspace.path) {
+                return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationBusy"));
+            }
+            self.create_checkout_locked(&state, plan, op)?;
+            self.visible_checkouts(data)
+        })
+    }
+
+    fn create_checkout_locked(
+        &self, state: &Path, plan: CheckoutCreation, op: &mut ProjectOperation,
+    ) -> io::Result<ManagedCheckout> {
+        if plan.project != self.id {
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceReviewWrongProject"));
+        }
+        let repo = self.repository()?;
+        let head = repo.resolve_creation(&plan.branch, plan.base.as_deref())?;
+        let mut managed = plan.workspace;
+        if managed.head.as_deref() != Some(&head) {
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceSourceChanged"));
+        }
+        let root = managed.path.parent()
+            .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneDestination"))?;
+        if root.canonicalize().as_deref().ok() != Some(root)
+            || fs::read_to_string(root.join(".angelos-project")).as_deref().ok() != Some(self.id.to_string().as_str())
+        {
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationChanged"));
+        }
+        let id = managed.id;
+        if path_occupied(&managed.path)? || state.join(format!("{id}.json")).try_exists()? {
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceDestinationBusy"));
+        }
+        op.stage("reserve");
+        managed.save(state)?;
+        op.stage("git_add");
+        if let Err(error) = repo.add_checkout(
+            &managed.path, &plan.branch, plan.base.map(|_| head.as_str()), &managed.creation_lock_reason(),
+        ) {
+            if matches!(path_occupied(&managed.path), Ok(false)) {
+                let _ = fs::remove_file(state.join(format!("{id}.json")));
+            }
+            return Err(error);
+        }
+        op.stage("verify");
+        if !self.finish_locked_creation(&repo, state, &mut managed)? {
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceCheckoutRecordNeedsReview"));
+        }
+        Ok(managed)
     }
 
     fn finish_locked_creation(
@@ -362,6 +408,12 @@ impl Project {
 
     pub(crate) fn managed_checkout(&self, data: &Path, id: Uuid) -> io::Result<ManagedCheckout> {
         ManagedCheckout::load(&self.checkout_state(data), id)
+    }
+
+    pub(crate) fn managed_checkout_at(&self, data: &Path, path: &Path) -> io::Result<Option<ManagedCheckout>> {
+        Ok(self.managed_checkouts(data)?.into_iter().find(|record| {
+            record.phase == CheckoutPhase::Ready && record.path == path
+        }))
     }
 
     /// Read the managed catalog without recovering or modifying a checkout.
@@ -474,15 +526,8 @@ impl Project {
 
     pub(crate) fn archive_preview(&self, data: &Path, path: &Path) -> io::Result<ManagedCheckout> {
         let path = path.canonicalize()?;
-        let id = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| Uuid::parse_str(name).ok())
+        let mut record = self.managed_checkout_at(data, &path)?
             .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "checkoutNotManaged"))?;
-        let mut record = ManagedCheckout::load(&self.checkout_state(data), id)?;
-        if record.phase != CheckoutPhase::Ready || record.path != path {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "workspaceRecordNeedsReview"));
-        }
         let (_, row, link) = self.archive_target(&record)?;
         link.verify_clean_for_archive()?;
         record.head = row.head;
@@ -649,8 +694,8 @@ impl Project {
                 || (!missing && record.phase != CheckoutPhase::Archived)
                 || record.path != preview.path
                 || record.branch != preview.branch
-                || record.path.file_name().and_then(|name| name.to_str())
-                    != Some(id.to_string().as_str())
+                || !record.path.file_name().and_then(|name| name.to_str())
+                    .is_some_and(safe_directory_name)
                 || !matches!(fs::symlink_metadata(&record.path), Err(e) if e.kind() == io::ErrorKind::NotFound)
                 || record
                     .path
@@ -776,26 +821,20 @@ impl Project {
     }
 
     fn filter_checkouts(&self, data: &Path, mut rows: Vec<Checkout>) -> io::Result<Vec<Checkout>> {
-        let state = self.checkout_state(data);
+        let records = self.managed_checkouts(data)?;
         let linked = rows.split_off(1);
         for mut row in linked {
             let canonical = row.path.canonicalize().ok();
-            let managed = row
-                .path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| Uuid::parse_str(name).ok())
-                .and_then(|id| ManagedCheckout::load(&state, id).ok())
-                .filter(|record| {
-                    record.phase == CheckoutPhase::Ready && canonical.as_ref() == Some(&record.path)
-                });
+            let managed = records.iter().find(|record| {
+                record.phase == CheckoutPhase::Ready && canonical.as_ref() == Some(&record.path)
+            });
             let imported = canonical
                 .as_ref()
                 .is_some_and(|path| self.imported_checkouts.contains(path));
             if !self.preferences.hide_external.unwrap_or(false) || managed.is_some() || imported {
                 row.managed = managed.is_some();
                 row.imported = imported;
-                row.name = managed.and_then(|managed| managed.name);
+                row.name = managed.and_then(|managed| managed.name.clone());
                 rows.push(row);
             }
         }
@@ -813,8 +852,9 @@ impl Project {
         ProjectOperation::run(
             action.audit_name(),
             Some(self.id),
-            path.file_name()
-                .and_then(|name| name.to_str()?.parse().ok()),
+            path.canonicalize().ok()
+                .and_then(|path| self.managed_checkout_at(data, &path).ok().flatten())
+                .map(|record| record.id),
             |op| {
                 let _activity = self.session_guard(data)?;
                 let _lock = lock_file(&self.checkout_state(data).join("create.lock"))?;
@@ -851,20 +891,153 @@ impl Project {
     }
 }
 
-fn canonical_destination(path: &Path) -> io::Result<PathBuf> {
-    match path.canonicalize() {
-        Ok(path) => Ok(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let name = path
-                .file_name()
-                .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneDestination"))?;
-            let parent = path
-                .parent()
-                .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidCloneDestination"))?;
-            Ok(canonical_destination(parent)?.join(name))
-        }
+fn safe_directory_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 48 && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && !matches!(name, "con" | "prn" | "aux" | "nul")
+        && !["com", "lpt"].into_iter().any(|prefix| {
+            name.strip_prefix(prefix).is_some_and(|suffix| suffix.len() == 1 && suffix.as_bytes()[0].is_ascii_digit())
+        })
+}
+
+fn project_directory_name(name: &str) -> String {
+    let name = name.split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-").to_ascii_lowercase();
+    let name = name[..name.len().min(36)].trim_end_matches('-');
+    if name.is_empty() {
+        "project".to_owned()
+    } else if safe_directory_name(name) {
+        name.to_owned()
+    } else {
+        format!("project-{name}")
+    }
+}
+
+const WORKTREE_ADJECTIVES: &[&str] = &[
+    "amber", "ancient", "arctic", "autumn", "azure", "balanced", "bashful", "bitter",
+    "brisk", "bronze", "calm", "candid", "celadon", "chalky", "chilly", "clear",
+    "clever", "clouded", "cobalt", "coral", "cosmic", "crisp", "daring", "dark",
+    "dawn", "deep", "distant", "dusty", "eager", "early", "earthy", "eastern",
+    "echoing", "emerald", "even", "faint", "fair", "fast", "fern", "fiery",
+    "fit", "flaky", "floral", "foggy", "forest", "frosty", "gentle", "glassy",
+    "gleaming", "golden", "graceful", "grand", "green", "happy", "hardy", "hazy",
+    "hidden", "hollow", "humble", "icy", "indigo", "inland", "jade", "jaunty",
+    "joyful", "keen", "kind", "laughing", "leafy", "light", "lively", "lone",
+    "lucid", "lunar", "mellow", "merry", "misty", "modern", "mossy", "muted",
+    "narrow", "nimble", "noble", "northern", "novel", "oceanic", "ochre", "olive",
+    "opal", "orange", "outer", "pale", "peach", "pearl", "playful", "plucky",
+    "polar", "proud", "quick", "quiet", "radiant", "rapid", "rare", "ready",
+    "red", "remote", "resolute", "rich", "rocky", "rosy", "round", "royal",
+    "ruddy", "sandy", "scarlet", "serene", "shady", "sharp", "short", "shy",
+    "silent", "silken", "silver", "sleepy", "slow", "smoky", "snowy", "solar",
+    "soft", "solid", "sonic", "southern", "sparse", "steady", "steel", "still",
+    "stony", "stormy", "subtle", "sunny", "swift", "tall", "tawny", "teal",
+    "tender", "tidy", "tiny", "tranquil", "true", "twilight", "umber", "urban",
+    "velvet", "vibrant", "violet", "vivid", "warm", "wavy", "western", "wild",
+    "windy", "wise", "witty", "woody", "young", "zesty",
+];
+
+const WORKTREE_NOUNS: &[&str] = &[
+    "acorn", "albatross", "alder", "almond", "alpaca", "anvil", "apple", "apron",
+    "arbor", "arch", "arrow", "ash", "aspen", "atlas", "aurora", "badger",
+    "bamboo", "basil", "bay", "beacon", "bear", "beaver", "bee", "birch",
+    "bison", "blossom", "bluebird", "boat", "boulder", "brook", "cactus", "canal",
+    "canyon", "cardinal", "cedar", "charm", "cherry", "chestnut", "chime", "cinder",
+    "cloud", "clover", "coast", "comet", "coral", "cormorant", "cove", "crane",
+    "creek", "crow", "crystal", "cypress", "dahlia", "dawn", "delta", "dune",
+    "eagle", "eddy", "elm", "ember", "falcon", "fern", "finch", "fir",
+    "flame", "fox", "frost", "galaxy", "garden", "gecko", "glade", "glacier",
+    "grove", "gull", "harbor", "hare", "hawk", "hazel", "heron", "hill",
+    "honey", "ibis", "iris", "island", "ivy", "jackal", "jasmine", "jay",
+    "juniper", "kettle", "kite", "kiwi", "koala", "lake", "lark", "laurel",
+    "leaf", "lemon", "lichen", "lilac", "lily", "linden", "lion", "lotus",
+    "lynx", "magnolia", "mallard", "maple", "marble", "marsh", "meadow", "merlin",
+    "meteor", "mint", "mist", "mole", "moon", "moose", "moss", "moth",
+    "mountain", "nebula", "nectar", "newt", "nook", "oak", "oasis", "ocean",
+    "olive", "onyx", "opal", "orca", "orchid", "osprey", "otter", "owl",
+    "palm", "panda", "panther", "papaya", "pebble", "pelican", "petal", "pine",
+    "plume", "pond", "poplar", "poppy", "prairie", "puffin", "quartz", "quill",
+    "rabbit", "rain", "raven", "reef", "ridge", "river", "robin", "rose",
+    "rowan", "sage", "salmon", "sandstone", "shell", "shore", "sparrow", "spruce",
+    "star", "stone", "stream", "summit", "swan", "swift", "thistle", "thyme",
+    "tide", "tiger", "trail", "trout", "tulip", "tundra", "valley", "vine",
+    "violet", "walnut", "wave", "whale", "willow", "wolf", "wren", "yarrow",
+    "yew", "zebra", "zephyr",
+];
+
+fn generated_checkout_name() -> String {
+    let random = Uuid::new_v4();
+    let bytes = random.as_bytes();
+    let adjective = u16::from_le_bytes([bytes[0], bytes[1]]) as usize % WORKTREE_ADJECTIVES.len();
+    let noun = u16::from_le_bytes([bytes[2], bytes[3]]) as usize % WORKTREE_NOUNS.len();
+    format!("{}-{}", WORKTREE_ADJECTIVES[adjective], WORKTREE_NOUNS[noun])
+}
+
+fn path_occupied(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+fn choose_checkout_name<'a>(
+    root: &Path,
+    records: &'a [ManagedCheckout],
+    refs: impl Iterator<Item = &'a str>,
+    branch: Option<&str>,
+    names: impl Iterator<Item = String>,
+) -> io::Result<(String, PathBuf, String)> {
+    let taken_refs: Vec<_> = refs.chain(records.iter().map(|record| record.branch.as_str()))
+        .map(str::to_ascii_lowercase).collect();
+    for name in names {
+        let path = root.join(&name);
+        if records.iter().any(|record| record.path == path) || path_occupied(&path)? {
+            continue;
+        }
+        let branch = match branch {
+            Some(branch) => branch.to_owned(),
+            None => {
+                let branch = format!("angelos/{name}");
+                let reference = format!("refs/heads/{branch}");
+                if taken_refs.iter().any(|taken| {
+                    taken == &reference
+                        || taken.strip_prefix(&reference).is_some_and(|rest| rest.starts_with('/'))
+                        || reference.strip_prefix(taken).is_some_and(|rest| rest.starts_with('/'))
+                }) {
+                    continue;
+                }
+                branch
+            }
+        };
+        return Ok((name, path, branch));
+    }
+    Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "workspaceDestinationBusy"))
+}
+
+#[cfg(test)]
+#[test]
+fn generated_names_skip_saved_paths_live_directories_and_conflicting_refs() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path();
+    fs::create_dir(root.join("amber-falcon"))?;
+    let records = [ManagedCheckout {
+        id: Uuid::new_v4(),
+        name: None,
+        path: root.join("swift-eagle"),
+        branch: "refs/heads/feature".to_owned(),
+        head: None,
+        phase: CheckoutPhase::Archived,
+    }];
+    let (name, path, branch) = choose_checkout_name(
+        root, &records, ["refs/heads/Angelos/Quiet-Owl/nested"].into_iter(), None,
+        ["amber-falcon", "swift-eagle", "quiet-owl", "azure-heron"].into_iter().map(str::to_owned),
+    )?;
+    assert_eq!(name, "azure-heron");
+    assert_eq!(path, root.join(&name));
+    assert_eq!(branch, "angelos/azure-heron");
+    assert_eq!(project_directory_name("CON"), "project-con");
+    assert_eq!(project_directory_name("Team Repo"), "team-repo");
+    Ok(())
 }
 
 fn repository_id(repo: &Repository) -> io::Result<Option<Uuid>> {

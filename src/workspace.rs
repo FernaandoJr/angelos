@@ -122,7 +122,6 @@ pub(crate) enum AgentState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Inspector {
     History,
-    Activity,
 }
 
 #[derive(Default)]
@@ -224,7 +223,7 @@ pub(crate) struct Workspace {
     pub(crate) usage_now: u64,
     pub(crate) inspector: Option<Inspector>,
     inspector_watch: Option<Task<()>>,
-    pub(crate) details: std::collections::HashMap<AccountId, SessionDetails>,
+    pub(crate) details: std::collections::HashMap<Uuid, SessionDetails>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) layout: WorkspaceState,
     pub(crate) theme_inbox: crate::theme_ai::Inbox,
@@ -576,6 +575,13 @@ impl Workspace {
                 })
                 .detach();
             }
+            let emoji_search = this.project_identity_inputs[2].clone();
+            cx.subscribe(&emoji_search, |this, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.project_identity.emoji_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+            }).detach();
             let input = this.terminal_find.clone();
             cx.subscribe(&input, |this, _, event, cx| match event {
                 InputEvent::Change => this.find_terminal_text(false, true, cx),
@@ -587,6 +593,8 @@ impl Workspace {
             Self::watch_usage_schedule(window, cx).detach();
             Self::watch_conversation_titles(window, cx).detach();
             Self::watch_turn_status(window, cx).detach();
+            crate::project_identity::watch_github_avatars(window, cx);
+            Self::watch_requested_chat_opens(window, cx).detach();
             Self::watch_git_turns(window, cx).detach();
             this.schedule_workspace_scans(cx);
             Self::watch_notifications(window, cx).detach();
@@ -723,6 +731,54 @@ impl Workspace {
         ))
     }
 
+    fn watch_requested_chat_opens(window: &Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(data) = crate::platform::data_dir() else { return };
+            let mut accepted = std::collections::HashSet::new();
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                let data = data.clone();
+                let requests = cx.background_spawn(async move { crate::mcp::pending_chat_opens(&data) }).await;
+                accepted.retain(|path| requests.iter().any(|(request, _)| request == path));
+                let Ok(failures) = this.update_in(cx, |this, window, cx| {
+                    let mut failures = Vec::new();
+                    for (path, request) in requests {
+                        let valid = this.project_chat_account(request.project, request.chat)
+                            .is_some_and(|account| account.id == request.account
+                                && provider::registry().supports(&account.provider, Capability::Delegation));
+                        let failure = if !valid {
+                            Some("The destination project chat is no longer available.".into())
+                        } else {
+                            if !this.archive_busy && accepted.insert(path.clone()) {
+                                this.start_project_chat(request.project, request.chat, window, cx);
+                            }
+                            match this.project_agents.get(&request.chat) {
+                                Some(AgentState::Failed(error)) => Some(error.localized(crate::i18n::Language::resolve(this.layout.language))),
+                                _ => None,
+                            }
+                        };
+                        if let Some(error) = failure {
+                            failures.push((path, error));
+                        }
+                    }
+                    failures
+                }) else { break };
+                if !failures.is_empty() {
+                    cx.background_spawn(async move {
+                        for (path, error) in failures {
+                            if let Ok(mut file) = tempfile::NamedTempFile::new_in(&path) {
+                                use std::io::Write as _;
+                                if file.write_all(error.as_bytes()).is_ok() {
+                                    let _ = file.persist(path.join("failure"));
+                                }
+                            }
+                        }
+                    }).await;
+                }
+            }
+        })
+    }
+
     fn watch_turn_status(window: &Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -751,11 +807,14 @@ impl Workspace {
             let mut cached = std::collections::HashMap::new();
             loop {
                 let Ok(sources) = this.update_in(cx, |this, _, _| {
-                    this.tabs.iter().filter_map(|tab| {
-                        let Tab::ProjectChat { project, chat } = tab else { return None };
-                        let AgentState::Ready { terminal, live, .. } = this.project_agents.get(chat)? else { return None };
-                        Some((*project, *chat, terminal.entity_id(), live.conversation_title_source(), live.conversation_identity()))
-                    }).collect::<Vec<_>>()
+                    let agents = &this.project_agents;
+                    this.project_sessions.iter().flat_map(|state| &state.projects)
+                        .flat_map(|(project, session)| {
+                            session.chats.keys().filter_map(move |chat| {
+                                let AgentState::Ready { terminal, live, .. } = agents.get(chat)? else { return None };
+                                Some((*project, *chat, terminal.entity_id(), live.conversation_title_source(), live.conversation_identity()))
+                            })
+                        }).collect::<Vec<_>>()
                 }) else { break };
                 let (next, observations) = cx.background_spawn(async move {
                     let mut next = std::collections::HashMap::new();
@@ -1261,6 +1320,17 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn tab_checkout_label(&self, tab: &Tab) -> Option<String> {
+        let (id, path) = self.tab_checkout(tab)?;
+        let project = self.projects.iter().find(|project| project.id == id)?;
+        let folder = path.file_name()?.to_str()?;
+        if path == project.primary_checkout || Uuid::parse_str(folder).is_ok() {
+            Some(project.name.clone())
+        } else {
+            Some(format!("{} / {folder}", project.name))
+        }
+    }
+
     pub(crate) fn visible_tabs(&self) -> impl Iterator<Item = &Tab> {
         self.tabs.iter().filter(|tab| {
             let project = match tab {
@@ -1401,6 +1471,7 @@ impl Workspace {
         };
         self.project_chat_paths.remove(&chat);
         let permissions = self.layout.agent_permission_mode;
+        let account_id = account.id.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move {
                 let data = crate::platform::data_dir()?;
@@ -1430,7 +1501,9 @@ impl Workspace {
                 Ok::<_, io::Error>((worktree.id, path, live))
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if !this.projects.iter().any(|entry| entry.id == project) {
+                if !this.projects.iter().any(|entry| entry.id == project)
+                    || !this.project_chat_account(project, chat).is_some_and(|account| account.id == account_id)
+                {
                     this.stop_project_chat(chat, cx);
                     cx.background_spawn(async move { drop(result) }).detach();
                     return;
@@ -1500,6 +1573,7 @@ impl Workspace {
 
     fn stop_project_chat(&mut self, chat: Uuid, cx: &mut Context<Self>) {
         self.project_chat_paths.remove(&chat);
+        self.details.remove(&chat);
         if let Some(AgentState::Ready { live, .. }) = self.project_agents.remove(&chat) {
             cx.background_spawn(async move { drop(live) }).detach();
         }
@@ -2342,38 +2416,48 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn toggle_project_account(
+    pub(crate) fn save_project_account_selection(
         &mut self,
         project: Uuid,
-        account: AccountId,
+        changes: &std::collections::BTreeMap<AccountId, bool>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if !self.projects.iter().any(|entry| entry.id == project) || self.agent(&account).is_none() {
-            return;
+    ) -> bool {
+        if !self.projects.iter().any(|entry| entry.id == project)
+            || changes.keys().any(|id| self.agent(id).is_none())
+        {
+            self.error = Some(UiError::message("projectUnavailable"));
+            cx.notify();
+            return false;
         }
-        let enabled: Vec<_> = self.project_sessions.as_ref()
-            .and_then(|state| state.projects.get(&project))
-            .filter(|session| session.account_fully_enabled(&account))
-            .into_iter().flat_map(|session| &session.chats)
-            .filter_map(|(id, chat)| (chat.account == account && chat.enabled).then_some(*id))
-            .collect();
+        if changes.is_empty() {
+            return true;
+        }
+
+        let mut closed = Vec::new();
         let saved = self.edit_project_sessions(|state| {
             let session = state.projects.entry(project).or_default();
-            if enabled.is_empty() {
-                session.enable_account(account);
-            } else {
-                for id in &enabled {
-                    session.disable_chat(*id);
+            for (account, enabled) in changes {
+                if *enabled {
+                    session.enable_account(account.clone());
+                } else {
+                    let ids: Vec<_> = session.chats.iter()
+                        .filter_map(|(id, chat)| (chat.enabled && &chat.account == account).then_some(*id))
+                        .collect();
+                    for chat in ids {
+                        session.disable_chat(chat);
+                        closed.push(chat);
+                    }
                 }
             }
         });
         if saved {
-            for chat in enabled {
+            for chat in closed {
                 self.close(Tab::ProjectChat { project, chat }, window, cx);
             }
         }
         cx.notify();
+        saved
     }
 
     fn edit_project_sessions(
@@ -2534,7 +2618,7 @@ impl Workspace {
             review.project == id
                 && review.branch == branch
                 && review.base == base
-                && review.workspace.name.as_deref().unwrap_or_default() == name
+                && review.requested_name.as_deref().unwrap_or_default() == name
         });
         let Some(reviewed) = reviewed else {
             cx.spawn_in(window, async move |this, cx| {
@@ -3126,11 +3210,7 @@ impl Workspace {
                     let data = crate::platform::data_dir()?;
                     let guard = project.session_guard(&data)?;
                     let path = project.resolve_checkout(&path)?;
-                    let worktree = path.file_name().and_then(|name| name.to_str())
-                        .and_then(|name| Uuid::parse_str(name).ok())
-                        .filter(|id| project.managed_checkout(&data, *id).is_ok_and(|record| {
-                            record.phase == crate::projects::CheckoutPhase::Ready && record.path == path
-                        }));
+                    let worktree = project.managed_checkout_at(&data, &path)?.map(|record| record.id);
                     Ok::<_, io::Error>((path, guard, worktree))
                 })
                 .await;
@@ -3798,7 +3878,6 @@ impl Workspace {
                 this.browser_logins.remove(&id);
                 this.profile_checks.remove(&id);
                 this.usage.remove(&id);
-                this.details.remove(&id);
                 this.history_rows.retain(|(account, _)| account != &id);
                 if this.expanded_provider_account.as_ref() == Some(&id) {
                     this.set_expanded_provider_account(None, window, cx);
@@ -3898,7 +3977,7 @@ impl Workspace {
     ) {
         diagnostics::event(
             "workspace.toggle_inspector",
-            json!({"profile": id, "pane": match pane { Inspector::History => "history", Inspector::Activity => "activity" }}),
+            json!({"profile": id, "pane": "history"}),
         );
         self.inspector = (self.inspector != Some(pane)).then_some(pane);
         if self.inspector.is_some() {
@@ -3940,7 +4019,7 @@ impl Workspace {
                             .map_err(io::Error::from)?
                             .activity()
                             .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Unsupported, "activityUnavailable"))?
-                            .stamp(&home)
+                            .stamp(&home, chat)
                     })
                     .await
                 else {
@@ -3967,13 +4046,16 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(Tab::ProjectChat { chat, .. }) = self.active else {
+            return;
+        };
         let Some((home, provider)) = self
             .agent(id)
             .map(|account| (account.home.clone(), account.provider.clone()))
         else {
             return;
         };
-        let details = self.details.entry(id.clone()).or_default();
+        let details = self.details.entry(chat).or_default();
         let request = if older {
             let Some(request) = details.timeline.as_ref().and_then(Timeline::older_request) else {
                 return;
@@ -3982,7 +4064,6 @@ impl Workspace {
         } else {
             None
         };
-        let id = id.clone();
         details.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
@@ -3992,13 +4073,13 @@ impl Workspace {
                         .activity()
                         .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Unsupported, "activityUnavailable"))?;
                     match request {
-                        Some((thread, cursor)) => feed.load_older(&home, &thread, &cursor),
-                        None => feed.load(&home),
+                        Some((thread, cursor)) => feed.load_older(&home, chat, &thread, &cursor),
+                        None => feed.load(&home, chat),
                     }
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                let details = this.details.entry(id).or_default();
+                let Some(details) = this.details.get_mut(&chat) else { return };
                 details.error = match result {
                     Ok(page) if older => {
                         if let Some(timeline) = &mut details.timeline {
