@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## v0.7.1
+
+### Improved
+
+- **Readable worktree paths.** New managed checkouts use a repository folder and a generated two-word name. Private chat branches use the same name, while stable IDs continue to identify sessions internally.
+- **Project icons and navigation.** Projects use the GitHub owner's avatar by default when available. Choose from Lucide icons, search a scrollable emoji catalog, upload an image, or look up a website favicon. Expanded projects group their chats in one card. Hide and delete actions sit at the bottom of chat menus.
+- **Cross-project delegation.** MCP callers can opt in to opening a closed destination chat in the background. The chat resumes its saved conversation or starts its first one using the configured provider account and worktree.
+
+### Fixed
+
+- **Codex session isolation.** Concurrent project chats can use the same account while retaining separate conversations. Concurrent delegations to one chat receive replies from their own turns.
+- **Terminal connection on Windows.** The Codex terminal relay retries startup connections and records handshake failures with the chat ID.
+- **Project settings.** Opening the icon picker avoids a stack overflow. Scrolling the emoji grid keeps the settings page in place.
+
 ## v0.7.0
 
 ### Added
