@@ -2238,7 +2238,10 @@ impl Workspace {
                     message!(language, "codexSignInAwaitBrowser")
                 }));
             }
-            return panel.when(!attempt.publishing, |panel| {
+            return panel.when_some(attempt.browser_url.clone(), |panel, url| {
+                panel.child(control("reopen-codex-browser-sign-in", message!(language, "codexSignInBrowser"))
+                    .on_click(move |_, _, cx| cx.open_url(&url)))
+            }).when(!attempt.publishing, |panel| {
                 panel.child(control("cancel-codex-sign-in", message!(language, "cancel"))
                     .on_click(cx.listener(move |this, _, _, cx| this.cancel_codex_sign_in(&cancel_id, cx))))
             });

@@ -12,20 +12,8 @@ pub(super) fn capture(
     command: &mut Command,
     timeout: Duration,
 ) -> io::Result<(ExitStatus, Vec<u8>)> {
-    let (status, output) = capture_output(command, timeout, None, None)?;
+    let (status, output) = capture_output(command, timeout, None)?;
     Ok((status.expect("capture waits for exit"), output))
-}
-
-pub(super) fn capture_cancellable(
-    command: &mut Command,
-    timeout: Duration,
-    cancelled: &std::sync::atomic::AtomicBool,
-) -> io::Result<ExitStatus> {
-    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
-        return Err(io::ErrorKind::Interrupted.into());
-    }
-    let (status, _) = capture_output(command, timeout, None, Some(cancelled))?;
-    Ok(status.expect("capture waits for exit"))
 }
 
 #[cfg(test)]
@@ -34,14 +22,13 @@ pub(super) fn capture_until(
     timeout: Duration,
     matches: fn(&[u8]) -> bool,
 ) -> io::Result<Vec<u8>> {
-    capture_output(command, timeout, Some(matches), None).map(|(_, output)| output)
+    capture_output(command, timeout, Some(matches)).map(|(_, output)| output)
 }
 
 fn capture_output(
     command: &mut Command,
     timeout: Duration,
     matches: Option<fn(&[u8]) -> bool>,
-    cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> io::Result<(Option<ExitStatus>, Vec<u8>)> {
     #[cfg(windows)]
     {
@@ -101,9 +88,6 @@ fn capture_output(
         let deadline = Instant::now() + timeout;
         let mut output = None;
         loop {
-            if cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
             if output.is_none()
                 && let Ok(message) = receive.try_recv()
             {
@@ -163,31 +147,6 @@ fn cli_capture_preserves_exit_status_and_bounds_slow_commands() -> io::Result<()
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     assert!(start.elapsed() < Duration::from_secs(4));
-    Ok(())
-}
-
-#[cfg(test)]
-#[test]
-fn cancellable_cli_stops_a_pending_command() -> io::Result<()> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    #[cfg(windows)]
-    let (shell, flag, slow) = ("cmd.exe", "/C", "ping -n 5 127.0.0.1");
-    #[cfg(not(windows))]
-    let (shell, flag, slow) = ("/bin/sh", "-c", "sleep 5");
-    let cancelled = AtomicBool::new(false);
-    thread::scope(|scope| {
-        scope.spawn(|| {
-            thread::sleep(Duration::from_millis(100));
-            cancelled.store(true, Ordering::Release);
-        });
-        let start = Instant::now();
-        let result = capture_cancellable(
-            Command::new(shell).args([flag, slow]), Duration::from_secs(10), &cancelled,
-        );
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
-        assert!(start.elapsed() < Duration::from_secs(4));
-    });
     Ok(())
 }
 

@@ -1,11 +1,10 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    sync::{atomic::AtomicBool, mpsc},
 };
 
-use super::{CodexAdapter, ProviderAdapter, cli_output, live, usage};
+use super::{live, usage};
 
 pub(crate) struct Replacement {
     home: PathBuf,
@@ -25,7 +24,7 @@ fn optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-pub(crate) fn authenticate(home: &Path, cancelled: &AtomicBool) -> io::Result<Replacement> {
+pub(crate) fn authenticate(home: &Path, cancelled: &AtomicBool, browser: mpsc::Sender<String>) -> io::Result<Replacement> {
     let config = optional_file(&home.join("config.toml"))?;
     let mut staged_config: toml::Table = match &config {
         Some(bytes) => {
@@ -48,16 +47,10 @@ pub(crate) fn authenticate(home: &Path, cancelled: &AtomicBool) -> io::Result<Re
     let staging = tempfile::Builder::new().prefix("angelos-login-").tempdir_in(home)?;
     fs::write(staging.path().join("config.toml"), toml::to_string(&staged_config)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid Codex configuration"))?)?;
-    let program = CodexAdapter.locate()?;
-    let mut command = CodexAdapter.login_command(staging.path(), &program)?;
-    let status = cli_output::capture_cancellable(&mut command, Duration::from_secs(180), cancelled)?;
-    if !status.success() || cancelled.load(Ordering::Acquire) {
-        return Err(crate::i18n::io_message(io::ErrorKind::Interrupted, "signInIncomplete"));
+    let email = live::browser_sign_in(staging.path(), cancelled, browser)?.email;
+    if email.trim().is_empty() {
+        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "codexSignInIdentityMissing"));
     }
-    let email = live::read_account_identity(staging.path())?
-        .map(|identity| identity.email)
-        .filter(|email| !email.trim().is_empty())
-        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::InvalidData, "codexSignInIdentityMissing"))?;
     let auth = optional_file(&staging.path().join("auth.json"))?.ok_or(io::ErrorKind::NotFound)?;
     Ok(Replacement { home: home.to_owned(), original_auth, original_config: config, auth, previous_email, email })
 }

@@ -1567,6 +1567,15 @@ fn with_profile_server<T: Send + 'static>(
     timeout: Duration,
     action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
+    with_cancellable_profile_server(home, timeout, None, action)
+}
+
+fn with_cancellable_profile_server<T: Send + 'static>(
+    home: &Path,
+    timeout: Duration,
+    cancelled: Option<&AtomicBool>,
+    action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
     let mut command = codex::profile_command(&CodexAdapter.locate()?, home);
     command
         .args(["app-server", "--listen", "stdio://"])
@@ -1599,10 +1608,22 @@ fn with_profile_server<T: Send + 'static>(
                         .and_then(|mut rpc| action(&mut rpc));
                 let _ = sender.send(result);
             })?;
-        let result = receiver
-            .recv_timeout(timeout)
-            .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))
-            .and_then(|result| result);
+        let deadline = Instant::now() + timeout;
+        let result = loop {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                break Err(io::ErrorKind::Interrupted.into());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break Err(io::ErrorKind::TimedOut.into());
+            }
+            let wait = if cancelled.is_some() { remaining.min(Duration::from_millis(100)) } else { remaining };
+            match receiver.recv_timeout(wait) {
+                Ok(result) => break result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => break Err(io::Error::other(error)),
+            }
+        };
         let _ = child.kill();
         let _ = child.wait();
         #[cfg(windows)]
@@ -1613,6 +1634,72 @@ fn with_profile_server<T: Send + 'static>(
     let _ = child.kill();
     let _ = child.wait();
     result
+}
+
+fn browser_login_url(result: &Value) -> Option<&str> {
+    let url = result["authUrl"].as_str()?;
+    let uri = url.parse::<tungstenite::http::Uri>().ok()?;
+    (result["type"] == "chatgpt"
+        && uri.scheme_str() == Some("https")
+        && uri.authority().is_some_and(|authority| authority.as_str() == "auth.openai.com")
+        && uri.path() == "/oauth/authorize").then_some(url)
+}
+
+pub(crate) fn browser_sign_in(
+    home: &Path,
+    cancelled: &AtomicBool,
+    browser: std::sync::mpsc::Sender<String>,
+) -> io::Result<crate::usage::AccountIdentity> {
+    let incomplete = || crate::i18n::io_message(io::ErrorKind::Other, "signInIncomplete");
+    with_cancellable_profile_server(home, Duration::from_secs(180), Some(cancelled), move |rpc| {
+        let result = rpc.call("account/login/start", json!({"type":"chatgpt"}))
+            .map_err(|_| incomplete())?;
+        let id = result["loginId"].as_str().ok_or_else(incomplete)?;
+        let url = browser_login_url(&result).ok_or_else(incomplete)?;
+        browser.send(url.to_owned()).map_err(|_| io::ErrorKind::Interrupted)?;
+        loop {
+            let packet = rpc.read()?;
+            if packet["method"] == "account/login/completed" && packet["params"]["loginId"] == id {
+                if packet["params"]["success"] != true {
+                    return Err(incomplete());
+                }
+                return account_identity(rpc)?.ok_or_else(|| {
+                    crate::i18n::io_message(io::ErrorKind::InvalidData, "codexSignInIdentityMissing")
+                });
+            }
+        }
+    })
+}
+
+#[test]
+fn browser_login_only_opens_the_codex_authorization_endpoint() {
+    for (url, accepted) in [
+        ("https://auth.openai.com/oauth/authorize?state=fixture", true),
+        ("https://auth.openai.com.evil.invalid/oauth/authorize", false),
+        ("https://auth.openai.com@evil.invalid/oauth/authorize", false),
+        ("http://auth.openai.com/oauth/authorize", false),
+        ("https://auth.openai.com/other", false),
+    ] {
+        assert_eq!(browser_login_url(&json!({"type":"chatgpt","authUrl":url})).is_some(), accepted);
+    }
+}
+
+#[test]
+#[ignore = "requires the native Codex CLI on PATH"]
+fn native_browser_sign_in_returns_a_url_and_can_be_cancelled() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let cancelled = AtomicBool::new(false);
+    let (browser, urls) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| -> io::Result<()> {
+        let login = scope.spawn(|| browser_sign_in(home.path(), &cancelled, browser));
+        let url = urls.recv_timeout(Duration::from_secs(15));
+        cancelled.store(true, Ordering::Release);
+        let result = login.join().expect("Codex login worker");
+        assert!(url.is_ok(), "Codex did not provide a browser URL");
+        assert_eq!(result.err().map(|error| error.kind()), Some(io::ErrorKind::Interrupted));
+        assert!(!home.path().join("auth.json").exists());
+        Ok(())
+    })
 }
 
 pub(crate) struct CodexAutomaticWindow;

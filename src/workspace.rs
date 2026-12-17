@@ -27,6 +27,7 @@ pub(crate) type Terminal = TerminalView<PtyTransport>;
 #[derive(Default)]
 pub(crate) struct CodexSignIn {
     cancelled: Arc<AtomicBool>,
+    pub(crate) browser_url: Option<String>,
     pub(crate) replacement: Option<provider::codex::sign_in::Replacement>,
     pub(crate) publishing: bool,
 }
@@ -2536,13 +2537,40 @@ impl Workspace {
         self.browser_logins.insert(id.clone(), None);
         self.error = None;
         cx.notify();
+        let (browser, url) = std::sync::mpsc::channel::<String>();
+        let browser_id = id.clone();
+        let browser_attempt = cancelled.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                match url.try_recv() {
+                    Ok(url) => {
+                        let _ = this.update_in(cx, |this, _, cx| {
+                            if let Some(attempt) = this.codex_sign_ins.get_mut(&browser_id)
+                                .filter(|attempt| Arc::ptr_eq(&attempt.cancelled, &browser_attempt))
+                                && !attempt.cancelled.load(Ordering::Acquire)
+                            {
+                                cx.open_url(&url);
+                                attempt.browser_url = Some(url);
+                                cx.notify();
+                            }
+                        });
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                    }
+                }
+            }
+        }).detach();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx.background_spawn(async move {
-                provider::codex::sign_in::authenticate(&home, &task_flag)
+                provider::codex::sign_in::authenticate(&home, &task_flag, browser)
             }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let Some(attempt) = this.codex_sign_ins.get_mut(&id)
                     .filter(|attempt| Arc::ptr_eq(&attempt.cancelled, &cancelled)) else { return };
+                attempt.browser_url = None;
                 if cancelled.load(Ordering::Acquire) {
                     this.codex_sign_ins.remove(&id);
                     this.browser_logins.remove(&id);
