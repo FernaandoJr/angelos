@@ -1025,10 +1025,16 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        let bound = self.project_sessions.as_ref()
+        let binding = self.project_sessions.as_ref()
             .and_then(|state| state.projects.get(&project))
-            .and_then(|session| session.chats.get(&chat))
-            .and_then(|binding| binding.worktree);
+            .and_then(|session| session.chats.get(&chat));
+        let bound = binding.and_then(|binding| binding.worktree);
+        let reserve = binding.and_then(|binding| binding.fallback_account.clone());
+        let backups: Vec<_> = self.accounts.iter()
+            .filter(|candidate| account.provider == crate::provider::ProviderId::CODEX
+                && candidate.provider == account.provider && candidate.id != account.id)
+            .map(|candidate| (candidate.id.clone(), candidate.name.clone()))
+            .collect();
         let mut worktrees: Vec<_> = self.project_worktrees.get(&project).into_iter().flatten()
             .filter(|worktree| worktree.phase == crate::projects::CheckoutPhase::Ready)
             .map(|worktree| {
@@ -1054,6 +1060,8 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| this.open_project_chat(project, chat, window, cx)))
             .suffix(move |_, cx| {
                 let worktrees = worktrees.clone();
+                let backups = backups.clone();
+                let reserve = reserve.clone();
                 let target = target.clone();
                 div().id(SharedString::from(format!("project-chat-worktree-menu-{chat}")))
                     .on_click(|_, _, cx| cx.stop_propagation())
@@ -1095,6 +1103,31 @@ impl Workspace {
                                             }))
                                         })
                                     }
+                                })
+                            };
+                            let menu = if backups.is_empty() && reserve.is_none() {
+                                menu
+                            } else {
+                                let backups = backups.clone();
+                                let reserve = reserve.clone();
+                                let fallback = target.clone();
+                                menu.submenu(message!(language, "projectChatFallbackMenu"), window, cx, move |menu, _, _| {
+                                    let disable = fallback.clone();
+                                    let menu = menu.item(PopupMenuItem::new(message!(language, "projectChatFallbackOff"))
+                                        .checked(reserve.is_none())
+                                        .on_click(move |_, _, cx| {
+                                            let _ = disable.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, None, cx));
+                                        }));
+                                    backups.iter().fold(menu, |menu, (id, name)| {
+                                        let fallback = fallback.clone();
+                                        let checked = reserve.as_ref() == Some(id);
+                                        let id = id.clone();
+                                        menu.item(PopupMenuItem::new(name.clone()).checked(checked)
+                                            .on_click(move |_, _, cx| {
+                                                let id = id.clone();
+                                                let _ = fallback.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, Some(id), cx));
+                                            }))
+                                    })
                                 })
                             };
                             let hide = target.clone();

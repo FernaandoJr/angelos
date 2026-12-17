@@ -769,3 +769,7 @@ navigationForward = Maju
 projectFavicon = Favicon
 projectSearchEmoji = Cari emoji
 projectNoEmojis = Emoji tidak ditemukan.
+projectChatFallbackMenu = Gunakan profil cadangan sekali saat mencapai batas penggunaan Codex
+projectChatFallbackOff = Nonaktif
+projectChatFallbackUnavailable = Profil cadangan Codex tidak tersedia atau kuotanya belum dikonfirmasi.
+projectChatFallbackFailed = Profil Codex gagal diganti. Chat tetap terhubung ke profil awal. { $detail }

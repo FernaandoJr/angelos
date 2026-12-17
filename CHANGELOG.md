@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Let a Codex project chat resume with a designated reserve profile when the current account reaches its usage limit.
+
 ### Improved
 
 - Increase the size of the app logo in the title bar.

@@ -781,3 +781,7 @@ navigationForward = Vorwärts
 projectFavicon = Favicon
 projectSearchEmoji = Emoji suchen
 projectNoEmojis = Keine Emojis gefunden.
+projectChatFallbackMenu = Beim Codex-Nutzungslimit einmal ein Ersatzprofil verwenden
+projectChatFallbackOff = Aus
+projectChatFallbackUnavailable = Das Codex-Ersatzprofil ist nicht verfügbar oder hat kein bestätigtes Kontingent.
+projectChatFallbackFailed = Das Codex-Profil konnte nicht gewechselt werden. Der Chat bleibt dem ursprünglichen Profil zugeordnet. { $detail }

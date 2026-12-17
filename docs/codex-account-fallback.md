@@ -23,14 +23,21 @@ A separate authenticated smoke test must verify two authorized test accounts,
 the destination account identity, a successful turn billed to that account,
 and reopening each profile. Exercise the native protocol on Windows and Linux.
 
-## Implementation milestones
+## Using the fallback
+
+Open the project chat's actions menu and select a reserve Codex profile under
+**Use a reserve once at the Codex usage limit**. The choice belongs to that chat
+and clears after a successful switch. Select **Off** to remove the choice sooner.
+The app resumes the same conversation in its worktree and waits for user input.
+
+## Implementation and validation
 
 - Qualify resume between isolated homes. Keep rollout transfer inside the Codex
   adapter, preserve the original rollout, and reject destination collisions.
 - Classify confirmed quota failures from the Codex protocol. Correlate with the
   profile, thread, and finished turn. Keep permission and transport failures
   outside the quota path.
-- Add an opt-in setting and ordered fallback profiles for project chats.
+- Add a per-chat opt-in with one designated reserve profile.
   Require a valid login and current quota before selecting a reserve. Show the
   reason when no alternate can run.
 - Stage the destination while preserving the saved source binding. Verify the

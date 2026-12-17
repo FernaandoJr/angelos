@@ -242,6 +242,22 @@ pub struct SessionRequest<'a> {
 
 /// A running provider session attached to the embedded terminal.
 pub trait AgentSession: Send {
+    fn take_quota_failure(&self) -> Option<crate::live::QuotaFailure> {
+        None
+    }
+
+    fn prepare_account_fallback(&mut self, _destination: &Path, _failure: &crate::live::QuotaFailure) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn confirm_account_fallback(&self, _email: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn account_fallback_stopped(&self) -> bool {
+        false
+    }
+
     fn terminal(&self) -> gpui_terminal::PtyCommand;
 
     /// Input behavior of the provider's TUI; `None` keeps ordinary shell input.

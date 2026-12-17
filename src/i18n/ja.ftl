@@ -769,3 +769,7 @@ navigationForward = 進む
 projectFavicon = ファビコン
 projectSearchEmoji = 絵文字を検索
 projectNoEmojis = 絵文字が見つかりませんでした。
+projectChatFallbackMenu = Codex の使用上限に達したら予備プロファイルに一度切り替える
+projectChatFallbackOff = オフ
+projectChatFallbackUnavailable = 予備の Codex プロファイルが利用できないか、残りの使用枠を確認できません。
+projectChatFallbackFailed = Codex プロファイルを切り替えられませんでした。チャットは元のプロファイルに紐づいています。 { $detail }

@@ -781,3 +781,7 @@ navigationForward = Suivant
 projectFavicon = Favicon
 projectSearchEmoji = Rechercher un emoji
 projectNoEmojis = Aucun emoji trouvé.
+projectChatFallbackMenu = Utiliser un profil de secours une fois à la limite de Codex
+projectChatFallbackOff = Désactivé
+projectChatFallbackUnavailable = Le profil Codex de secours est indisponible ou son quota n’est pas confirmé.
+projectChatFallbackFailed = Impossible de changer de profil Codex. Le chat reste associé au profil d’origine. { $detail }

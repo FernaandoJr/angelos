@@ -185,6 +185,22 @@ pub(crate) fn session_options(home: &Path, executable: &Path) -> io::Result<[Str
 }
 
 impl AgentSession for live::LiveSession {
+    fn take_quota_failure(&self) -> Option<live::QuotaFailure> {
+        live::LiveSession::take_quota_failure(self)
+    }
+
+    fn prepare_account_fallback(&mut self, destination: &Path, failure: &live::QuotaFailure) -> io::Result<String> {
+        live::LiveSession::prepare_account_fallback(self, destination, failure)
+    }
+
+    fn confirm_account_fallback(&self, email: &str) -> io::Result<()> {
+        live::LiveSession::confirm_account_fallback(self, email)
+    }
+
+    fn account_fallback_stopped(&self) -> bool {
+        live::LiveSession::account_fallback_stopped(self)
+    }
+
     fn confirm_checkout_move(&self) -> io::Result<()> {
         live::LiveSession::confirm_checkout_move(self)
     }

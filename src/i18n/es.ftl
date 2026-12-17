@@ -781,3 +781,7 @@ navigationForward = Adelante
 projectFavicon = Favicon
 projectSearchEmoji = Buscar emojis
 projectNoEmojis = No se encontraron emojis.
+projectChatFallbackMenu = Usar una cuenta de reserva una vez al alcanzar el límite de Codex
+projectChatFallbackOff = Desactivado
+projectChatFallbackUnavailable = El perfil de reserva de Codex no está disponible o no tiene cuota confirmada.
+projectChatFallbackFailed = No se pudo cambiar el perfil de Codex. El chat sigue vinculado al perfil original. { $detail }

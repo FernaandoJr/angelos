@@ -789,3 +789,7 @@ navigationForward = Вперёд
 projectFavicon = Фавикон
 projectSearchEmoji = Поиск эмодзи
 projectNoEmojis = Эмодзи не найдены.
+projectChatFallbackMenu = Один раз использовать резервный профиль при достижении лимита Codex
+projectChatFallbackOff = Выключено
+projectChatFallbackUnavailable = Резервный профиль Codex недоступен или его квота не подтверждена.
+projectChatFallbackFailed = Не удалось сменить профиль Codex. Чат остаётся привязан к исходному профилю. { $detail }

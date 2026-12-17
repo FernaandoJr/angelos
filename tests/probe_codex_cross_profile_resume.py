@@ -109,6 +109,8 @@ def probe(executable):
             })["turn"]
             codex.wait_for(lambda packet: packet.get("method") == "turn/completed"
                            and packet["params"]["turn"]["id"] == turn["id"])
+            record = codex.call("thread/read", {"threadId": thread_id, "includeTurns": False})["thread"]
+            assert record["status"]["type"] in ("idle", "systemError"), record["status"]
 
         verify_resume(executable, source, checkout, thread_id)
         try:

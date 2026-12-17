@@ -173,7 +173,19 @@ impl TurnStatus {
     }
 }
 
+#[derive(Default)]
+struct QuotaFallback {
+    failure: Mutex<Option<QuotaFailure>>,
+    turn_pending: AtomicBool,
+}
+
+pub(crate) struct QuotaFailure {
+    pub(crate) thread: String,
+    completed_turn: u64,
+}
+
 pub struct LiveSession {
+    quota_fallback: Arc<QuotaFallback>,
     pub(crate) checkout_guard: Option<crate::projects::ActivityGuard>,
     approvals: Arc<Approvals>,
     completed_turn: Arc<AtomicU64>,
@@ -194,6 +206,84 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
+    pub(crate) fn take_quota_failure(&self) -> Option<QuotaFailure> {
+        self.quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take()
+    }
+
+    pub(crate) fn account_fallback_stopped(&self) -> bool {
+        self.relay.as_ref().is_some_and(|(stopped, _)| stopped.load(Ordering::Acquire))
+    }
+
+    pub(crate) fn confirm_account_fallback(&self, email: &str) -> io::Result<()> {
+        let mut rpc = Rpc::connect(&self.endpoint)?;
+        if !account_identity(&mut rpc)?.is_some_and(|identity| identity.email.eq_ignore_ascii_case(email)) {
+            return Err(crate::i18n::io_message(io::ErrorKind::Other, "projectChatFallbackUnavailable"));
+        }
+        self.confirm_checkout_move()?;
+        let thread = self.resume_thread.as_deref().ok_or(io::ErrorKind::InvalidData)?;
+        let home = self.registration.parent().ok_or(io::ErrorKind::InvalidData)?;
+        let checkpoint = checkpoint_path(home, self.endpoint.workspace_session);
+        if read_thread_id(&checkpoint)?.is_some_and(|saved| saved != thread) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        accounts::write_atomic(&checkpoint, thread.as_bytes())
+    }
+
+    pub(crate) fn prepare_account_fallback(&mut self, destination: &Path, failure: &QuotaFailure) -> io::Result<String> {
+        let unavailable = || crate::i18n::io_message(io::ErrorKind::Other, "projectChatFallbackUnavailable");
+        let source = self.registration.parent().ok_or_else(unavailable)?;
+        let destination_identity = read_account_identity(destination)?.ok_or_else(unavailable)?;
+        codex::refresh_usage(destination, true, read_inactive_profile_limits)?;
+        let eligible = crate::usage::read(destination, None).limits.is_some_and(|limits| {
+            let now = crate::usage::now();
+            !limits.stale(now) && limits.windows().next().is_some()
+                && limits.windows().all(|window| {
+                    window.precise_used_percent.unwrap_or(f64::from(window.used_percent)) < 100.0
+                })
+        });
+        if !eligible {
+            return Err(unavailable());
+        }
+
+        let binding = self.endpoint.binding_lock()?;
+        let thread = failure.thread.as_str();
+        if self.endpoint.active_thread()? != thread
+            || self.completed_turn.load(Ordering::Acquire) != failure.completed_turn
+            || self.quota_fallback.turn_pending.load(Ordering::Acquire)
+            || self.turn_status() == TurnStatus::Working
+        {
+            return Err(unavailable());
+        }
+        let mut rpc = Rpc::connect(&self.endpoint)?;
+        let source_identity = account_identity(&mut rpc)?.ok_or_else(unavailable)?;
+        if source_identity.email.eq_ignore_ascii_case(&destination_identity.email) {
+            return Err(unavailable());
+        }
+        let result = rpc.call("thread/read", json!({"threadId": thread, "includeTurns": false}))?;
+        let record = &result["thread"];
+        if record["id"].as_str() != Some(thread)
+            || !matches!(record["status"]["type"].as_str(), Some("idle" | "systemError"))
+            || !self.cwd.as_deref().is_some_and(|cwd| thread_in_checkout(record, cwd))
+        {
+            return Err(unavailable());
+        }
+        let path = record["path"].as_str().map(Path::new).ok_or_else(unavailable)?;
+        let expected_suffix = format!("-{thread}.jsonl");
+        if !path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(&expected_suffix)) {
+            return Err(unavailable());
+        }
+        // Fence both the terminal relay and captured MCP destinations before stopping the writer.
+        self.endpoint.clear_binding()?;
+        if let Some((stopped, _)) = &self.relay {
+            stopped.store(true, Ordering::Release);
+        }
+        self.server.kill()?;
+        self.server.wait()?;
+        drop(binding);
+        copy_account_rollout(source, destination, path)?;
+        Ok(destination_identity.email)
+    }
+
     pub(crate) fn turn_status(&self) -> TurnStatus {
         match self.turn_status.load(Ordering::Relaxed) {
             value if value == TurnStatus::Working as u8 => TurnStatus::Working,
@@ -343,6 +433,7 @@ impl LiveSession {
             relay: None,
             completed_turn: Arc::new(AtomicU64::new(0)),
             turn_status: Arc::new(AtomicU8::new(TurnStatus::Idle as u8)),
+            quota_fallback: Arc::default(),
             _profile_lock: profile_lock,
         };
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -438,6 +529,7 @@ impl LiveSession {
         let approvals = live.approvals.clone();
         let completed_turn = live.completed_turn.clone();
         let turn_status = live.turn_status.clone();
+        let quota_fallback = live.quota_fallback.clone();
         let cwd = live.cwd.clone();
         let task = std::thread::Builder::new()
             .name("angelos-codex-relay".into())
@@ -453,6 +545,7 @@ impl LiveSession {
                     &approvals,
                     &completed_turn,
                     &turn_status,
+                    &quota_fallback,
                     permissions,
                 )
             })?;
@@ -527,6 +620,78 @@ fn terminal_command(
         Some(thread) => command.arg("resume").arg(thread),
         None => command,
     }
+}
+
+fn is_quota_failure(turn: &Value) -> bool {
+    turn["status"] == "failed" && turn["error"]["codexErrorInfo"] == "usageLimitExceeded"
+}
+
+#[test]
+fn account_fallback_requires_a_confirmed_quota_failure() {
+    assert!(is_quota_failure(&json!({"status": "failed", "error": {"codexErrorInfo": "usageLimitExceeded"}})));
+    assert!(!is_quota_failure(&json!({"status": "failed", "error": {"message": "usage limit exceeded"}})));
+    assert!(!is_quota_failure(&json!({"status": "failed", "error": {"codexErrorInfo": "unauthorized"}})));
+    assert!(!is_quota_failure(&json!({"status": "interrupted", "error": {"codexErrorInfo": "usageLimitExceeded"}})));
+}
+
+#[test]
+fn account_fallback_copies_one_rollout_and_refuses_to_overwrite_history() -> io::Result<()> {
+    let homes = tempfile::tempdir()?;
+    let source = homes.path().join("source");
+    let destination = homes.path().join("destination");
+    let relative = Path::new("sessions/2026/12/17/rollout.jsonl");
+    let rollout = source.join(relative);
+    fs::create_dir_all(rollout.parent().unwrap())?;
+    fs::create_dir(&destination)?;
+    fs::write(&rollout, "original")?;
+    copy_account_rollout(&source, &destination, &rollout)?;
+    copy_account_rollout(&source, &destination, &rollout)?;
+    let copied = destination.join(relative);
+    assert_eq!(fs::read_to_string(&copied)?, "original");
+    fs::write(&copied, "destination has newer history")?;
+    assert_eq!(copy_account_rollout(&source, &destination, &rollout).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_to_string(copied)?, "destination has newer history");
+    assert_eq!(fs::read_to_string(rollout)?, "original");
+    Ok(())
+}
+
+fn copy_account_rollout(source: &Path, destination: &Path, rollout: &Path) -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+
+    let sessions = source.join("sessions").canonicalize()?;
+    let rollout = rollout.canonicalize()?;
+    let relative = rollout.strip_prefix(sessions).map_err(io::Error::other)?;
+    let root = destination.canonicalize()?;
+    let target = root.join("sessions").join(relative);
+    let parent = target.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut directory = root.clone();
+    for part in parent.strip_prefix(&root).map_err(io::Error::other)?.components() {
+        directory.push(part);
+        crate::platform::create_data_dir(&directory)?;
+        if directory.canonicalize()? != directory {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    let mut source = fs::File::open(rollout)?;
+    let mut copy = tempfile::NamedTempFile::new_in(parent)?;
+    io::copy(&mut source, copy.as_file_mut())?;
+    copy.as_file().sync_all()?;
+    if let Err(error) = copy.persist_noclobber(&target) {
+        if error.error.kind() != io::ErrorKind::AlreadyExists
+            || !fs::symlink_metadata(&target)?.is_file()
+        {
+            return Err(error.error);
+        }
+        let hash = |path: &Path| -> io::Result<_> {
+            let mut digest = Sha256::new();
+            io::copy(&mut fs::File::open(path)?, &mut digest)?;
+            Ok(digest.finalize())
+        };
+        if hash(error.file.path())? != hash(&target)? {
+            return Err(error.error);
+        }
+    }
+    Ok(())
 }
 
 impl Drop for LiveSession {
@@ -876,6 +1041,7 @@ fn run_relay(
     approvals: &Approvals,
     completed_turn: &AtomicU64,
     turn_status: &AtomicU8,
+    quota_fallback: &QuotaFallback,
     permissions: CodexPermissions,
 ) {
     while !stopped.load(Ordering::Acquire) {
@@ -892,6 +1058,7 @@ fn run_relay(
                     approvals,
                     completed_turn,
                     turn_status,
+                    quota_fallback,
                     permissions,
                 ) && !stopped.load(Ordering::Acquire)
                 {
@@ -909,6 +1076,8 @@ fn run_relay(
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .clear();
+                quota_fallback.turn_pending.store(false, Ordering::Release);
+                quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
                 if let Err(error) = endpoint.clear_binding() {
                     eprintln!("Vínculo da conversa Codex: {error}");
                 }
@@ -935,6 +1104,7 @@ fn relay_terminal(
     approvals: &Approvals,
     completed_turn: &AtomicU64,
     turn_status: &AtomicU8,
+    quota_fallback: &QuotaFallback,
     permissions: CodexPermissions,
 ) -> io::Result<()> {
     let bearer = format!(
@@ -975,6 +1145,7 @@ fn relay_terminal(
     let mut apply_launch_permissions = true;
     let mut checkpoint_id = None;
     let mut next_checkpoint = None;
+    let mut pending_turn = None;
     while !stopped.load(Ordering::Acquire) {
         if let Some(mut message) = read_frame(&mut terminal)? {
             log_frame(home, "to_codex", &message);
@@ -1001,7 +1172,17 @@ fn relay_terminal(
                 }
                 message = Message::Text(request.to_string().into());
             }
-            if !forward_frame(&mut server, message)? {
+            let turn_request = json_frame(&message).filter(|packet| packet["method"] == "turn/start");
+            let _turn_binding = if let Some(request) = turn_request {
+                let binding = endpoint.binding_lock()?;
+                pending_turn = request.get("id").cloned();
+                quota_fallback.turn_pending.store(true, Ordering::Release);
+                quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
+                Some(binding)
+            } else {
+                None
+            };
+            if stopped.load(Ordering::Acquire) || !forward_frame(&mut server, message)? {
                 break;
             }
         }
@@ -1009,6 +1190,12 @@ fn relay_terminal(
         if let Some(message) = read_frame(&mut server)? {
             log_frame(home, "from_codex", &message);
             if let Some(response) = json_frame(&message) {
+                if pending_turn.is_some() && pending_turn.as_ref() == response.get("id") {
+                    pending_turn = None;
+                    if response.get("error").is_some() {
+                        quota_fallback.turn_pending.store(false, Ordering::Release);
+                    }
+                }
                 crate::usage::observe_codex(home, &response);
                 observe_approval(approvals, &response);
                 if checkpoint_id.as_ref() == response.get("id") && checkpoint_id.is_some() {
@@ -1095,14 +1282,21 @@ fn relay_terminal(
                 {
                     record_activity(endpoint, &response["params"]);
                     let status = if response["method"] == "turn/completed" {
+                        let turn = &response["params"]["turn"];
                         let sequence = COMPLETED_TURN_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
-                        completed_turn.store(sequence, Ordering::Relaxed);
+                        completed_turn.store(sequence, Ordering::Release);
+                        if is_quota_failure(turn) {
+                            *quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()) =
+                                Some(QuotaFailure { thread: thread.id.clone(), completed_turn: sequence });
+                        }
                         TurnStatus::from_turn(&response["params"]["turn"])
                     } else {
+                        quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
                         TurnStatus::Working
                     };
                     status.save(home, &thread.id);
                     turn_status.store(status as u8, Ordering::Relaxed);
+                    quota_fallback.turn_pending.store(false, Ordering::Release);
                     thread.checkpoint(&checkpoint_path)?;
                     if !thread.checkpointed {
                         next_checkpoint = Some(Instant::now());

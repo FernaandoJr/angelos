@@ -748,6 +748,10 @@ projectChatMoveWorktree = Mover chat para worktree
 projectChatNewInWorktree = Novo chat na worktree
 projectChatWaitForIdle = Aguarde o agente terminar antes de trocar de worktree.
 projectChatMoveFailed = Não foi possível mover o chat. A worktree anterior foi mantida. { $detail }
+projectChatFallbackMenu = Usar uma conta reserva ao atingir o limite do Codex
+projectChatFallbackOff = Desativado
+projectChatFallbackUnavailable = O perfil Codex de reserva está indisponível ou não tem cota confirmada.
+projectChatFallbackFailed = Não foi possível trocar de perfil Codex. O chat continua vinculado ao perfil original. { $detail }
 projectChatResumeUnsupported = Este provedor não consegue verificar a retomada do chat em outra worktree. Você pode criar um novo chat nela.
 
 projectSettings = Configurações do projeto

@@ -769,3 +769,7 @@ navigationForward = 前进
 projectFavicon = 网站图标
 projectSearchEmoji = 搜索表情符号
 projectNoEmojis = 未找到表情符号。
+projectChatFallbackMenu = 达到 Codex 用量上限时切换到备用配置一次
+projectChatFallbackOff = 关闭
+projectChatFallbackUnavailable = 备用 Codex 配置不可用，或无法确认其剩余额度。
+projectChatFallbackFailed = 无法切换 Codex 配置。对话仍关联原配置。 { $detail }
