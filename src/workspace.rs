@@ -1,3 +1,9 @@
+mod codex_sign_in;
+mod project_chat_launch;
+mod account_rotation;
+
+pub(crate) use codex_sign_in::CodexSignIn;
+
 use crate::diagnostics;
 use serde_json::json;
 use std::{env, io, path::PathBuf};
@@ -134,6 +140,7 @@ pub(crate) struct SessionDetails {
 enum UsageRefresh {
     All,
     Provider(ProviderId),
+    Profile(AccountId),
 }
 
 pub(crate) struct Workspace {
@@ -193,6 +200,8 @@ pub(crate) struct Workspace {
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
     pub(crate) ui_zoom_input: Entity<InputState>,
+    pub(crate) rotation_threshold_input: Entity<InputState>,
+    pub(crate) rotation_selector_widths: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<&'static str, Pixels>>>,
     pub(crate) terminal_zoom_input: Entity<InputState>,
     pub(crate) usage_schedule_error: Option<UiError>,
     pub(crate) expanded_provider_account: Option<AccountId>,
@@ -214,6 +223,7 @@ pub(crate) struct Workspace {
     pub(crate) update_restart_args: Vec<std::ffi::OsString>,
     update_exit_gate: Option<std::process::ChildStdin>,
     pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
+    pub(crate) codex_sign_ins: std::collections::HashMap<AccountId, CodexSignIn>,
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<Result<ProfileHealth, UiError>>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
@@ -223,6 +233,7 @@ pub(crate) struct Workspace {
     pub(crate) usage_now: u64,
     pub(crate) inspector: Option<Inspector>,
     inspector_watch: Option<Task<()>>,
+    pub(crate) rotation_attempts: std::collections::HashMap<Uuid, (AccountId, u64)>,
     pub(crate) details: std::collections::HashMap<Uuid, SessionDetails>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) layout: WorkspaceState,
@@ -338,6 +349,14 @@ impl Workspace {
         };
         let ui_zoom_input = new_zoom_input();
         let terminal_zoom_input = new_zoom_input();
+        let rotation_threshold_input = cx.new(|cx| {
+            let percent = layout.account_rotation.get(&ProviderId::CODEX)
+                .and_then(|policy| policy.remaining).unwrap_or(25);
+            let mut input = InputState::new(window, cx)
+                .validate(|value, _| value.len() <= 3 && value.bytes().all(|byte| byte.is_ascii_digit()));
+            input.set_value(percent.to_string(), window, cx);
+            input
+        });
         let local_profile_name = cx.new(|cx| {
             let mut input = InputState::new(window, cx);
             input.set_value(layout.local_profile_name.clone(), window, cx);
@@ -431,6 +450,8 @@ impl Workspace {
                 terminal_font_picker: None,
                 settings_search,
                 ui_zoom_input,
+                rotation_threshold_input,
+                rotation_selector_widths: Default::default(),
                 terminal_zoom_input,
                 usage_schedule_error: None,
                 expanded_provider_account: None,
@@ -455,6 +476,7 @@ impl Workspace {
                 history_loading: false,
                 history_rows: Vec::new(),
                 browser_logins: Default::default(),
+                codex_sign_ins: Default::default(),
                 profile_checks: Default::default(),
                 usage: Default::default(),
                 usage_refreshing: false,
@@ -464,6 +486,7 @@ impl Workspace {
                 usage_now: usage::now(),
                 inspector: None,
                 inspector_watch: None,
+                rotation_attempts: Default::default(),
                 narrow_sidebar_open: false,
                 details: Default::default(),
                 accounts,
@@ -499,6 +522,11 @@ impl Workspace {
         });
         entity.update(cx, |this, cx| {
             this.update_input_placeholders(window, cx);
+            cx.subscribe_in(&this.rotation_threshold_input, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_rotation_threshold(window, cx);
+                }
+            }).detach();
             for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
                 let input = this.zoom_input(surface).clone();
                 let current = this.zoom_percent(surface, cx);
@@ -593,6 +621,7 @@ impl Workspace {
             Self::watch_usage_schedule(window, cx).detach();
             Self::watch_conversation_titles(window, cx).detach();
             Self::watch_turn_status(window, cx).detach();
+            Self::watch_rotation_requests(window, cx).detach();
             crate::project_identity::watch_github_avatars(window, cx);
             Self::watch_requested_chat_opens(window, cx).detach();
             Self::watch_git_turns(window, cx).detach();
@@ -749,7 +778,9 @@ impl Workspace {
                         let failure = if !valid {
                             Some("The destination project chat is no longer available.".into())
                         } else {
-                            if !this.archive_busy && accepted.insert(path.clone()) {
+                            if !this.archive_busy && !this.codex_sign_ins.contains_key(&request.account)
+                                && accepted.insert(path.clone())
+                            {
                                 this.start_project_chat(request.project, request.chat, window, cx);
                             }
                             match this.project_agents.get(&request.chat) {
@@ -783,14 +814,30 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                if this.update_in(cx, |this, _, cx| {
+                if this.update_in(cx, |this, window, cx| {
                     let mut changed = false;
-                    for state in this.project_agents.values_mut() {
+                    let mut quota_failures = std::collections::HashMap::new();
+                    for (chat, state) in &mut this.project_agents {
                         if let AgentState::Ready { live, turn_status, .. } = state {
                             let latest = live.turn_status();
                             changed |= *turn_status != latest;
                             *turn_status = latest;
+                            if !this.archive_busy && latest != live::TurnStatus::Working
+                                && let Some(failure) = live.take_quota_failure()
+                            {
+                                quota_failures.insert(*chat, failure);
+                            }
                         }
+                    }
+                    if !quota_failures.is_empty() {
+                        for (project, chat, _) in this.rotation_chats(None) {
+                            if let Some(failure) = quota_failures.remove(&chat) {
+                                this.switch_project_chat_account(project, chat, failure, window, cx);
+                            }
+                        }
+                    }
+                    if changed {
+                        this.evaluate_cached_rotation(window, cx);
                     }
                     if changed {
                         cx.notify();
@@ -885,7 +932,7 @@ impl Workspace {
         let now = chrono::Local::now();
         for account in &self.accounts {
             let id = &account.id;
-            if self.deleting_provider_account.as_ref() == Some(id) {
+            if self.deleting_provider_account.as_ref() == Some(id) || self.codex_sign_ins.contains_key(id) {
                 continue;
             }
             let Ok(adapter) = provider::registry()
@@ -947,7 +994,8 @@ impl Workspace {
                     let profiles = this
                         .accounts
                         .iter()
-                        .filter(|account| this.deleting_provider_account.as_ref() != Some(&account.id))
+                        .filter(|account| this.deleting_provider_account.as_ref() != Some(&account.id)
+                            && !this.codex_sign_ins.contains_key(&account.id))
                         .map(|account| {
                             let ready = this.account_has_live_chat(&account.id);
                             (
@@ -975,6 +1023,7 @@ impl Workspace {
                             let manual = match &manual {
                                 Some(UsageRefresh::All) => true,
                                 Some(UsageRefresh::Provider(target)) => target == &provider,
+                                Some(UsageRefresh::Profile(target)) => target == &id,
                                 None => false,
                             };
                             let Ok(adapter) = provider::registry().resolve(&provider) else { continue };
@@ -1040,6 +1089,7 @@ impl Workspace {
                         }
                         if this.usage != latest || minute_changed || manual_refresh || history_changed {
                             this.usage = latest;
+                            this.evaluate_cached_rotation(window, cx);
                             this.usage_now = now;
                             cx.notify();
                         }
@@ -1389,11 +1439,15 @@ impl Workspace {
     }
 
     pub(crate) fn project_chat_account(&self, project: Uuid, chat: Uuid) -> Option<&Account> {
-        let binding = self.project_sessions.as_ref()?.projects.get(&project)?.chats.get(&chat)?;
+        let binding = self.project_chat_binding(project, chat)?;
         if !binding.enabled || self.deleting_provider_account.as_ref() == Some(&binding.account) {
             return None;
         }
         self.agent(&binding.account)
+    }
+
+    fn project_chat_binding(&self, project: Uuid, chat: Uuid) -> Option<&crate::project_sessions::ProjectChat> {
+        self.project_sessions.as_ref()?.projects.get(&project)?.chats.get(&chat)
     }
 
     pub(crate) fn open_project_chat(&mut self, project: Uuid, chat: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -1407,17 +1461,6 @@ impl Workspace {
         self.activate(tab, window, cx);
     }
 
-    pub(crate) fn start_project_chat(&mut self, project: Uuid, chat: Uuid, window: &Window, cx: &mut Context<Self>) {
-        self.launch_project_chat(project, chat, None, window, cx);
-    }
-
-    pub(crate) fn move_project_chat(&mut self, project: Uuid, chat: Uuid, worktree: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.launch_project_chat(project, chat, Some(worktree), window, cx);
-        if matches!(self.project_agents.get(&chat), Some(AgentState::Starting { .. })) {
-            self.open_project_chat(project, chat, window, cx);
-        }
-    }
-
     pub(crate) fn new_chat_in_worktree(&mut self, project: Uuid, chat: Uuid, worktree: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.project_chat_account(project, chat).map(|account| account.id.clone()) else {
             return;
@@ -1429,146 +1472,6 @@ impl Workspace {
         if saved && let Some(chat) = new_chat {
             self.open_project_chat(project, chat, window, cx);
         }
-    }
-
-    fn launch_project_chat(&mut self, project: Uuid, chat: Uuid, target: Option<Uuid>, window: &Window, cx: &mut Context<Self>) {
-        let busy = match self.project_agents.get(&chat) {
-            Some(AgentState::Starting { .. }) => true,
-            Some(AgentState::Ready { live, .. }) => target.is_none() || live.turn_status() == live::TurnStatus::Working,
-            _ => false,
-        };
-        if self.archive_busy || busy {
-            if target.is_some() {
-                self.error = Some(UiError::message("projectChatWaitForIdle"));
-                cx.notify();
-            }
-            return;
-        }
-        let Some(account) = self.project_chat_account(project, chat).cloned() else {
-            return;
-        };
-        let Some(repository) = self.projects.iter().find(|entry| entry.id == project).cloned() else {
-            return;
-        };
-        let repository = repository.with_defaults(&self.layout.project_defaults);
-        let binding = self.project_sessions.as_ref().unwrap().projects[&project].chats[&chat].clone();
-        if target.is_some() && target == binding.worktree {
-            return;
-        }
-        if target.is_some() && binding.worktree.is_some()
-            && !provider::registry().resolve(&account.provider)
-                .is_ok_and(|adapter| adapter.can_move_conversation())
-        {
-            self.error = Some(UiError::message("projectChatResumeUnsupported"));
-            cx.notify();
-            return;
-        }
-        let tab = Tab::ProjectChat { project, chat };
-        self.split_terminals.retain(|split| split.owner != tab);
-        let previous_live = match self.project_agents.remove(&chat) {
-            Some(AgentState::Ready { live, .. }) => Some(live),
-            _ => None,
-        };
-        self.project_chat_paths.remove(&chat);
-        let permissions = self.layout.agent_permission_mode;
-        let account_id = account.id.clone();
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async move {
-                let data = crate::platform::data_dir()?;
-                let guard = repository.session_guard(&data)?;
-                let worktree = match target.or(binding.worktree) {
-                    Some(id) if target != Some(chat) => repository.managed_checkout(&data, id)?,
-                    _ => repository.ensure_chat_checkout(&data, chat)?,
-                };
-                if worktree.phase != crate::projects::CheckoutPhase::Ready {
-                    return Err(crate::i18n::io_message(io::ErrorKind::NotFound, "gitCheckoutUnavailable"));
-                }
-                let path = repository.resolve_checkout(&worktree.path)?;
-                let mut previous = repository.previous_checkout_paths(&path).to_vec();
-                if target.is_some()
-                    && let Some(old) = binding.worktree
-                {
-                    previous.push(repository.managed_checkout(&data, old)?.path);
-                }
-                drop(previous_live);
-                // Each provider checkpoints the conversation under this chat ID.
-                // The project index is updated asynchronously for discovery and history.
-                let mut live = start_agent(&account, None, Some((&path, chat, &previous)), permissions)?;
-                if target.is_some() && binding.worktree.is_some() {
-                    live.confirm_checkout_move()?;
-                }
-                live.hold_checkout(guard);
-                Ok::<_, io::Error>((worktree.id, path, live))
-            }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this.projects.iter().any(|entry| entry.id == project)
-                    || !this.project_chat_account(project, chat).is_some_and(|account| account.id == account_id)
-                {
-                    this.stop_project_chat(chat, cx);
-                    cx.background_spawn(async move { drop(result) }).detach();
-                    return;
-                }
-                let state = match result {
-                    Ok((worktree, path, live)) => {
-                        match terminal(live.terminal().env("ANGELOS_PROJECT_CHAT", chat.to_string()), this.terminal_view_style(cx), live.prompt_input(), cx) {
-                            Ok(terminal) => {
-                                let saved = this.edit_project_sessions(|state| {
-                                    if let Some(binding) = state.projects.get_mut(&project).and_then(|session| session.chats.get_mut(&chat)) {
-                                        binding.worktree = Some(worktree);
-                                    }
-                                });
-                                if !saved {
-                                    drop(terminal);
-                                    cx.background_spawn(async move { drop(live) }).detach();
-                                    let error = this.error.clone().unwrap_or_else(|| UiError::message("conversationProjectUnavailable"));
-                                    this.project_agents.insert(chat, AgentState::Failed(error));
-                                    cx.notify();
-                                    return;
-                                }
-                                this.project_chat_paths.insert(chat, path);
-                                if let Some(entry) = this.projects.iter().find(|entry| entry.id == project).cloned() {
-                                    this.refresh_project(entry, window, cx);
-                                }
-                                if this.active.as_ref() == Some(&tab) && this.settings_page.is_none() {
-                                    this.sync_active_checkout(window, cx);
-                                    terminal.focus_handle(cx).focus(window, cx);
-                                }
-                                let subscription = cx.subscribe_in(&terminal, window, move |this, _, event, _, cx| {
-                                    if matches!(event, TerminalEvent::Exited(_)) {
-                                        this.stop_project_chat(chat, cx);
-                                        let name = crate::i18n::message!(crate::i18n::Language::resolve(this.layout.language), "genericAgent");
-                                        this.project_agents.insert(chat, AgentState::Failed(UiError::with_arg("agentSessionEnded", "name", name)));
-                                        cx.notify();
-                                    }
-                                });
-                                AgentState::Ready {
-                                    terminal,
-                                    turn_status: live.turn_status(),
-                                    live,
-                                    conversation_title: None,
-                                    _subscription: subscription,
-                                }
-                            }
-                            Err(error) => AgentState::Failed(error),
-                        }
-                    }
-                    Err(error) => AgentState::Failed(error.into()),
-                };
-                if target.is_some() && let AgentState::Failed(error) = state {
-                    this.project_agents.remove(&chat);
-                    this.error = Some(UiError::context("projectChatMoveFailed", error));
-                    if this.tabs.contains(&tab) {
-                        this.start_project_chat(project, chat, window, cx);
-                    }
-                    cx.notify();
-                    return;
-                }
-                this.project_agents.insert(chat, state);
-                cx.notify();
-            });
-        });
-        self.project_agents.insert(chat, AgentState::Starting { _task: task });
-        cx.notify();
     }
 
     fn stop_project_chat(&mut self, chat: Uuid, cx: &mut Context<Self>) {
@@ -2286,6 +2189,9 @@ impl Workspace {
     }
 
     pub(crate) fn check_profile(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
+        if self.codex_sign_ins.contains_key(&id) {
+            return;
+        }
         if self.profile_checks.get(&id).is_some_and(Option::is_none) {
             return;
         }
@@ -2315,7 +2221,7 @@ impl Workspace {
     }
 
     pub(crate) fn login(&mut self, id: &AccountId, window: &Window, cx: &mut Context<Self>) {
-        if self.browser_logins.get(id) == Some(&None) {
+        if self.browser_logins.get(id) == Some(&None) || self.codex_sign_ins.contains_key(id) {
             return;
         }
         let Some((home, provider)) = self
@@ -2324,7 +2230,14 @@ impl Workspace {
         else {
             return;
         };
+        if self.deleting_provider_account.as_ref() == Some(id) {
+            return;
+        }
         diagnostics::event("workspace.login", json!({"profile": id}));
+        if provider == ProviderId::CODEX {
+            self.start_codex_sign_in(id.clone(), home, window, cx);
+            return;
+        }
         let command = provider::registry()
             .require(&provider, Capability::SignIn)
             .and_then(|adapter| {
@@ -3815,7 +3728,7 @@ impl Workspace {
 
     pub(crate) fn delete_provider_account(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
-        if self.deleting_provider_account.is_some() {
+        if self.deleting_provider_account.is_some() || self.codex_sign_ins.contains_key(&id) {
             return;
         }
         let Some(account) = self.agent(&id).cloned() else { return };
@@ -3861,15 +3774,32 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                for (project, chat) in chats {
+                for &(project, chat) in &chats {
                     this.close(Tab::ProjectChat { project, chat }, window, cx);
+                }
+                this.accounts.retain(|account| account.id != id);
+                for policy in this.layout.account_rotation.values_mut() {
+                    policy.queue.retain(|account| account != &id);
+                    policy.paused.retain(|account| account != &id);
+                }
+                if !chats.is_empty() || this.project_sessions.as_ref().is_some_and(|state| {
+                    state.projects.values().any(|session| {
+                        session.chats.values().any(|binding| binding.fallback_account.as_ref() == Some(&id))
+                    })
+                }) {
                     this.edit_project_sessions(|state| {
-                        if let Some(session) = state.projects.get_mut(&project) {
-                            session.chats.remove(&chat);
+                        for (project, chat) in chats {
+                            if let Some(session) = state.projects.get_mut(&project) {
+                                session.remove_chat(chat);
+                            }
+                        }
+                        for binding in state.projects.values_mut().flat_map(|session| session.chats.values_mut()) {
+                            if binding.fallback_account.as_ref() == Some(&id) {
+                                binding.fallback_account = None;
+                            }
                         }
                     });
                 }
-                this.accounts.retain(|account| account.id != id);
                 this.layout.automatic_usage_windows.remove(&id);
                 this.layout.usage_window_targets.remove(&id);
                 this.layout.active_checkouts.remove(&id);

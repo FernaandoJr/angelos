@@ -1,3 +1,9 @@
+mod account_handoff;
+
+use crate::usage;
+use account_handoff::is_quota_failure;
+pub(crate) use account_handoff::browser_sign_in;
+
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -173,11 +179,29 @@ impl TurnStatus {
     }
 }
 
+#[derive(Default)]
+struct QuotaFallback {
+    failure: Mutex<Option<QuotaFailure>>,
+    turn_pending: AtomicBool,
+}
+
+#[derive(Default)]
+struct RelayState {
+    selected_thread: Mutex<Option<String>>,
+    approvals: Approvals,
+    completed_turn: AtomicU64,
+    turn_status: AtomicU8,
+    quota_fallback: QuotaFallback,
+}
+
+pub(crate) struct QuotaFailure {
+    pub(crate) thread: String,
+    completed_turn: u64,
+}
+
 pub struct LiveSession {
+    relay_state: Arc<RelayState>,
     pub(crate) checkout_guard: Option<crate::projects::ActivityGuard>,
-    approvals: Arc<Approvals>,
-    completed_turn: Arc<AtomicU64>,
-    turn_status: Arc<AtomicU8>,
     server: Child,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
@@ -194,8 +218,20 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
+    pub(crate) fn take_quota_failure(&self) -> Option<QuotaFailure> {
+        self.relay_state.quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take()
+    }
+
+    pub(crate) fn quota_witness(&self) -> Option<QuotaFailure> {
+        let thread = self.relay_state.selected_thread.lock().ok()?.clone()?;
+        Some(QuotaFailure {
+            thread,
+            completed_turn: self.relay_state.completed_turn.load(Ordering::Acquire),
+        })
+    }
+
     pub(crate) fn turn_status(&self) -> TurnStatus {
-        match self.turn_status.load(Ordering::Relaxed) {
+        match self.relay_state.turn_status.load(Ordering::Relaxed) {
             value if value == TurnStatus::Working as u8 => TurnStatus::Working,
             value if value == TurnStatus::Completed as u8 => TurnStatus::Completed,
             _ => TurnStatus::Idle,
@@ -225,7 +261,7 @@ impl LiveSession {
                         .to_str()
                         .is_some_and(|path| same_recorded_path(path, cwd))
             })
-            .map(|_| self.completed_turn.load(Ordering::Relaxed))
+            .map(|_| self.relay_state.completed_turn.load(Ordering::Relaxed))
     }
 
     pub fn start_with_thread(
@@ -328,7 +364,7 @@ impl LiveSession {
         };
         let mut live = Self {
             checkout_guard: None,
-            approvals: Arc::default(),
+            relay_state: Arc::default(),
             server,
             #[cfg(windows)]
             _job: job,
@@ -341,8 +377,6 @@ impl LiveSession {
             cwd: checkout.map(|(cwd, _, _)| cwd.to_owned()),
             terminal_address,
             relay: None,
-            completed_turn: Arc::new(AtomicU64::new(0)),
-            turn_status: Arc::new(AtomicU8::new(TurnStatus::Idle as u8)),
             _profile_lock: profile_lock,
         };
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -428,16 +462,14 @@ impl LiveSession {
         };
         if let Some(thread) = &live.resume_thread {
             let status = TurnStatus::restore(home, thread).unwrap_or_default();
-            live.turn_status.store(status as u8, Ordering::Relaxed);
+            live.relay_state.turn_status.store(status as u8, Ordering::Relaxed);
         }
         accounts::write_atomic(&live.registration, &serde_json::to_vec(&live.endpoint)?)?;
         let relay: Endpoint = live.endpoint.clone();
         let home = home.to_owned();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_signal = stopped.clone();
-        let approvals = live.approvals.clone();
-        let completed_turn = live.completed_turn.clone();
-        let turn_status = live.turn_status.clone();
+        let relay_state = live.relay_state.clone();
         let cwd = live.cwd.clone();
         let task = std::thread::Builder::new()
             .name("angelos-codex-relay".into())
@@ -450,9 +482,7 @@ impl LiveSession {
                     cwd.as_deref(),
                     relocate_thread.as_deref(),
                     &stop_signal,
-                    &approvals,
-                    &completed_turn,
-                    &turn_status,
+                    &relay_state,
                     permissions,
                 )
             })?;
@@ -470,20 +500,11 @@ impl LiveSession {
             return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationFolderChanged"));
         };
         let mut rpc = Rpc::connect(&self.endpoint)?;
-        let response = rpc.call("thread/resume", json!({
-            "threadId": thread,
-            "cwd": crate::platform::terminal_directory(cwd),
-        }))?;
-        if response["thread"]["id"].as_str() != Some(thread)
-            || !thread_in_checkout(&response["thread"], cwd)
-        {
-            return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "conversationFolderChanged"));
-        }
-        Ok(())
+        Self::verify_resume(&mut rpc, thread, cwd)
     }
 
     pub(crate) fn take_new_approvals(&self) -> Vec<&'static str> {
-        self.approvals
+        self.relay_state.approvals
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .values_mut()
@@ -873,9 +894,7 @@ fn run_relay(
     cwd: Option<&Path>,
     relocate_thread: Option<&str>,
     stopped: &AtomicBool,
-    approvals: &Approvals,
-    completed_turn: &AtomicU64,
-    turn_status: &AtomicU8,
+    state: &RelayState,
     permissions: CodexPermissions,
 ) {
     while !stopped.load(Ordering::Acquire) {
@@ -889,9 +908,7 @@ fn run_relay(
                     cwd,
                     relocate_thread,
                     stopped,
-                    approvals,
-                    completed_turn,
-                    turn_status,
+                    state,
                     permissions,
                 ) && !stopped.load(Ordering::Acquire)
                 {
@@ -905,10 +922,12 @@ fn run_relay(
                         }),
                     );
                 }
-                approvals
+                state.approvals
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .clear();
+                state.quota_fallback.turn_pending.store(false, Ordering::Release);
+                state.quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
                 if let Err(error) = endpoint.clear_binding() {
                     eprintln!("Vínculo da conversa Codex: {error}");
                 }
@@ -932,11 +951,10 @@ fn relay_terminal(
     cwd: Option<&Path>,
     relocate_thread: Option<&str>,
     stopped: &AtomicBool,
-    approvals: &Approvals,
-    completed_turn: &AtomicU64,
-    turn_status: &AtomicU8,
+    state: &RelayState,
     permissions: CodexPermissions,
 ) -> io::Result<()> {
+    let RelayState { approvals, completed_turn, turn_status, quota_fallback, selected_thread } = state;
     let bearer = format!(
         "Bearer {}",
         fs::read_to_string(&endpoint.token_file)?.trim()
@@ -975,41 +993,58 @@ fn relay_terminal(
     let mut apply_launch_permissions = true;
     let mut checkpoint_id = None;
     let mut next_checkpoint = None;
+    let mut pending_turn = None;
     while !stopped.load(Ordering::Acquire) {
         if let Some(mut message) = read_frame(&mut terminal)? {
-            log_frame(home, "to_codex", &message);
-            if let Some(mut request) = json_frame(&message)
-                && matches!(
-                    request["method"].as_str(),
-                    Some("thread/start" | "thread/resume" | "thread/fork")
-                )
-                && let Some(id) = request.get("id")
-            {
-                let _guard = endpoint.binding_lock()?;
-                endpoint.clear_binding()?;
-                selection_requests.push(id.clone());
-                // The TUI can supply its own defaults, and resume can inherit
-                // an older policy. Apply the app's preset on the first selection.
-                if apply_launch_permissions {
-                    permissions.configure_thread(&mut request["params"]);
+            let mut turn_binding = None;
+            if let Some(mut request) = json_frame(&message) {
+                log_packet(home, "to_codex", &request, message.len());
+                match request["method"].as_str() {
+                    Some("turn/start") => {
+                        turn_binding = Some(endpoint.binding_lock()?);
+                        pending_turn = request.get("id").cloned();
+                        quota_fallback.turn_pending.store(true, Ordering::Release);
+                        quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
+                    }
+                    Some("thread/start" | "thread/resume" | "thread/fork") if request.get("id").is_some() => {
+                        let _guard = endpoint.binding_lock()?;
+                        endpoint.clear_binding()?;
+                        *selected_thread.lock().unwrap_or_else(|error| error.into_inner()) = None;
+                        selection_requests.push(request["id"].clone());
+                        // Apply the app's preset on the first selection.
+                        if apply_launch_permissions {
+                            permissions.configure_thread(&mut request["params"]);
+                        }
+                        if let (Some(thread), Some(cwd)) = (relocate_thread, cwd)
+                            && request["method"] == "thread/resume"
+                            && request["params"]["threadId"] == thread
+                        {
+                            request["params"]["cwd"] = json!(crate::platform::terminal_directory(cwd));
+                        }
+                        message = Message::Text(request.to_string().into());
+                    }
+                    _ => {}
                 }
-                if let (Some(thread), Some(cwd)) = (relocate_thread, cwd)
-                    && request["method"] == "thread/resume"
-                    && request["params"]["threadId"] == thread
-                {
-                    request["params"]["cwd"] = json!(crate::platform::terminal_directory(cwd));
-                }
-                message = Message::Text(request.to_string().into());
             }
-            if !forward_frame(&mut server, message)? {
+            if stopped.load(Ordering::Acquire) || !forward_frame(&mut server, message)? {
                 break;
             }
+            drop(turn_binding);
         }
 
         if let Some(message) = read_frame(&mut server)? {
-            log_frame(home, "from_codex", &message);
             if let Some(response) = json_frame(&message) {
+                log_packet(home, "from_codex", &response, message.len());
+                if pending_turn.is_some() && pending_turn.as_ref() == response.get("id") {
+                    pending_turn = None;
+                    if response.get("error").is_some() {
+                        quota_fallback.turn_pending.store(false, Ordering::Release);
+                    }
+                }
                 crate::usage::observe_codex(home, &response);
+                if response["method"] == "account/rateLimits/updated" {
+                    crate::account_rotation::desktop::notify(home);
+                }
                 observe_approval(approvals, &response);
                 if checkpoint_id.as_ref() == response.get("id") && checkpoint_id.is_some() {
                     checkpoint_id = None;
@@ -1084,7 +1119,17 @@ fn relay_terminal(
                             &endpoint.active_thread_path(),
                             thread.id.as_bytes(),
                         )?;
+                        *selected_thread.lock().unwrap_or_else(|error| error.into_inner()) = Some(thread.id.clone());
                         record_activity(endpoint, &json!({"threadId":thread.id}));
+                        if thread.checkpointed && turn_status.load(Ordering::Relaxed) != TurnStatus::Working as u8
+                            && usage::read(home, None).limits.is_some_and(|limits| limits.exhausted(usage::now()))
+                        {
+                            *quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()) =
+                                Some(QuotaFailure {
+                                    thread: thread.id.clone(),
+                                    completed_turn: completed_turn.load(Ordering::Acquire),
+                                });
+                        }
                     }
                 }
                 if matches!(
@@ -1095,14 +1140,28 @@ fn relay_terminal(
                 {
                     record_activity(endpoint, &response["params"]);
                     let status = if response["method"] == "turn/completed" {
+                        let turn = &response["params"]["turn"];
                         let sequence = COMPLETED_TURN_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
-                        completed_turn.store(sequence, Ordering::Relaxed);
+                        completed_turn.store(sequence, Ordering::Release);
+                        // Codex can finish the turn that uses the last of the quota.
+                        // Switch at that boundary without requiring another failed prompt.
+                        let exhausted = turn["status"] == "completed"
+                            && usage::read(home, None).limits.is_some_and(|limits| limits.exhausted(usage::now()));
+                        if is_quota_failure(turn) || exhausted {
+                            *quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()) =
+                                Some(QuotaFailure { thread: thread.id.clone(), completed_turn: sequence });
+                        }
                         TurnStatus::from_turn(&response["params"]["turn"])
                     } else {
+                        quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
                         TurnStatus::Working
                     };
                     status.save(home, &thread.id);
                     turn_status.store(status as u8, Ordering::Relaxed);
+                    quota_fallback.turn_pending.store(false, Ordering::Release);
+                    if response["method"] == "turn/completed" {
+                        crate::account_rotation::desktop::notify(home);
+                    }
                     thread.checkpoint(&checkpoint_path)?;
                     if !thread.checkpointed {
                         next_checkpoint = Some(Instant::now());
@@ -1190,10 +1249,7 @@ fn observe_approval(pending: &Approvals, packet: &Value) {
     }
 }
 
-fn log_frame(home: &Path, direction: &str, frame: &Message) {
-    let Some(packet) = json_frame(frame) else {
-        return;
-    };
+fn log_packet(home: &Path, direction: &str, packet: &Value, bytes: usize) {
     let params = &packet["params"];
     let thread = &packet["result"]["thread"];
     let turn = &params["turn"];
@@ -1210,7 +1266,7 @@ fn log_frame(home: &Path, direction: &str, frame: &Message) {
             "mcp_tool": params["item"]["tool"].as_str(),
             "status": turn["status"].as_str(),
             "rpc_error_code": packet["error"]["code"].as_i64(),
-            "bytes": frame.len(),
+            "bytes": bytes,
         }),
     );
 }
@@ -1353,6 +1409,15 @@ fn with_profile_server<T: Send + 'static>(
     timeout: Duration,
     action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
+    with_cancellable_profile_server(home, timeout, None, action)
+}
+
+fn with_cancellable_profile_server<T: Send + 'static>(
+    home: &Path,
+    timeout: Duration,
+    cancelled: Option<&AtomicBool>,
+    action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
     let mut command = codex::profile_command(&CodexAdapter.locate()?, home);
     command
         .args(["app-server", "--listen", "stdio://"])
@@ -1385,10 +1450,22 @@ fn with_profile_server<T: Send + 'static>(
                         .and_then(|mut rpc| action(&mut rpc));
                 let _ = sender.send(result);
             })?;
-        let result = receiver
-            .recv_timeout(timeout)
-            .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))
-            .and_then(|result| result);
+        let deadline = Instant::now() + timeout;
+        let result = loop {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                break Err(io::ErrorKind::Interrupted.into());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break Err(io::ErrorKind::TimedOut.into());
+            }
+            let wait = if cancelled.is_some() { remaining.min(Duration::from_millis(100)) } else { remaining };
+            match receiver.recv_timeout(wait) {
+                Ok(result) => break result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => break Err(io::Error::other(error)),
+            }
+        };
         let _ = child.kill();
         let _ = child.wait();
         #[cfg(windows)]
