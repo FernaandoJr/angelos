@@ -2089,11 +2089,15 @@ impl Workspace {
             let open = self.expanded_provider_account.as_ref() == Some(&account.id);
             let first = index == 0;
             let last = index + 1 == accounts.len();
-            let status = self.browser_logins.get(&account.id).map(|status| match status {
-                None => (message!(language, "waitingForSignIn"), colors(cx).muted),
-                Some(true) => (message!(language, "connected"), colors(cx).success),
-                Some(false) => (message!(language, "signInIncomplete"), colors(cx).error),
-            });
+            let status = if self.codex_sign_ins.contains_key(&account.id) {
+                Some((message!(language, "waitingForSignIn"), colors(cx).muted))
+            } else {
+                self.browser_logins.get(&account.id).map(|status| match status {
+                    None => (message!(language, "waitingForSignIn"), colors(cx).muted),
+                    Some(true) => (message!(language, "connected"), colors(cx).success),
+                    Some(false) => (message!(language, "signInIncomplete"), colors(cx).error),
+                })
+            };
             let id = account.id.clone();
             let email = self.usage.get(&id)
                 .and_then(|usage| usage.identity.as_ref())
@@ -2213,38 +2217,39 @@ impl Workspace {
     }
 
     fn codex_sign_in_controls(&self, account: &Account, cx: &Context<Self>) -> Div {
+        use crate::workspace::CodexSignIn;
+
         let language = Language::resolve(self.layout.language);
         let id = account.id.clone();
         if let Some(attempt) = self.codex_sign_ins.get(&id) {
             let cancel_id = id.clone();
-            let mut panel = div().flex().flex_col().gap_2();
-            if let Some(replacement) = &attempt.replacement {
-                let label = if replacement.changes_account() {
-                    message!(language, "codexSignInConfirmChange",
-                        previous = replacement.previous_email.as_deref().unwrap_or_default(),
-                        account = replacement.email.as_str())
-                } else {
-                    message!(language, "codexSignInConfirm", account = replacement.email.as_str())
-                };
-                panel = panel.child(div().text_sm().child(label))
-                    .child(control("apply-codex-sign-in", message!(language, "codexSignInApply"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.confirm_codex_sign_in(id.clone(), window, cx);
-                        })));
-            } else {
-                panel = panel.child(div().text_sm().child(if attempt.publishing {
-                    message!(language, "codexSignInApplying")
-                } else {
-                    message!(language, "codexSignInAwaitBrowser")
-                }));
-            }
-            return panel.when_some(attempt.browser_url.clone(), |panel, url| {
-                panel.child(control("reopen-codex-browser-sign-in", message!(language, "codexSignInBrowser"))
-                    .on_click(move |_, _, cx| cx.open_url(&url)))
-            }).when(!attempt.publishing, |panel| {
-                panel.child(control("cancel-codex-sign-in", message!(language, "cancel"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.cancel_codex_sign_in(&cancel_id, cx))))
-            });
+            let panel = div().flex().flex_col().gap_2();
+            let panel = match attempt {
+                CodexSignIn::Confirm(replacement) => {
+                    let label = if replacement.changes_account() {
+                        message!(language, "codexSignInConfirmChange",
+                            previous = replacement.previous_email.as_deref().unwrap_or_default(),
+                            account = replacement.email.as_str())
+                    } else {
+                        message!(language, "codexSignInConfirm", account = replacement.email.as_str())
+                    };
+                    panel.child(div().text_sm().child(label))
+                        .child(control("apply-codex-sign-in", message!(language, "codexSignInApply"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_codex_sign_in(id.clone(), window, cx);
+                            })))
+                }
+                CodexSignIn::Browser { url, .. } => panel
+                    .child(div().text_sm().child(message!(language, "codexSignInAwaitBrowser")))
+                    .when_some(url.clone(), |panel, url| {
+                        panel.child(control("reopen-codex-browser-sign-in", message!(language, "codexSignInBrowser"))
+                            .on_click(move |_, _, cx| cx.open_url(&url)))
+                    }),
+                CodexSignIn::Applying => return panel.child(div().text_sm().child(message!(language, "codexSignInApplying"))),
+            };
+            return panel
+                .child(control("cancel-codex-sign-in", message!(language, "cancel"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.cancel_codex_sign_in(&cancel_id, cx))));
         }
         let identity = self.usage.get(&id).and_then(|usage| usage.identity.as_ref());
         let signed_in = identity.is_some() || self.browser_logins.get(&id) == Some(&Some(true));

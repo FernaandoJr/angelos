@@ -279,8 +279,7 @@ pub(crate) fn refresh_usage(
     usage::refresh_with(home, manual, |home| {
         let response = read(home)?;
         let groups = &response["rateLimitsByLimitId"];
-        let group = groups.get("codex").unwrap_or(&response["rateLimits"]);
-        let mut result = decode_sparse_usage(group)?;
+        let mut result = decode_sparse_usage(primary_rate_limits(&response))?;
         result.other_limits = groups
             .as_object()
             .into_iter()
@@ -294,6 +293,32 @@ pub(crate) fn refresh_usage(
             .collect();
         Ok(result)
     })
+}
+
+fn primary_rate_limits(response: &serde_json::Value) -> &serde_json::Value {
+    response["rateLimitsByLimitId"].get("codex").unwrap_or(&response["rateLimits"])
+}
+
+pub(crate) fn reserve_has_quota(response: &serde_json::Value, now: u64) -> io::Result<bool> {
+    let limits = decode_sparse_usage(primary_rate_limits(response))?.pair;
+    Ok(limits.windows().next().is_some() && limits.windows().all(|window| {
+        window.resets_at.is_none_or(|reset| reset > now)
+            && window.precise_used_percent.unwrap_or(f64::from(window.used_percent)) < 100.0
+    }))
+}
+
+#[test]
+fn reserve_requires_a_nonexpired_window_with_remaining_quota() -> io::Result<()> {
+    use serde_json::json;
+
+    let snapshot = |used, resets| json!({
+        "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": used, "resetsAt": resets}}}
+    });
+    assert!(reserve_has_quota(&snapshot(45, 200), 100)?);
+    assert!(!reserve_has_quota(&snapshot(100, 200), 100)?);
+    assert!(!reserve_has_quota(&snapshot(45, 100), 100)?);
+    assert!(!reserve_has_quota(&json!({"rateLimits":{}}), 100)?);
+    Ok(())
 }
 
 pub(crate) fn decode_sparse_usage(

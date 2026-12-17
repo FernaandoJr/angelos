@@ -1,7 +1,11 @@
+mod codex_sign_in;
+mod project_chat_launch;
+
+pub(crate) use codex_sign_in::CodexSignIn;
+
 use crate::diagnostics;
 use serde_json::json;
 use std::{env, io, path::PathBuf};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use gpui_kit::component::input::{
     InputEvent, InputState, NumberInputEvent, NumberStep, StepAction, TextareaState,
@@ -23,14 +27,6 @@ use crate::{
 };
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
-
-#[derive(Default)]
-pub(crate) struct CodexSignIn {
-    cancelled: Arc<AtomicBool>,
-    pub(crate) browser_url: Option<String>,
-    pub(crate) replacement: Option<provider::codex::sign_in::Replacement>,
-    pub(crate) publishing: bool,
-}
 
 pub(crate) enum TerminalTitle {
     Named(String),
@@ -143,6 +139,7 @@ pub(crate) struct SessionDetails {
 enum UsageRefresh {
     All,
     Provider(ProviderId),
+    Profile(AccountId),
 }
 
 pub(crate) struct Workspace {
@@ -760,7 +757,9 @@ impl Workspace {
                         let failure = if !valid {
                             Some("The destination project chat is no longer available.".into())
                         } else {
-                            if !this.archive_busy && accepted.insert(path.clone()) {
+                            if !this.archive_busy && !this.codex_sign_ins.contains_key(&request.account)
+                                && accepted.insert(path.clone())
+                            {
                                 this.start_project_chat(request.project, request.chat, window, cx);
                             }
                             match this.project_agents.get(&request.chat) {
@@ -802,7 +801,7 @@ impl Workspace {
                             let latest = live.turn_status();
                             changed |= *turn_status != latest;
                             *turn_status = latest;
-                            if latest != live::TurnStatus::Working
+                            if !this.archive_busy && latest != live::TurnStatus::Working
                                 && let Some(failure) = live.take_quota_failure()
                             {
                                 quota_failures.insert(*chat, failure);
@@ -1002,6 +1001,7 @@ impl Workspace {
                             let manual = match &manual {
                                 Some(UsageRefresh::All) => true,
                                 Some(UsageRefresh::Provider(target)) => target == &provider,
+                                Some(UsageRefresh::Profile(target)) => target == &id,
                                 None => false,
                             };
                             let Ok(adapter) = provider::registry().resolve(&provider) else { continue };
@@ -1416,11 +1416,15 @@ impl Workspace {
     }
 
     pub(crate) fn project_chat_account(&self, project: Uuid, chat: Uuid) -> Option<&Account> {
-        let binding = self.project_sessions.as_ref()?.projects.get(&project)?.chats.get(&chat)?;
+        let binding = self.project_chat_binding(project, chat)?;
         if !binding.enabled || self.deleting_provider_account.as_ref() == Some(&binding.account) {
             return None;
         }
         self.agent(&binding.account)
+    }
+
+    fn project_chat_binding(&self, project: Uuid, chat: Uuid) -> Option<&crate::project_sessions::ProjectChat> {
+        self.project_sessions.as_ref()?.projects.get(&project)?.chats.get(&chat)
     }
 
     pub(crate) fn open_project_chat(&mut self, project: Uuid, chat: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -1434,17 +1438,6 @@ impl Workspace {
         self.activate(tab, window, cx);
     }
 
-    pub(crate) fn start_project_chat(&mut self, project: Uuid, chat: Uuid, window: &Window, cx: &mut Context<Self>) {
-        self.launch_project_chat(project, chat, None, None, window, cx);
-    }
-
-    pub(crate) fn move_project_chat(&mut self, project: Uuid, chat: Uuid, worktree: Uuid, window: &mut Window, cx: &mut Context<Self>) {
-        self.launch_project_chat(project, chat, Some(worktree), None, window, cx);
-        if matches!(self.project_agents.get(&chat), Some(AgentState::Starting { .. })) {
-            self.open_project_chat(project, chat, window, cx);
-        }
-    }
-
     pub(crate) fn new_chat_in_worktree(&mut self, project: Uuid, chat: Uuid, worktree: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.project_chat_account(project, chat).map(|account| account.id.clone()) else {
             return;
@@ -1456,250 +1449,6 @@ impl Workspace {
         if saved && let Some(chat) = new_chat {
             self.open_project_chat(project, chat, window, cx);
         }
-    }
-
-    pub(crate) fn set_project_chat_fallback(
-        &mut self, project: Uuid, chat: Uuid, reserve: Option<AccountId>, cx: &mut Context<Self>,
-    ) {
-        if matches!(self.project_agents.get(&chat), Some(AgentState::Starting { .. })) {
-            return;
-        }
-        self.edit_project_sessions(|state| {
-            if let Some(binding) = state.projects.get_mut(&project).and_then(|session| session.chats.get_mut(&chat)) {
-                binding.fallback_account = reserve;
-            }
-        });
-        cx.notify();
-    }
-
-    fn switch_project_chat_account(
-        &mut self, project: Uuid, chat: Uuid, failure: live::QuotaFailure, window: &Window, cx: &mut Context<Self>,
-    ) {
-        let Some(binding) = self.project_sessions.as_ref().and_then(|state| state.projects.get(&project))
-            .and_then(|session| session.chats.get(&chat)) else { return };
-        let Some(reserve) = binding.fallback_account.as_ref() else { return };
-        let Some(account) = self.agent(reserve).filter(|account| {
-            account.id != binding.account && account.provider == provider::ProviderId::CODEX
-                && self.deleting_provider_account.as_ref() != Some(&account.id)
-                && !self.codex_sign_ins.contains_key(&account.id)
-        }).cloned() else {
-            self.error = Some(UiError::message("projectChatFallbackUnavailable"));
-            cx.notify();
-            return;
-        };
-        self.launch_project_chat(project, chat, None, Some((account, failure)), window, cx);
-    }
-
-    fn launch_project_chat(&mut self, project: Uuid, chat: Uuid, target: Option<Uuid>, fallback: Option<(Account, live::QuotaFailure)>, window: &Window, cx: &mut Context<Self>) {
-        let busy = match self.project_agents.get(&chat) {
-            Some(AgentState::Starting { .. }) => true,
-            Some(AgentState::Ready { live, .. }) => (target.is_none() && fallback.is_none()) || live.turn_status() == live::TurnStatus::Working,
-            _ => false,
-        };
-        if self.archive_busy || busy {
-            if target.is_some() {
-                self.error = Some(UiError::message("projectChatWaitForIdle"));
-                cx.notify();
-            }
-            return;
-        }
-        let Some(account) = self.project_chat_account(project, chat).cloned() else {
-            return;
-        };
-        if self.codex_sign_ins.contains_key(&account.id) {
-            self.error = Some(UiError::message("codexSignInInProgress"));
-            cx.notify();
-            return;
-        }
-        let Some(repository) = self.projects.iter().find(|entry| entry.id == project).cloned() else {
-            return;
-        };
-        let repository = repository.with_defaults(&self.layout.project_defaults);
-        let binding = self.project_sessions.as_ref().unwrap().projects[&project].chats[&chat].clone();
-        if target.is_some() && target == binding.worktree {
-            return;
-        }
-        if target.is_some() && binding.worktree.is_some()
-            && !provider::registry().resolve(&account.provider)
-                .is_ok_and(|adapter| adapter.can_move_conversation())
-        {
-            self.error = Some(UiError::message("projectChatResumeUnsupported"));
-            cx.notify();
-            return;
-        }
-        let tab = Tab::ProjectChat { project, chat };
-        if fallback.is_none() {
-            self.split_terminals.retain(|split| split.owner != tab);
-        }
-        let (mut previous_live, previous_view) = match self.project_agents.remove(&chat) {
-            Some(AgentState::Ready { live, terminal, turn_status, conversation_title, _subscription }) => {
-                (Some(live), fallback.as_ref().map(|_| (terminal, turn_status, conversation_title, _subscription)))
-            }
-            _ => (None, None),
-        };
-        let previous_path = self.project_chat_paths.remove(&chat);
-        let permissions = self.layout.agent_permission_mode;
-        let account_id = account.id.clone();
-        let switched_account = fallback.as_ref().map(|(destination, failure)| (destination.id.clone(), failure.thread.clone()));
-        let task = cx.spawn_in(window, async move |this, cx| {
-            let (result, recoverable) = cx.background_spawn(async move {
-                let result = (|| {
-                    let data = crate::platform::data_dir()?;
-                    let guard = repository.session_guard(&data)?;
-                    let worktree = match target.or(binding.worktree) {
-                        Some(id) if target != Some(chat) => repository.managed_checkout(&data, id)?,
-                        _ => repository.ensure_chat_checkout(&data, chat)?,
-                    };
-                    if worktree.phase != crate::projects::CheckoutPhase::Ready {
-                        return Err(crate::i18n::io_message(io::ErrorKind::NotFound, "gitCheckoutUnavailable"));
-                    }
-                    let path = repository.resolve_checkout(&worktree.path)?;
-                    let mut previous = repository.previous_checkout_paths(&path).to_vec();
-                    if target.is_some()
-                        && let Some(old) = binding.worktree
-                    {
-                        previous.push(repository.managed_checkout(&data, old)?.path);
-                    }
-                    let fallback_identity = if let Some((destination, failure)) = &fallback {
-                        let source = previous_live.as_mut().ok_or(io::ErrorKind::NotFound)?;
-                        Some(source.prepare_account_fallback(&destination.home, failure)?)
-                    } else {
-                        None
-                    };
-                    drop(previous_live.take());
-                    // Each provider checkpoints the conversation under this chat ID.
-                    // The project index is updated asynchronously for discovery and history.
-                    let (launch_account, thread) = fallback.as_ref().map_or((&account, None), |(destination, failure)| {
-                        (destination, Some(failure.thread.as_str()))
-                    });
-                    let mut live = start_agent(launch_account, thread, Some((&path, chat, &previous)), permissions)?;
-                    if let Some(email) = fallback_identity {
-                        live.confirm_account_fallback(&email)?;
-                    } else if target.is_some() && binding.worktree.is_some() {
-                        live.confirm_checkout_move()?;
-                    }
-                    live.hold_checkout(guard);
-                    Ok::<_, io::Error>((worktree.id, path, live))
-                })();
-                let recoverable = if fallback.is_some()
-                    && previous_live.as_ref().is_some_and(|live| !live.account_fallback_stopped())
-                {
-                    previous_live.take()
-                } else {
-                    None
-                };
-                (result, recoverable)
-            }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if !this.projects.iter().any(|entry| entry.id == project)
-                    || !this.project_chat_account(project, chat).is_some_and(|account| account.id == account_id)
-                {
-                    this.stop_project_chat(chat, cx);
-                    cx.background_spawn(async move { drop((result, recoverable)) }).detach();
-                    return;
-                }
-                let result = match (result, recoverable, previous_view) {
-                    (Err(error), Some(live), Some((terminal, turn_status, conversation_title, _subscription))) => {
-                        if let Some(path) = previous_path {
-                            this.project_chat_paths.insert(chat, path);
-                        }
-                        if this.active.as_ref() == Some(&tab) && this.settings_page.is_none() {
-                            terminal.focus_handle(cx).focus(window, cx);
-                        }
-                        this.project_agents.insert(chat, AgentState::Ready { live, terminal, turn_status, conversation_title, _subscription });
-                        this.error = Some(UiError::context("projectChatFallbackFailed", error));
-                        cx.notify();
-                        return;
-                    }
-                    (result, _, _) => result,
-                };
-                if switched_account.as_ref().is_some_and(|(id, _)| {
-                    this.agent(id).is_none() || this.deleting_provider_account.as_ref() == Some(id)
-                        || this.codex_sign_ins.contains_key(id)
-                }) {
-                    this.project_agents.remove(&chat);
-                    cx.background_spawn(async move { drop(result) }).detach();
-                    this.error = Some(UiError::message("projectChatFallbackUnavailable"));
-                    if this.tabs.contains(&tab) {
-                        this.start_project_chat(project, chat, window, cx);
-                    }
-                    cx.notify();
-                    return;
-                }
-                let state = match result {
-                    Ok((worktree, path, live)) => {
-                        match terminal(live.terminal().env("ANGELOS_PROJECT_CHAT", chat.to_string()), this.terminal_view_style(cx), live.prompt_input(), cx) {
-                            Ok(terminal) => {
-                                let saved = this.edit_project_sessions(|state| {
-                                    if let Some(binding) = state.projects.get_mut(&project).and_then(|session| session.chats.get_mut(&chat)) {
-                                        binding.worktree = Some(worktree);
-                                        if let Some((id, thread)) = &switched_account {
-                                            binding.account = id.clone();
-                                            binding.thread = Some(thread.clone());
-                                            binding.fallback_account = None;
-                                        }
-                                    }
-                                });
-                                if !saved {
-                                    drop(terminal);
-                                    cx.background_spawn(async move { drop(live) }).detach();
-                                    let error = this.error.clone().unwrap_or_else(|| UiError::message("conversationProjectUnavailable"));
-                                    this.project_agents.remove(&chat);
-                                    if switched_account.is_some() && this.tabs.contains(&tab) {
-                                        this.start_project_chat(project, chat, window, cx);
-                                    } else {
-                                        this.project_agents.insert(chat, AgentState::Failed(error));
-                                    }
-                                    cx.notify();
-                                    return;
-                                }
-                                this.project_chat_paths.insert(chat, path);
-                                if let Some(entry) = this.projects.iter().find(|entry| entry.id == project).cloned() {
-                                    this.refresh_project(entry, window, cx);
-                                }
-                                if this.active.as_ref() == Some(&tab) && this.settings_page.is_none() {
-                                    this.sync_active_checkout(window, cx);
-                                    terminal.focus_handle(cx).focus(window, cx);
-                                }
-                                let subscription = cx.subscribe_in(&terminal, window, move |this, terminal, event, _, cx| {
-                                    if matches!(event, TerminalEvent::Exited(_))
-                                        && matches!(this.project_agents.get(&chat), Some(AgentState::Ready { terminal: active, .. }) if active.entity_id() == terminal.entity_id())
-                                    {
-                                        this.stop_project_chat(chat, cx);
-                                        let name = crate::i18n::message!(crate::i18n::Language::resolve(this.layout.language), "genericAgent");
-                                        this.project_agents.insert(chat, AgentState::Failed(UiError::with_arg("agentSessionEnded", "name", name)));
-                                        cx.notify();
-                                    }
-                                });
-                                AgentState::Ready {
-                                    terminal,
-                                    turn_status: live.turn_status(),
-                                    live,
-                                    conversation_title: None,
-                                    _subscription: subscription,
-                                }
-                            }
-                            Err(error) => AgentState::Failed(error),
-                        }
-                    }
-                    Err(error) => AgentState::Failed(error.into()),
-                };
-                if (target.is_some() || switched_account.is_some()) && let AgentState::Failed(error) = state {
-                    this.project_agents.remove(&chat);
-                    let key = if switched_account.is_some() { "projectChatFallbackFailed" } else { "projectChatMoveFailed" };
-                    this.error = Some(UiError::context(key, error));
-                    if this.tabs.contains(&tab) {
-                        this.start_project_chat(project, chat, window, cx);
-                    }
-                    cx.notify();
-                    return;
-                }
-                this.project_agents.insert(chat, state);
-                cx.notify();
-            });
-        });
-        self.project_agents.insert(chat, AgentState::Starting { _task: task });
-        cx.notify();
     }
 
     fn stop_project_chat(&mut self, chat: Uuid, cx: &mut Context<Self>) {
@@ -2449,7 +2198,7 @@ impl Workspace {
     }
 
     pub(crate) fn login(&mut self, id: &AccountId, window: &Window, cx: &mut Context<Self>) {
-        if self.browser_logins.get(id) == Some(&None) {
+        if self.browser_logins.get(id) == Some(&None) || self.codex_sign_ins.contains_key(id) {
             return;
         }
         let Some((home, provider)) = self
@@ -2520,179 +2269,6 @@ impl Workspace {
             });
         })
         .detach();
-    }
-
-    fn codex_sign_in_chats(&self, id: &AccountId) -> Vec<(Uuid, Uuid)> {
-        self.project_sessions.iter().flat_map(|state| &state.projects)
-            .flat_map(|(project, session)| session.chats.iter().filter_map(|(chat, binding)| {
-                (&binding.account == id).then_some((*project, *chat))
-            })).collect()
-    }
-
-    fn start_codex_sign_in(&mut self, id: AccountId, home: PathBuf, window: &Window, cx: &mut Context<Self>) {
-        let attempt = CodexSignIn::default();
-        let cancelled = attempt.cancelled.clone();
-        let task_flag = cancelled.clone();
-        self.codex_sign_ins.insert(id.clone(), attempt);
-        self.browser_logins.insert(id.clone(), None);
-        self.error = None;
-        cx.notify();
-        let (browser, url) = std::sync::mpsc::channel::<String>();
-        let browser_id = id.clone();
-        let browser_attempt = cancelled.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                match url.try_recv() {
-                    Ok(url) => {
-                        let _ = this.update_in(cx, |this, _, cx| {
-                            if let Some(attempt) = this.codex_sign_ins.get_mut(&browser_id)
-                                .filter(|attempt| Arc::ptr_eq(&attempt.cancelled, &browser_attempt))
-                                && !attempt.cancelled.load(Ordering::Acquire)
-                            {
-                                cx.open_url(&url);
-                                attempt.browser_url = Some(url);
-                                cx.notify();
-                            }
-                        });
-                        break;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {
-                        cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
-                    }
-                }
-            }
-        }).detach();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async move {
-                provider::codex::sign_in::authenticate(&home, &task_flag, browser)
-            }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                let Some(attempt) = this.codex_sign_ins.get_mut(&id)
-                    .filter(|attempt| Arc::ptr_eq(&attempt.cancelled, &cancelled)) else { return };
-                attempt.browser_url = None;
-                if cancelled.load(Ordering::Acquire) {
-                    this.codex_sign_ins.remove(&id);
-                    this.browser_logins.remove(&id);
-                } else {
-                    match result {
-                        Ok(replacement) => {
-                            let needs_confirmation = replacement.needs_confirmation();
-                            attempt.replacement = Some(replacement);
-                            if !needs_confirmation {
-                                this.confirm_codex_sign_in(id.clone(), window, cx);
-                            }
-                        }
-                        Err(error) => {
-                            this.codex_sign_ins.remove(&id);
-                            this.browser_logins.insert(id, Some(false));
-                            this.set_io_error(error);
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        }).detach();
-    }
-
-    pub(crate) fn cancel_codex_sign_in(&mut self, id: &AccountId, cx: &mut Context<Self>) {
-        let Some(attempt) = self.codex_sign_ins.get(id).filter(|attempt| !attempt.publishing) else { return };
-        attempt.cancelled.store(true, Ordering::Release);
-        if attempt.replacement.is_some() {
-            self.codex_sign_ins.remove(id);
-            self.browser_logins.remove(id);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn confirm_codex_sign_in(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
-        let Some(attempt) = self.codex_sign_ins.get_mut(&id) else { return };
-        let Some(replacement) = attempt.replacement.take() else { return };
-        attempt.publishing = true;
-        self.error = None;
-        cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let mut restart = Vec::new();
-            let result = loop {
-                let Ok(chats) = this.update_in(cx, |this, _, _| {
-                    if this.usage_poll_running || this.usage_schedule_running.contains(&id)
-                        || this.profile_checks.get(&id).is_some_and(Option::is_none)
-                    {
-                        return None;
-                    }
-                    let chats = this.codex_sign_in_chats(&id);
-                    if chats.iter().any(|(_, chat)| match this.project_agents.get(chat) {
-                        Some(AgentState::Starting { .. }) => true,
-                        Some(AgentState::Ready { live, .. }) => live.turn_status() == live::TurnStatus::Working,
-                        _ => false,
-                    }) {
-                        return None;
-                    }
-                    Some(chats.into_iter().find(|(_, chat)| matches!(this.project_agents.get(chat), Some(AgentState::Ready { .. }))))
-                }) else { return };
-                let Some(chat) = chats else {
-                    cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                    continue;
-                };
-                let Some((project, chat)) = chat else {
-                    break cx.background_spawn(async move { replacement.publish() }).await;
-                };
-                let Ok(Some(AgentState::Ready { mut live, terminal, turn_status, conversation_title, _subscription })) =
-                    this.update_in(cx, |this, _, cx| {
-                        let state = this.project_agents.remove(&chat);
-                        cx.notify();
-                        state
-                    })
-                else { continue };
-                let (stopped, live) = cx.background_spawn(async move {
-                    let result = live.stop_for_sign_in();
-                    match result {
-                        Ok(true) => (Ok(true), None),
-                        result => (result, Some(live)),
-                    }
-                }).await;
-                if let Some(live) = live {
-                    let _ = this.update_in(cx, |this, _, cx| {
-                        if this.tabs.contains(&Tab::ProjectChat { project, chat }) {
-                            this.project_agents.insert(chat, AgentState::Ready { live, terminal, turn_status, conversation_title, _subscription });
-                            cx.notify();
-                        } else {
-                            cx.background_spawn(async move { drop(live) }).detach();
-                        }
-                    });
-                }
-                match stopped {
-                    Ok(true) => restart.push((project, chat)),
-                    Ok(false) => cx.background_executor().timer(std::time::Duration::from_millis(250)).await,
-                    Err(error) => break Err(error),
-                }
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                diagnostics::event("workspace.login.finished", json!({
-                    "profile": id,
-                    "ok": result.is_ok(),
-                    "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind())),
-                }));
-                this.codex_sign_ins.remove(&id);
-                this.browser_logins.insert(id.clone(), Some(result.is_ok()));
-                match result {
-                    Ok(()) => {
-                        this.usage.remove(&id);
-                        this.profile_checks.remove(&id);
-                        this.usage_manual = Some(UsageRefresh::All);
-                        this.usage_refreshing = true;
-                    }
-                    Err(error) => this.set_io_error(error),
-                }
-                for (project, chat) in restart {
-                    this.stop_project_chat(chat, cx);
-                    if this.tabs.contains(&Tab::ProjectChat { project, chat }) {
-                        this.start_project_chat(project, chat, window, cx);
-                    }
-                }
-                cx.notify();
-            });
-        }).detach();
     }
 
     pub(crate) fn hide_project_chat(&mut self, project: Uuid, chat: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -4175,21 +3751,21 @@ impl Workspace {
                     cx.notify();
                     return;
                 }
-                for (project, chat) in chats {
+                for &(project, chat) in &chats {
                     this.close(Tab::ProjectChat { project, chat }, window, cx);
-                    this.edit_project_sessions(|state| {
-                        if let Some(session) = state.projects.get_mut(&project) {
-                            session.chats.remove(&chat);
-                        }
-                    });
                 }
                 this.accounts.retain(|account| account.id != id);
-                if this.project_sessions.as_ref().is_some_and(|state| {
+                if !chats.is_empty() || this.project_sessions.as_ref().is_some_and(|state| {
                     state.projects.values().any(|session| {
                         session.chats.values().any(|binding| binding.fallback_account.as_ref() == Some(&id))
                     })
                 }) {
                     this.edit_project_sessions(|state| {
+                        for (project, chat) in chats {
+                            if let Some(session) = state.projects.get_mut(&project) {
+                                session.remove_chat(chat);
+                            }
+                        }
                         for binding in state.projects.values_mut().flat_map(|session| session.chats.values_mut()) {
                             if binding.fallback_account.as_ref() == Some(&id) {
                                 binding.fallback_account = None;

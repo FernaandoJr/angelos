@@ -1,7 +1,7 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, mpsc},
+    sync::atomic::AtomicBool,
 };
 
 use super::{live, usage};
@@ -24,7 +24,11 @@ fn optional_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-pub(crate) fn authenticate(home: &Path, cancelled: &AtomicBool, browser: mpsc::Sender<String>) -> io::Result<Replacement> {
+pub(crate) fn authenticate(
+    home: &Path,
+    cancelled: &AtomicBool,
+    browser: futures_channel::oneshot::Sender<String>,
+) -> io::Result<Replacement> {
     let config = optional_file(&home.join("config.toml"))?;
     let mut staged_config: toml::Table = match &config {
         Some(bytes) => {
@@ -47,7 +51,9 @@ pub(crate) fn authenticate(home: &Path, cancelled: &AtomicBool, browser: mpsc::S
     let staging = tempfile::Builder::new().prefix("angelos-login-").tempdir_in(home)?;
     fs::write(staging.path().join("config.toml"), toml::to_string(&staged_config)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid Codex configuration"))?)?;
-    let email = live::browser_sign_in(staging.path(), cancelled, browser)?.email;
+    let email = live::browser_sign_in(staging.path(), cancelled, move |url| {
+        browser.send(url).map_err(|_| io::ErrorKind::Interrupted.into())
+    })?.email;
     if email.trim().is_empty() {
         return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "codexSignInIdentityMissing"));
     }

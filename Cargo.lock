@@ -282,6 +282,7 @@ dependencies = [
  "fluent-bundle",
  "fluent-syntax",
  "fontdb 0.23.0",
+ "futures-channel",
  "gpui-icons",
  "gpui-kit",
  "gpui-pre-reqwest",

@@ -116,9 +116,10 @@ def probe(executable):
         try:
             verify_resume(executable, destination, checkout, thread_id)
         except RpcError as error:
-            if "rollout" not in str(error).lower() and "thread" not in str(error).lower():
+            detail = error.args[0]
+            if detail.get("code") != -32600 or "no rollout found" not in detail.get("message", "").lower():
                 raise
-            print(f"Empty destination refused resume: {error}", flush=True)
+            print("Empty destination refused resume because the rollout was absent.", flush=True)
         else:
             raise AssertionError("The empty destination unexpectedly resolved the thread")
 

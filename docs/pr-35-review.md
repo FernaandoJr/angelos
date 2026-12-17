@@ -5,11 +5,11 @@ The starting diff adds 1,269 lines and removes 55 across 23 files.
 
 ## Review checklist
 
-- [ ] Separate Codex account operations from the generic workspace and session entry points.
-- [ ] Model browser authorization, confirmation, and credential publication explicitly.
-- [ ] Remove the periodic browser-link poll and avoid redundant Codex processes and connections.
-- [ ] Review the terminal and MCP handoff fences, stale turn handling, rollback, and history collisions.
-- [ ] Review settings, saved data, localized copy, documentation, and the native protocol fixture.
+- [x] Separate Codex account operations from the generic workspace and session entry points.
+- [x] Model browser authorization, confirmation, and credential publication explicitly.
+- [x] Remove the periodic browser-link poll and avoid redundant Codex processes and connections.
+- [x] Review the terminal and MCP handoff fences, stale turn handling, rollback, and history collisions.
+- [x] Review settings, saved data, localized copy, documentation, and the native protocol fixture.
 - [ ] Run the Rust suite and native Codex probes on Windows and Linux.
 - [ ] Build and restart the Windows demonstration preview.
 
@@ -22,7 +22,26 @@ The starting diff adds 1,269 lines and removes 55 across 23 files.
 | A reserve check can start one Codex process for identity and another for quota. Destination confirmation then opens two RPC connections. | Each switch performs extra process startup and protocol handshakes. |
 | Project startup takes two optional transition targets and handles launch, recovery, and persistence in one large callback. | Invalid combinations are representable and error cleanup is repeated. |
 | A fallback event can be consumed while project maintenance prevents launch. | The configured reserve can be skipped even though the quota event remains current. |
-| Reauthentication scans the project chats and removes the selected session in separate workspace updates. | A changed or closed session can invalidate the selection between updates. |
+| Reauthentication picks and removes a session in separate workspace updates. | A changed or closed session can invalidate the selection. A live background session can also be mistaken for a closed tab. |
+| A delegation can own a queue ticket before its accepted turn appears as active in Codex. | Checking the thread status alone can stop a session while MCP is collecting a reply. |
+
+## Changes applied
+
+| Area | Result |
+| --- | --- |
+| Account operations | [Browser sign-in](../src/workspace/codex_sign_in.rs), [project chat startup](../src/workspace/project_chat_launch.rs), and [Codex handoff](../src/live/account_handoff.rs) each have a dedicated module. Project startup takes an explicit open, move, or fallback action. Terminal construction, persistence, and recovery share one path. Failed terminal startup drops the provider process off the UI thread. |
+| Browser sign-in | The state is either waiting for browser authorization, waiting for confirmation, or applying credentials. A one-shot channel delivers the authorization URL directly to the workspace. The channel uses an already-resolved dependency. The same trusted URL can be reopened while authorization is pending. |
+| Profile updates | Session selection and reservation happen in the same workspace update. Reauthentication preserves sessions opened by MCP in the background and leaves requests pending while the profile is changing. A successful sign-in queues a quota refresh for the affected profile unless another refresh is already requested. |
+| Reserve preflight | One app-server connection reads the reserve identity and quota. The eligibility check uses the response it received, with no cache write or reread. The destination checks identity and resumes the thread over one RPC connection. |
+| Terminal relay | The relay shares one state allocation for approvals, turn status, and quota observations. Routing and diagnostics share the parsed JSON in each direction. Quota events remain available until project maintenance clears. |
+| MCP coordination | The handoff checks for outstanding MCP tickets while holding the binding lock. A quota handoff gives an MCP client a bounded interval to collect the failed turn before switching. The source session stays in place if the handoff remains busy. |
+| Stored history | A repeated transfer verifies an existing identical rollout in place. Divergent history still fails without overwriting the destination. Profile deletion updates affected chats and reserve references together. |
+| Native fixture | The empty-home check requires the specific missing-rollout error. An unrelated thread error fails the probe. |
+
+The process and RPC counts describe the code paths. Wall-clock latency was not
+benchmarked. The core workspace shrank from 4,602 to 4,178 lines and the live
+session module from 2,771 to approximately 2,515 lines. The review adds dedicated
+modules and regression coverage, so the total line count is higher.
 
 ## Manual acceptance
 
