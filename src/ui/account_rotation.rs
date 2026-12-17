@@ -224,7 +224,7 @@ impl Workspace {
                     )
                     .when(!available.is_empty(), |row| {
                         row.child(
-                            rotation_button(cx, "rotation-add", 0x20ad93)
+                            rotation_button(cx, "rotation-add")
                                 .label(message!(lang, "rotationInclude"))
                                 .icon(Icon::default().path(LucideIcon::Plus.asset_path()))
                                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -407,13 +407,7 @@ fn rotation_select<T: Copy + Eq + 'static, const N: usize>(
         .map(|(_, key)| crate::i18n::translate(lang, key, None))
         .unwrap_or_default();
     let owner = cx.weak_entity();
-    let accent = match id {
-        "rotation-strategy" => 0x5393ff,
-        "rotation-window" => 0xa480f4,
-        "rotation-trigger" => 0xe6a440,
-        _ => 0x20ad93,
-    };
-    rotation_button(cx, id, accent)
+    rotation_button(cx, id)
         .w_full()
         .accessibility_label(label.clone())
         .child(
@@ -428,7 +422,7 @@ fn rotation_select<T: Copy + Eq + 'static, const N: usize>(
                     Icon::default()
                         .path(LucideIcon::ChevronDown.asset_path())
                         .size(px(14.))
-                        .text_color(rgb(accent)),
+                        .text_color(rgb(colors(cx).muted)),
                 ),
         )
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
@@ -458,22 +452,21 @@ fn rotation_select<T: Copy + Eq + 'static, const N: usize>(
         })
 }
 
-fn rotation_button(cx: &App, id: &'static str, accent: u32) -> Button {
-    let accent = Hsla::from(rgb(accent));
+fn rotation_button(cx: &App, id: &'static str) -> Button {
+    let palette = colors(cx);
     action_button(id)
         .custom(
             ButtonCustomVariant::new(cx)
-                .color(accent)
-                .foreground(rgb(colors(cx).text).into())
-                .hover(accent.opacity(0.32))
-                .active(accent.opacity(0.42)),
+                .foreground(rgb(palette.text).into())
+                .hover(rgb(palette.hover).into())
+                .active(rgb(palette.selected).into()),
         )
         .small()
         .h(px(34.))
         .px_3()
         .rounded_md()
         .border_1()
-        .border_color(accent.opacity(0.64))
+        .border_color(rgb(palette.border))
 }
 
 fn rotation_move(
