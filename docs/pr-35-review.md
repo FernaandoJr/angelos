@@ -10,8 +10,8 @@ The starting diff adds 1,269 lines and removes 55 across 23 files.
 - [x] Remove the periodic browser-link poll and avoid redundant Codex processes and connections.
 - [x] Review the terminal and MCP handoff fences, stale turn handling, rollback, and history collisions.
 - [x] Review settings, saved data, localized copy, documentation, and the native protocol fixture.
-- [ ] Run the Rust suite and native Codex probes on Windows and Linux.
-- [ ] Build and restart the Windows demonstration preview.
+- [x] Run the Rust suite and native Codex probes on Windows and Linux.
+- [x] Build and restart the Windows demonstration preview.
 
 ## Initial findings
 
@@ -40,8 +40,23 @@ The starting diff adds 1,269 lines and removes 55 across 23 files.
 
 The process and RPC counts describe the code paths. Wall-clock latency was not
 benchmarked. The core workspace shrank from 4,602 to 4,178 lines and the live
-session module from 2,771 to approximately 2,515 lines. The review adds dedicated
-modules and regression coverage, so the total line count is higher.
+session module lost more than 250 lines. The review adds dedicated modules and
+regression coverage, so the total line count is higher.
+
+## Verification
+
+- [x] Windows x64. `cargo test --locked -- --test-threads=4` passed with 156 tests
+  and 12 ignored.
+- [x] Ubuntu x64 under WSL. The same suite passed with 157 tests and 11 ignored.
+- [x] Native Codex CLI 0.178.0 on both platforms. The cross-profile probe
+  confirmed the missing-rollout error, the same thread and checkout after
+  copying its rollout, and preservation of the source history.
+- [x] Native browser authorization and cancellation on both platforms. The CLI
+  returned a valid authorization URL, and cancelling left the temporary home
+  unauthenticated.
+- [x] Regression coverage for outstanding MCP tickets, expired or exhausted
+  reserve windows, and a same-size rollout with divergent contents.
+- [x] `cargo build --locked` on Windows and `git diff --check`.
 
 ## Manual acceptance
 
