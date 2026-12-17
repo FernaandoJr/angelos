@@ -246,7 +246,11 @@ pub trait AgentSession: Send {
         None
     }
 
-    fn prepare_account_fallback(&mut self, _destination: &Path, _failure: &crate::live::QuotaFailure) -> io::Result<String> {
+    fn quota_witness(&self) -> Option<crate::live::QuotaFailure> {
+        None
+    }
+
+    fn prepare_account_fallback(&mut self, _destination: &Path, _failure: &crate::live::QuotaFailure, _policy: Option<&crate::account_rotation::Policy>) -> io::Result<String> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

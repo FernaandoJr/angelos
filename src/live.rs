@@ -187,6 +187,7 @@ struct QuotaFallback {
 
 #[derive(Default)]
 struct RelayState {
+    selected_thread: Mutex<Option<String>>,
     approvals: Approvals,
     completed_turn: AtomicU64,
     turn_status: AtomicU8,
@@ -219,6 +220,14 @@ pub struct LiveSession {
 impl LiveSession {
     pub(crate) fn take_quota_failure(&self) -> Option<QuotaFailure> {
         self.relay_state.quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take()
+    }
+
+    pub(crate) fn quota_witness(&self) -> Option<QuotaFailure> {
+        let thread = self.relay_state.selected_thread.lock().ok()?.clone()?;
+        Some(QuotaFailure {
+            thread,
+            completed_turn: self.relay_state.completed_turn.load(Ordering::Acquire),
+        })
     }
 
     pub(crate) fn turn_status(&self) -> TurnStatus {
@@ -945,7 +954,7 @@ fn relay_terminal(
     state: &RelayState,
     permissions: CodexPermissions,
 ) -> io::Result<()> {
-    let RelayState { approvals, completed_turn, turn_status, quota_fallback } = state;
+    let RelayState { approvals, completed_turn, turn_status, quota_fallback, selected_thread } = state;
     let bearer = format!(
         "Bearer {}",
         fs::read_to_string(&endpoint.token_file)?.trim()
@@ -1000,6 +1009,7 @@ fn relay_terminal(
                     Some("thread/start" | "thread/resume" | "thread/fork") if request.get("id").is_some() => {
                         let _guard = endpoint.binding_lock()?;
                         endpoint.clear_binding()?;
+                        *selected_thread.lock().unwrap_or_else(|error| error.into_inner()) = None;
                         selection_requests.push(request["id"].clone());
                         // Apply the app's preset on the first selection.
                         if apply_launch_permissions {
@@ -1032,6 +1042,9 @@ fn relay_terminal(
                     }
                 }
                 crate::usage::observe_codex(home, &response);
+                if response["method"] == "account/rateLimits/updated" {
+                    crate::account_rotation::desktop::notify(home);
+                }
                 observe_approval(approvals, &response);
                 if checkpoint_id.as_ref() == response.get("id") && checkpoint_id.is_some() {
                     checkpoint_id = None;
@@ -1106,6 +1119,7 @@ fn relay_terminal(
                             &endpoint.active_thread_path(),
                             thread.id.as_bytes(),
                         )?;
+                        *selected_thread.lock().unwrap_or_else(|error| error.into_inner()) = Some(thread.id.clone());
                         record_activity(endpoint, &json!({"threadId":thread.id}));
                         if thread.checkpointed && turn_status.load(Ordering::Relaxed) != TurnStatus::Working as u8
                             && usage::read(home, None).limits.is_some_and(|limits| limits.exhausted(usage::now()))
@@ -1145,6 +1159,9 @@ fn relay_terminal(
                     status.save(home, &thread.id);
                     turn_status.store(status as u8, Ordering::Relaxed);
                     quota_fallback.turn_pending.store(false, Ordering::Release);
+                    if response["method"] == "turn/completed" {
+                        crate::account_rotation::desktop::notify(home);
+                    }
                     thread.checkpoint(&checkpoint_path)?;
                     if !thread.checkpointed {
                         next_checkpoint = Some(Instant::now());

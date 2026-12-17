@@ -192,8 +192,12 @@ impl AgentSession for live::LiveSession {
         live::LiveSession::take_quota_failure(self)
     }
 
-    fn prepare_account_fallback(&mut self, destination: &Path, failure: &live::QuotaFailure) -> io::Result<String> {
-        live::LiveSession::prepare_account_fallback(self, destination, failure)
+    fn quota_witness(&self) -> Option<live::QuotaFailure> {
+        live::LiveSession::quota_witness(self)
+    }
+
+    fn prepare_account_fallback(&mut self, destination: &Path, failure: &live::QuotaFailure, policy: Option<&crate::account_rotation::Policy>) -> io::Result<String> {
+        live::LiveSession::prepare_account_fallback(self, destination, failure, policy)
     }
 
     fn confirm_account_fallback(&self, email: &str) -> io::Result<()> {
@@ -299,12 +303,17 @@ fn primary_rate_limits(response: &serde_json::Value) -> &serde_json::Value {
     response["rateLimitsByLimitId"].get("codex").unwrap_or(&response["rateLimits"])
 }
 
-pub(crate) fn reserve_has_quota(response: &serde_json::Value, now: u64) -> io::Result<bool> {
+#[cfg(test)]
+fn reserve_has_quota(response: &serde_json::Value, now: u64) -> io::Result<bool> {
+    reserve_meets_policy(response, now, None)
+}
+
+pub(crate) fn reserve_meets_policy(response: &serde_json::Value, now: u64, policy: Option<&crate::account_rotation::Policy>) -> io::Result<bool> {
     let limits = decode_sparse_usage(primary_rate_limits(response))?.pair;
     Ok(limits.windows().next().is_some() && limits.windows().all(|window| {
         window.resets_at.is_none_or(|reset| reset > now)
             && window.precise_used_percent.unwrap_or(f64::from(window.used_percent)) < 100.0
-    }))
+    }) && !policy.is_some_and(|policy| policy.windows_trigger(limits.windows(), now)))
 }
 
 #[test]

@@ -27,6 +27,9 @@ pub(crate) struct LimitWindow {
 }
 
 impl LimitWindow {
+    pub(crate) fn remaining_percent(&self) -> f64 {
+        100.0 - self.precise_used_percent.unwrap_or(f64::from(self.used_percent)).clamp(0.0, 100.0)
+    }
     pub(crate) fn is_idle_estimate(&self, observed_at: u64) -> bool {
         self.used_percent == 0
             && self
@@ -217,6 +220,21 @@ pub(crate) fn invalidate_limits(home: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
     }
+}
+
+pub(crate) fn refresh_for_rotation(home: &Path, refresh: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let snapshot = home.join(LIMIT_FILE);
+    let modified = || fs::metadata(&snapshot).and_then(|metadata| metadata.modified()).ok();
+    let before = modified();
+    let lock = fs::OpenOptions::new().write(true).create(true).truncate(false)
+        .open(home.join("angelos-rotation-refresh.lock"))?;
+    lock.lock()?;
+    if modified().is_some_and(|after| Some(after) != before)
+        && read(home, None).limits.is_some_and(|limits| !limits.stale(now()))
+    {
+        return Ok(());
+    }
+    refresh()
 }
 
 fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> Option<T> {

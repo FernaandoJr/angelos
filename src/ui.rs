@@ -1,3 +1,5 @@
+mod account_rotation;
+
 use crate::i18n::{Language, message};
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
@@ -1030,6 +1032,8 @@ impl Workspace {
             .and_then(|session| session.chats.get(&chat));
         let bound = binding.and_then(|binding| binding.worktree);
         let reserve = binding.and_then(|binding| binding.fallback_account.clone());
+        let rotation_disabled = binding.is_some_and(|binding| binding.rotation_disabled);
+        let codex = account.provider == ProviderId::CODEX;
         let backups: Vec<_> = self.accounts.iter()
             .filter(|candidate| account.provider == crate::provider::ProviderId::CODEX
                 && candidate.provider == account.provider && candidate.id != account.id)
@@ -1105,7 +1109,7 @@ impl Workspace {
                                     }
                                 })
                             };
-                            let menu = if backups.is_empty() && reserve.is_none() {
+                            let menu = if !codex {
                                 menu
                             } else {
                                 let backups = backups.clone();
@@ -1113,10 +1117,15 @@ impl Workspace {
                                 let fallback = target.clone();
                                 menu.submenu(message!(language, "projectChatFallbackMenu"), window, cx, move |menu, _, _| {
                                     let disable = fallback.clone();
-                                    let menu = menu.item(PopupMenuItem::new(message!(language, "projectChatFallbackOff"))
-                                        .checked(reserve.is_none())
+                                    let inherit = fallback.clone();
+                                    let menu = menu.item(PopupMenuItem::new(message!(language, "rotationInherit"))
+                                        .checked(reserve.is_none() && !rotation_disabled)
                                         .on_click(move |_, _, cx| {
-                                            let _ = disable.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, None, cx));
+                                            let _ = inherit.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, None, false, cx));
+                                        })).item(PopupMenuItem::new(message!(language, "projectChatFallbackOff"))
+                                        .checked(rotation_disabled)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = disable.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, None, true, cx));
                                         }));
                                     backups.iter().fold(menu, |menu, (id, name)| {
                                         let fallback = fallback.clone();
@@ -1125,7 +1134,7 @@ impl Workspace {
                                         menu.item(PopupMenuItem::new(name.clone()).checked(checked)
                                             .on_click(move |_, _, cx| {
                                                 let id = id.clone();
-                                                let _ = fallback.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, Some(id), cx));
+                                                let _ = fallback.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, Some(id), false, cx));
                                             }))
                                     })
                                 })
@@ -1756,6 +1765,9 @@ impl Workspace {
             .border_color(rgb(colors(cx).border))
             .bg(rgb(colors(cx).surface))
             .shadow(crate::theme::Shadow::Sm.layers(cx))
+            .when(provider == ProviderId::CODEX, |section| {
+                section.child(self.rotation_settings(&accounts, cx))
+            })
             .child(
                 div()
                     .flex()

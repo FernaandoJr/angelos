@@ -27,6 +27,8 @@ pub(crate) struct ProjectChat {
     pub account: AccountId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_account: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rotation_disabled: bool,
     pub enabled: bool,
     pub worktree: Option<Uuid>,
     pub thread: Option<String>,
@@ -90,7 +92,7 @@ impl ProjectSession {
         let id = Uuid::new_v4();
         self.chats.insert(
             id,
-            ProjectChat { account, fallback_account: None, enabled: true, worktree, thread: None },
+            ProjectChat { account, fallback_account: None, rotation_disabled: false, enabled: true, worktree, thread: None },
         );
         id
     }

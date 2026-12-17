@@ -84,6 +84,7 @@ impl LiveSession {
         &mut self,
         destination: &Path,
         failure: &QuotaFailure,
+        policy: Option<&crate::account_rotation::Policy>,
     ) -> io::Result<String> {
         let source = self
             .registration
@@ -95,7 +96,7 @@ impl LiveSession {
                 let snapshot = rpc.call("account/rateLimits/read", Value::Null)?;
                 Ok((identity, snapshot))
             })?;
-        if !codex::reserve_has_quota(&snapshot, crate::usage::now())? {
+        if !codex::reserve_meets_policy(&snapshot, crate::usage::now(), policy)? {
             return Err(fallback_unavailable());
         }
 

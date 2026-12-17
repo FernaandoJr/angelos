@@ -41,6 +41,7 @@ impl Workspace {
         project: Uuid,
         chat: Uuid,
         reserve: Option<AccountId>,
+        disabled: bool,
         cx: &mut Context<Self>,
     ) {
         if matches!(
@@ -52,7 +53,7 @@ impl Workspace {
         let Some(binding) = self.project_chat_binding(project, chat) else {
             return;
         };
-        if binding.fallback_account == reserve
+        if (binding.fallback_account == reserve && binding.rotation_disabled == disabled)
             || reserve.as_ref().is_some_and(|id| {
                 id == &binding.account || self.available_codex_profile(id).is_none()
             })
@@ -66,8 +67,10 @@ impl Workspace {
                 .and_then(|session| session.chats.get_mut(&chat))
             {
                 binding.fallback_account = reserve;
+                binding.rotation_disabled = disabled;
             }
         });
+        self.rotation_attempts.remove(&chat);
         cx.notify();
     }
 
@@ -78,37 +81,63 @@ impl Workspace {
         failure: live::QuotaFailure,
         window: &Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(binding) = self.project_chat_binding(project, chat) else {
-            return;
+            return false;
         };
-        let Some(reserve) = binding.fallback_account.as_ref() else {
-            return;
+        if binding.rotation_disabled || self.codex_sign_ins.contains_key(&binding.account) {
+            return false;
+        }
+        let policy = self
+            .layout
+            .account_rotation
+            .get(&ProviderId::CODEX)
+            .filter(|policy| policy.includes(&binding.account));
+        let (candidates, policy) = if let Some(reserve) = &binding.fallback_account {
+            (vec![reserve], None)
+        } else if let Some(policy) = policy {
+            let candidates = policy.candidates(&binding.account, usage::now(), |id| {
+                self.usage.get(id).and_then(|usage| usage.limits.as_ref())
+            });
+            (candidates, Some(policy.clone()))
+        } else {
+            return false;
         };
-        let Some(account) = self
-            .available_codex_profile(reserve)
+        let accounts: Vec<_> = candidates
+            .into_iter()
+            .filter_map(|id| self.available_codex_profile(id))
             .filter(|account| account.id != binding.account)
             .cloned()
-        else {
+            .collect();
+        if accounts.is_empty() {
             self.error = Some(UiError::message("projectChatFallbackUnavailable"));
             cx.notify();
-            return;
-        };
+            return false;
+        }
         self.launch_project_chat(
             project,
             chat,
-            ChatLaunch::Fallback { account, failure },
+            ChatLaunch::Fallback {
+                accounts,
+                failure,
+                policy,
+            },
             window,
             cx,
         );
+        matches!(
+            self.project_agents.get(&chat),
+            Some(AgentState::Starting { .. })
+        )
     }
 }
 enum ChatLaunch {
     Open,
     Move(Uuid),
     Fallback {
-        account: Account,
+        accounts: Vec<Account>,
         failure: live::QuotaFailure,
+        policy: Option<crate::account_rotation::Policy>,
     },
 }
 
@@ -116,6 +145,7 @@ struct PreparedChat {
     worktree: Uuid,
     path: PathBuf,
     live: Box<dyn AgentSession>,
+    fallback: Option<(AccountId, String)>,
 }
 
 impl Workspace {
@@ -127,14 +157,10 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let (target, fallback, failure_key) = match &launch {
-            ChatLaunch::Open => (None, None, None),
-            ChatLaunch::Move(worktree) => (Some(*worktree), None, Some("projectChatMoveFailed")),
-            ChatLaunch::Fallback { account, failure } => (
-                None,
-                Some((account.id.clone(), failure.thread.clone())),
-                Some("projectChatFallbackFailed"),
-            ),
+        let (target, is_fallback, failure_key) = match &launch {
+            ChatLaunch::Open => (None, false, None),
+            ChatLaunch::Move(worktree) => (Some(*worktree), false, Some("projectChatMoveFailed")),
+            ChatLaunch::Fallback { .. } => (None, true, Some("projectChatFallbackFailed")),
         };
         let busy = match self.project_agents.get(&chat) {
             Some(AgentState::Starting { .. }) => true,
@@ -182,7 +208,7 @@ impl Workspace {
         }
 
         let tab = Tab::ProjectChat { project, chat };
-        if fallback.is_none() {
+        if !is_fallback {
             self.split_terminals.retain(|split| split.owner != tab);
         }
         let (mut previous_live, previous_view) = match self.project_agents.remove(&chat) {
@@ -194,15 +220,17 @@ impl Workspace {
                 _subscription,
             }) => (
                 Some(live),
-                fallback
-                    .as_ref()
-                    .map(|_| (terminal, turn_status, conversation_title, _subscription)),
+                is_fallback.then_some((terminal, turn_status, conversation_title, _subscription)),
             ),
             _ => (None, None),
         };
         let previous_path = self.project_chat_paths.remove(&chat);
         let permissions = self.layout.agent_permission_mode;
         let account_id = account.id.clone();
+        let expected_policy = match &launch {
+            ChatLaunch::Fallback { policy, .. } => policy.clone(),
+            _ => None,
+        };
 
         let task = cx.spawn_in(window, async move |this, cx| {
             let (result, recoverable) = cx
@@ -230,12 +258,35 @@ impl Workspace {
                             previous.push(repository.managed_checkout(&data, old)?.path);
                         }
                         let checkout = Some((path.as_path(), chat, previous.as_slice()));
-                        let mut live = match launch {
-                            ChatLaunch::Fallback { account, failure } => {
+                        let (mut live, fallback) = match launch {
+                            ChatLaunch::Fallback {
+                                accounts,
+                                failure,
+                                policy,
+                            } => {
                                 let source =
                                     previous_live.as_mut().ok_or(io::ErrorKind::NotFound)?;
-                                let identity =
-                                    source.prepare_account_fallback(&account.home, &failure)?;
+                                let mut destination = None;
+                                let mut last_error = io::Error::other(UiError::message(
+                                    "projectChatFallbackUnavailable",
+                                ));
+                                for account in accounts {
+                                    match source.prepare_account_fallback(
+                                        &account.home,
+                                        &failure,
+                                        policy.as_ref(),
+                                    ) {
+                                        Ok(identity) => {
+                                            destination = Some((account, identity));
+                                            break;
+                                        }
+                                        Err(error) if !source.account_fallback_stopped() => {
+                                            last_error = error
+                                        }
+                                        Err(error) => return Err(error),
+                                    }
+                                }
+                                let (account, identity) = destination.ok_or(last_error)?;
                                 drop(previous_live.take());
                                 let live = start_agent(
                                     &account,
@@ -244,7 +295,7 @@ impl Workspace {
                                     permissions,
                                 )?;
                                 live.confirm_account_fallback(&identity)?;
-                                live
+                                (live, Some((account.id, failure.thread)))
                             }
                             ordinary => {
                                 drop(previous_live.take());
@@ -254,7 +305,7 @@ impl Workspace {
                                 {
                                     live.confirm_checkout_move()?;
                                 }
-                                live
+                                (live, None)
                             }
                         };
                         live.hold_checkout(guard);
@@ -262,6 +313,7 @@ impl Workspace {
                             worktree: worktree.id,
                             path,
                             live,
+                            fallback,
                         })
                     })();
                     let recoverable = previous_live
@@ -317,15 +369,22 @@ impl Workspace {
                     }
                 };
 
-                let state = if fallback
+                let state = if result
                     .as_ref()
-                    .is_some_and(|(id, _)| this.available_codex_profile(id).is_none())
-                {
+                    .ok()
+                    .and_then(|prepared| prepared.fallback.as_ref())
+                    .is_some_and(|(id, _)| {
+                        this.available_codex_profile(id).is_none()
+                            || expected_policy.as_ref().is_some_and(|expected| {
+                                this.layout.account_rotation.get(&ProviderId::CODEX)
+                                    != Some(expected)
+                            })
+                    }) {
                     cx.background_spawn(async move { drop(result) }).detach();
                     Err(UiError::message("projectChatFallbackUnavailable"))
                 } else {
                     result.map_err(UiError::from).and_then(|prepared| {
-                        this.attach_project_chat(project, chat, prepared, fallback, window, cx)
+                        this.attach_project_chat(project, chat, prepared, window, cx)
                     })
                 };
 
@@ -355,7 +414,6 @@ impl Workspace {
         project: Uuid,
         chat: Uuid,
         prepared: PreparedChat,
-        fallback: Option<(AccountId, String)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<AgentState, UiError> {
@@ -363,6 +421,7 @@ impl Workspace {
             worktree,
             path,
             live,
+            fallback,
         } = prepared;
         let view = terminal(
             live.terminal()

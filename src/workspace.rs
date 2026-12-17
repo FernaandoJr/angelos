@@ -1,5 +1,6 @@
 mod codex_sign_in;
 mod project_chat_launch;
+mod account_rotation;
 
 pub(crate) use codex_sign_in::CodexSignIn;
 
@@ -230,6 +231,7 @@ pub(crate) struct Workspace {
     pub(crate) usage_now: u64,
     pub(crate) inspector: Option<Inspector>,
     inspector_watch: Option<Task<()>>,
+    pub(crate) rotation_attempts: std::collections::HashMap<Uuid, (AccountId, u64)>,
     pub(crate) details: std::collections::HashMap<Uuid, SessionDetails>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) layout: WorkspaceState,
@@ -472,6 +474,7 @@ impl Workspace {
                 usage_now: usage::now(),
                 inspector: None,
                 inspector_watch: None,
+                rotation_attempts: Default::default(),
                 narrow_sidebar_open: false,
                 details: Default::default(),
                 accounts,
@@ -601,6 +604,7 @@ impl Workspace {
             Self::watch_usage_schedule(window, cx).detach();
             Self::watch_conversation_titles(window, cx).detach();
             Self::watch_turn_status(window, cx).detach();
+            Self::watch_rotation_requests(window, cx).detach();
             crate::project_identity::watch_github_avatars(window, cx);
             Self::watch_requested_chat_opens(window, cx).detach();
             Self::watch_git_turns(window, cx).detach();
@@ -809,13 +813,14 @@ impl Workspace {
                         }
                     }
                     if !quota_failures.is_empty() {
-                        for tab in this.tabs.clone() {
-                            if let Tab::ProjectChat { project, chat } = tab
-                                && let Some(failure) = quota_failures.remove(&chat)
-                            {
+                        for (project, chat, _) in this.rotation_chats(None) {
+                            if let Some(failure) = quota_failures.remove(&chat) {
                                 this.switch_project_chat_account(project, chat, failure, window, cx);
                             }
                         }
+                    }
+                    if changed {
+                        this.evaluate_cached_rotation(window, cx);
                     }
                     if changed {
                         cx.notify();
@@ -1067,6 +1072,7 @@ impl Workspace {
                         }
                         if this.usage != latest || minute_changed || manual_refresh || history_changed {
                             this.usage = latest;
+                            this.evaluate_cached_rotation(window, cx);
                             this.usage_now = now;
                             cx.notify();
                         }
@@ -3755,6 +3761,10 @@ impl Workspace {
                     this.close(Tab::ProjectChat { project, chat }, window, cx);
                 }
                 this.accounts.retain(|account| account.id != id);
+                for policy in this.layout.account_rotation.values_mut() {
+                    policy.queue.retain(|account| account != &id);
+                    policy.paused.retain(|account| account != &id);
+                }
                 if !chats.is_empty() || this.project_sessions.as_ref().is_some_and(|state| {
                     state.projects.values().any(|session| {
                         session.chats.values().any(|binding| binding.fallback_account.as_ref() == Some(&id))

@@ -36,7 +36,7 @@ pub fn serve() -> io::Result<()> {
                 {"name":"list_agents","description":"List Angelos agents. Supply project_id for the chats configured in a project, or scope=all for chats across projects.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"},"scope":{"type":"string","enum":["all"]}}}},
                 {"name":"get_agent","description":"Look up a project chat by its stable ID.","inputSchema":{"type":"object","properties":{"chat_id":{"type":"string","format":"uuid"}},"required":["chat_id"]}},
                 {"name":"list_worktrees","description":"List managed worktrees and their chat bindings in a project.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"}},"required":["project_id"]}},
-                {"name":"get_usage","description":"Read provider usage for all Angelos profiles (including yourself), or only your own; profiles whose provider reports no usage say so. Reports limit windows, resets, snapshot freshness and current-conversation tokens. Refreshes missing or stale limits by default.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
+                {"name":"get_usage","description":"Read provider usage for all Angelos profiles or only your own. Reports quota windows, resets, freshness and conversation tokens. Refresh also evaluates enabled Codex rotation policies. Set refresh=false to read cached usage without evaluating rotation.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
                 {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["message"]}},
                 {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
                 {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
@@ -543,8 +543,13 @@ fn get_usage(params: &Value) -> io::Result<String> {
     };
     let (sender, others) = participants()?;
     let sender_id = sender.id.clone();
-    let project_sessions = crate::project_sessions::ProjectSessions::load(&crate::platform::data_dir()?)?;
+    let data = crate::platform::data_dir()?;
+    let project_sessions = crate::project_sessions::ProjectSessions::load(&data)?;
     let sender_chat = caller_chat(&project_sessions, &sender)?.map(|(_, chat)| chat);
+    let policy = if refresh {
+        crate::accounts::saved_rotation(&crate::provider::ProviderId::CODEX)?
+    } else { None };
+    let mut evaluations = Vec::new();
     let agents = std::iter::once(sender).chain(others.into_iter().filter(|_| !own_only));
     let rows: Vec<_> = agents
         .map(|agent| {
@@ -576,21 +581,39 @@ fn get_usage(params: &Value) -> io::Result<String> {
             let mut session_open = thread.is_some() || source.session_open(&agent.home);
             let mut snapshot = usage::read(&agent.home, thread.as_deref());
             let mut refresh_failed = false;
+            let check_rotation = refresh && agent.provider == crate::provider::ProviderId::CODEX
+                && policy.as_ref().is_some_and(|policy| policy.includes(&agent.id));
             if refresh
-                && snapshot
+                && (check_rotation || snapshot
                     .limits
                     .as_ref()
-                    .is_none_or(|limits| limits.stale(usage::now()))
+                    .is_none_or(|limits| limits.stale(usage::now())))
             {
-                let result = if session_open {
-                    source.refresh_open_session(&agent.home, true)
+                let refresh_profile = || {
+                    if session_open {
+                        source.refresh_open_session(&agent.home, true)
+                    } else {
+                        source.refresh_closed_profile(&agent.home, true)
+                    }
+                };
+                let result = if check_rotation {
+                    usage::refresh_for_rotation(&agent.home, refresh_profile)
                 } else {
-                    source.refresh_closed_profile(&agent.home, true)
+                    refresh_profile()
                 };
                 refresh_failed = result.is_err();
                 thread = conversation();
                 session_open = thread.is_some() || source.session_open(&agent.home);
                 snapshot = usage::read(&agent.home, thread.as_deref());
+            }
+            if check_rotation && session_open {
+                let result = if refresh_failed {
+                    json!({"status": "quota_unavailable"})
+                } else {
+                    crate::account_rotation::desktop::evaluate(&data, &agent.id)
+                        .unwrap_or_else(|_| json!({"status": "desktop_unavailable"}))
+                };
+                evaluations.push(json!({"agent": agent.name, "evaluation": result}));
             }
             json!({
                 "agent": agent.name,
@@ -605,7 +628,11 @@ fn get_usage(params: &Value) -> io::Result<String> {
             })
         })
         .collect();
-    Ok(json!({"profiles": rows}).to_string())
+    let mut response = json!({"profiles": rows});
+    if !evaluations.is_empty() {
+        response["rotation"] = json!(evaluations);
+    }
+    Ok(response.to_string())
 }
 
 fn invoke(params: &Value) -> io::Result<String> {

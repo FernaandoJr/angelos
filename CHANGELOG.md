@@ -4,6 +4,8 @@
 
 ### Added
 
+- Configure a shared Codex rotation queue, quota threshold, and account selection strategy in Providers. Refreshing usage through MCP can evaluate the policy immediately.
+
 - Let a Codex project chat resume with a designated reserve profile when the current account reaches its usage limit.
 - Sign in to a saved Codex profile in the browser from Settings → Providers, and confirm account changes before replacing its saved credentials.
 

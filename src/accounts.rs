@@ -51,6 +51,7 @@ pub(crate) enum TerminalLinkClick {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
+    pub(crate) account_rotation: std::collections::HashMap<ProviderId, crate::account_rotation::Policy>,
     #[serde(deserialize_with = "crate::i18n::deserialize_language_preference")]
     pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) agent_permission_mode: AgentPermissionMode,
@@ -123,6 +124,10 @@ pub fn root() -> io::Result<PathBuf> {
 
 pub fn load_workspace(accounts: &[Account]) -> io::Result<WorkspaceState> {
     load_workspace_from(&root()?, accounts)
+}
+
+pub(crate) fn saved_rotation(provider: &ProviderId) -> io::Result<Option<crate::account_rotation::Policy>> {
+    Ok(read_workspace_state(&root()?)?.account_rotation.remove(provider))
 }
 
 pub(crate) fn saved_language() -> Option<crate::i18n::Language> {
@@ -512,6 +517,7 @@ mod tests {
             path: root.path().join("checkout"),
         };
         let state = WorkspaceState {
+            account_rotation: Default::default(),
             language: Some(crate::i18n::Language::French),
             agent_permission_mode: AgentPermissionMode::Ask,
             appearance: crate::theme::Appearance::HighContrast,
