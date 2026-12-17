@@ -1,6 +1,18 @@
 use super::*;
 use crate::account_rotation::{Criterion, Policy, Window as QuotaWindow};
 
+const STRATEGIES: [(Criterion, &str); 3] = [
+    (Criterion::Queue, "rotationQueue"),
+    (Criterion::Remaining, "rotationMostRemaining"),
+    (Criterion::Reset, "rotationNearestReset"),
+];
+
+const WINDOWS: [(QuotaWindow, &str); 3] = [
+    (QuotaWindow::Any, "rotationAnyWindow"),
+    (QuotaWindow::Short, "rotationShortWindow"),
+    (QuotaWindow::Weekly, "rotationWeeklyWindow"),
+];
+
 impl Workspace {
     fn edit_rotation(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Policy)) {
         edit(
@@ -13,7 +25,33 @@ impl Workspace {
         self.persist(cx);
     }
 
+    pub(crate) fn save_rotation_threshold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self
+            .layout
+            .account_rotation
+            .get(&ProviderId::CODEX)
+            .and_then(|policy| policy.remaining)
+        else {
+            return;
+        };
+        let value = self
+            .rotation_threshold_input
+            .read(cx)
+            .value()
+            .trim()
+            .parse::<u8>()
+            .map_or(current, |value| value.clamp(1, 99));
+        self.rotation_threshold_input.update(cx, |input, cx| {
+            input.set_value(value.to_string(), window, cx)
+        });
+        if value != current {
+            self.edit_rotation(cx, |policy| policy.remaining = Some(value));
+        }
+    }
+
     pub(super) fn rotation_settings(&self, accounts: &[&Account], cx: &Context<Self>) -> Div {
+        use gpui_kit::component::switch::Switch;
+
         let lang = Language::resolve(self.layout.language);
         let policy = self
             .layout
@@ -21,223 +59,412 @@ impl Workspace {
             .get(&ProviderId::CODEX)
             .cloned()
             .unwrap_or_default();
-        let mut accounts = accounts.to_vec();
-        accounts.sort_by_key(|account| {
-            policy
-                .queue
-                .iter()
-                .position(|id| id == &account.id)
-                .unwrap_or(usize::MAX)
-        });
-        let threshold = policy.remaining.unwrap_or(25);
+        let queue: Vec<_> = policy
+            .queue
+            .iter()
+            .filter_map(|id| accounts.iter().copied().find(|account| &account.id == id))
+            .collect();
+        let available: Vec<_> = accounts
+            .iter()
+            .copied()
+            .filter(|account| !policy.queue.contains(&account.id))
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(colors(cx).border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p_3()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(message!(lang, "rotationTitle")),
+                    )
+                    .child(
+                        Switch::new("rotation-toggle")
+                            .accessibility_label(message!(lang, "rotationTitle"))
+                            .checked(policy.enabled)
+                            .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                this.edit_rotation(cx, |policy| policy.enabled = *checked);
+                            })),
+                    ),
+            )
+            .when(policy.enabled, |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .border_t_1()
+                        .border_color(rgb(colors(cx).border))
+                        .p_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_3()
+                                .child(rotation_field(
+                                    cx,
+                                    message!(lang, "rotationStrategyLabel"),
+                                    rotation_select(
+                                        cx,
+                                        lang,
+                                        "rotation-strategy",
+                                        policy.criterion,
+                                        STRATEGIES,
+                                        |policy, value| policy.criterion = value,
+                                    ),
+                                ))
+                                .child(rotation_field(
+                                    cx,
+                                    message!(lang, "rotationWindowLabel"),
+                                    rotation_select(
+                                        cx,
+                                        lang,
+                                        "rotation-window",
+                                        policy.window,
+                                        WINDOWS,
+                                        |policy, value| policy.window = value,
+                                    ),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_3()
+                                .items_end()
+                                .child(rotation_field(
+                                    cx,
+                                    message!(lang, "rotationTriggerLabel"),
+                                    rotation_select(
+                                        cx,
+                                        lang,
+                                        "rotation-trigger",
+                                        policy.remaining.is_some(),
+                                        [
+                                            (false, "rotationExhaustion"),
+                                            (true, "rotationPercentage"),
+                                        ],
+                                        |policy, percent| policy.remaining = percent.then_some(25),
+                                    ),
+                                ))
+                                .when(policy.remaining.is_some(), |row| {
+                                    row.child(rotation_field(
+                                        cx,
+                                        message!(lang, "rotationQuotaLabel"),
+                                        rotation_select(
+                                            cx,
+                                            lang,
+                                            "rotation-basis",
+                                            policy.threshold_is_used,
+                                            [(false, "remainingQuota"), (true, "usedQuota")],
+                                            |policy, used| policy.threshold_is_used = used,
+                                        ),
+                                    ))
+                                    .child(
+                                        div().w(px(92.)).child(
+                                            Input::new(&self.rotation_threshold_input)
+                                                .small()
+                                                .aria_label(message!(
+                                                    lang,
+                                                    "rotationPercentage"
+                                                ))
+                                                .suffix(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(rgb(colors(cx).muted))
+                                                        .child("%"),
+                                                ),
+                                        ),
+                                    )
+                                }),
+                        )
+                        .child(self.rotation_queue(&policy, &queue, &available, lang, cx)),
+                )
+            })
+    }
+
+    fn rotation_queue(
+        &self,
+        policy: &Policy,
+        queue: &[&Account],
+        available: &[&Account],
+        lang: Language,
+        cx: &Context<Self>,
+    ) -> Div {
+        let owner = cx.weak_entity();
+        let available: Vec<_> = available
+            .iter()
+            .map(|account| (account.id.clone(), account.name.clone()))
+            .collect();
         div()
             .flex()
             .flex_col()
             .gap_2()
+            .border_t_1()
+            .border_color(rgb(colors(cx).border))
+            .pt_3()
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(message!(lang, "rotationTitle")),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(message!(lang, "rotationQueueLabel")),
+                    )
+                    .when(!available.is_empty(), |row| {
+                        row.child(
+                            control("rotation-add", message!(lang, "rotationInclude"))
+                                .outline()
+                                .dropdown_menu_with_anchor(
+                                    Anchor::BottomRight,
+                                    move |menu, _, _| {
+                                        available.iter().fold(menu, |menu, (id, name)| {
+                                            let owner = owner.clone();
+                                            let id = id.clone();
+                                            menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                                move |_, _, cx| {
+                                                    let _ = owner.update(cx, |this, cx| {
+                                                        this.edit_rotation(cx, |policy| {
+                                                            if !policy.queue.contains(&id) {
+                                                                policy.queue.push(id.clone());
+                                                            }
+                                                        })
+                                                    });
+                                                },
+                                            ))
+                                        })
+                                    },
+                                ),
+                        )
+                    }),
             )
-            .child(
-                control(
-                    "rotation-toggle",
-                    if policy.enabled {
-                        message!(lang, "enabled")
-                    } else {
-                        message!(lang, "disabled")
-                    },
+            .when(queue.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(colors(cx).border))
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .text_color(rgb(colors(cx).muted))
+                        .child(message!(lang, "rotationEmptyQueue")),
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.edit_rotation(cx, |policy| policy.enabled = !policy.enabled)
-                })),
-            )
-            .when(policy.enabled, |panel| {
-                panel
-                    .child(
-                        div().flex().flex_wrap().gap_2().children(
-                            [
-                                (Criterion::Queue, "rotationQueue"),
-                                (Criterion::Remaining, "rotationMostRemaining"),
-                                (Criterion::Reset, "rotationNearestReset"),
-                            ]
-                            .into_iter()
-                            .map(|(criterion, key)| {
-                                control(key, crate::i18n::translate(lang, key, None))
-                                    .disabled(policy.criterion == criterion)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.edit_rotation(cx, |policy| {
-                                            policy.criterion = criterion
-                                        })
-                                    }))
-                            }),
-                        ),
-                    )
-                    .child(
-                        div().flex().flex_wrap().gap_2().children(
-                            [
-                                (QuotaWindow::Any, "rotationAnyWindow"),
-                                (QuotaWindow::Short, "rotationShortWindow"),
-                                (QuotaWindow::Weekly, "rotationWeeklyWindow"),
-                            ]
-                            .into_iter()
-                            .map(|(window, key)| {
-                                control(key, crate::i18n::translate(lang, key, None))
-                                    .disabled(policy.window == window)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.edit_rotation(cx, |policy| policy.window = window)
-                                    }))
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                control(
-                                    "rotation-threshold-mode",
-                                    if policy.remaining.is_some() {
-                                        message!(lang, "rotationPercentage")
-                                    } else {
-                                        message!(lang, "rotationExhaustion")
-                                    },
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.edit_rotation(cx, |policy| {
-                                            policy.remaining =
-                                                policy.remaining.is_none().then_some(25);
-                                        })
-                                    },
-                                )),
-                            )
-                            .when(policy.remaining.is_some(), |row| {
-                                row.child(
-                                    control("rotation-decrease", "−")
-                                        .disabled(threshold == 1)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.edit_rotation(cx, |policy| {
-                                                policy.remaining = policy
-                                                    .remaining
-                                                    .map(|value| value.saturating_sub(1).max(1));
-                                            })
-                                        })),
-                                )
-                                .child(div().child(format!("{threshold}%")))
+            })
+            .when(!queue.is_empty(), |panel| {
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(colors(cx).border))
+                        .children(queue.iter().enumerate().map(|(index, account)| {
+                            let id = account.id.clone();
+                            let paused = policy.paused.contains(&id);
+                            let pause = id.clone();
+                            let remove = id.clone();
+                            div()
+                                .id(SharedString::from(format!("rotation-{id}")))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_2()
+                                .when(index > 0, |row| {
+                                    row.border_t_1().border_color(rgb(colors(cx).border))
+                                })
                                 .child(
-                                    control("rotation-increase", "+")
-                                        .disabled(threshold == 99)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.edit_rotation(cx, |policy| {
-                                                policy.remaining = policy
-                                                    .remaining
-                                                    .map(|value| value.saturating_add(1).min(99));
-                                            })
-                                        })),
+                                    div()
+                                        .size_6()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_md()
+                                        .bg(rgb(colors(cx).hover))
+                                        .text_xs()
+                                        .text_color(rgb(colors(cx).muted))
+                                        .child((index + 1).to_string()),
                                 )
                                 .child(
-                                    control(
-                                        "rotation-basis",
-                                        if policy.threshold_is_used {
-                                            message!(lang, "usedQuota")
-                                        } else {
-                                            message!(lang, "remainingQuota")
-                                        },
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.edit_rotation(cx, |policy| {
-                                                policy.threshold_is_used =
-                                                    !policy.threshold_is_used;
-                                            })
-                                        },
-                                    )),
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div().truncate().text_sm().child(account.name.clone()),
+                                        )
+                                        .when(paused, |labels| {
+                                            labels.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(rgb(colors(cx).muted))
+                                                    .child(message!(lang, "rotationPaused")),
+                                            )
+                                        }),
                                 )
-                            }),
-                    )
-                    .children(accounts.into_iter().map(|account| {
-                        let id = account.id.clone();
-                        let toggle = id.clone();
-                        let reorder = id.clone();
-                        let position = policy.queue.iter().position(|candidate| candidate == &id);
-                        let paused = policy.paused.contains(&id);
-                        div()
-                            .id(SharedString::from(format!("rotation-{id}")))
-                            .flex()
-                            .gap_2()
-                            .items_center()
-                            .flex_wrap()
-                            .child(div().min_w_0().child(account.name.clone()))
-                            .child(
-                                control(
-                                    "rotation-profile-toggle",
-                                    if position.is_some() {
-                                        message!(lang, "rotationRemove")
-                                    } else {
-                                        message!(lang, "rotationInclude")
-                                    },
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.edit_rotation(cx, |policy| {
-                                            if policy.queue.contains(&toggle) {
-                                                policy.queue.retain(|id| id != &toggle);
-                                                policy.paused.retain(|id| id != &toggle);
-                                            } else {
-                                                policy.queue.push(toggle.clone());
+                                .child(rotation_move(cx, id.clone(), -1, index == 0, lang))
+                                .child(rotation_move(cx, id, 1, index + 1 == queue.len(), lang))
+                                .child(
+                                    control("rotation-actions", "⋯")
+                                        .outline()
+                                        .accessibility_label(message!(lang, "workspaceActions"))
+                                        .dropdown_menu_with_anchor(Anchor::BottomRight, {
+                                            let owner = cx.weak_entity();
+                                            move |menu, _, _| {
+                                                let pause = pause.clone();
+                                                let remove = remove.clone();
+                                                let update = owner.clone();
+                                                let owner = owner.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new(if paused {
+                                                        message!(lang, "rotationResume")
+                                                    } else {
+                                                        message!(lang, "rotationPause")
+                                                    })
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = update.update(cx, |this, cx| {
+                                                            this.edit_rotation(cx, |policy| {
+                                                                if policy.paused.contains(&pause) {
+                                                                    policy
+                                                                        .paused
+                                                                        .retain(|id| id != &pause);
+                                                                } else {
+                                                                    policy
+                                                                        .paused
+                                                                        .push(pause.clone());
+                                                                }
+                                                            })
+                                                        });
+                                                    }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new(message!(
+                                                        lang,
+                                                        "rotationRemove"
+                                                    ))
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = owner.update(cx, |this, cx| {
+                                                            this.edit_rotation(cx, |policy| {
+                                                                policy
+                                                                    .queue
+                                                                    .retain(|id| id != &remove);
+                                                                policy
+                                                                    .paused
+                                                                    .retain(|id| id != &remove);
+                                                            })
+                                                        });
+                                                    }),
+                                                )
                                             }
-                                        })
-                                    },
-                                )),
-                            )
-                            .when(position.is_some(), |row| {
-                                row.child(
-                                    control(
-                                        "rotation-profile-pause",
-                                        if paused {
-                                            message!(lang, "rotationResume")
-                                        } else {
-                                            message!(lang, "rotationPause")
-                                        },
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.edit_rotation(cx, |policy| {
-                                                if policy.paused.contains(&id) {
-                                                    policy.paused.retain(|entry| entry != &id);
-                                                } else {
-                                                    policy.paused.push(id.clone());
-                                                }
-                                            })
-                                        },
-                                    )),
+                                        }),
                                 )
-                                .child(
-                                    control(
-                                        "rotation-profile-up",
-                                        message!(lang, "rotationMoveUp"),
-                                    )
-                                    .disabled(position == Some(0))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.edit_rotation(cx, |policy| {
-                                                if let Some(index) = policy
-                                                    .queue
-                                                    .iter()
-                                                    .position(|id| id == &reorder)
-                                                    .filter(|index| *index > 0)
-                                                {
-                                                    policy.queue.swap(index, index - 1);
-                                                }
-                                            })
-                                        },
-                                    )),
-                                )
-                            })
-                    }))
+                        })),
+                )
             })
     }
+}
+
+fn rotation_field(cx: &App, label: impl Into<SharedString>, control: impl IntoElement) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(145.))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(colors(cx).muted))
+                .child(label.into()),
+        )
+        .child(control)
+}
+
+fn rotation_select<T: Copy + Eq + 'static, const N: usize>(
+    cx: &Context<Workspace>,
+    lang: Language,
+    id: &'static str,
+    selected: T,
+    options: [(T, &'static str); N],
+    edit: fn(&mut Policy, T),
+) -> impl IntoElement {
+    let label = options
+        .iter()
+        .find(|(value, _)| *value == selected)
+        .map(|(_, key)| crate::i18n::translate(lang, key, None))
+        .unwrap_or_default();
+    let owner = cx.weak_entity();
+    control(id, label)
+        .outline()
+        .w_full()
+        .icon(Icon::default().path(LucideIcon::ChevronDown.asset_path()))
+        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+            options.into_iter().fold(menu, |menu, (value, key)| {
+                let owner = owner.clone();
+                menu.item(
+                    PopupMenuItem::new(crate::i18n::translate(lang, key, None))
+                        .checked(value == selected)
+                        .on_click(move |_, window, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.edit_rotation(cx, |policy| edit(policy, value));
+                                if id == "rotation-trigger" {
+                                    let value = this.layout.account_rotation[&ProviderId::CODEX]
+                                        .remaining
+                                        .unwrap_or(25);
+                                    this.rotation_threshold_input.update(cx, |input, cx| {
+                                        input.set_value(value.to_string(), window, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
+        })
+}
+
+fn rotation_move(
+    cx: &Context<Workspace>,
+    id: AccountId,
+    delta: isize,
+    disabled: bool,
+    lang: Language,
+) -> Button {
+    let (key, icon) = if delta < 0 {
+        ("rotationMoveUp", LucideIcon::ChevronUp)
+    } else {
+        ("rotationMoveDown", LucideIcon::ChevronDown)
+    };
+    let label = crate::i18n::translate(lang, key, None);
+    icon_control(key, icon, label.clone())
+        .tooltip(label)
+        .disabled(disabled)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.edit_rotation(cx, |policy| {
+                if let Some(index) = policy.queue.iter().position(|entry| entry == &id)
+                    && let Some(target) = index
+                        .checked_add_signed(delta)
+                        .filter(|target| *target < policy.queue.len())
+                {
+                    policy.queue.swap(index, target);
+                }
+            })
+        }))
 }

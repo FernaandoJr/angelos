@@ -200,6 +200,7 @@ pub(crate) struct Workspace {
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,
     pub(crate) ui_zoom_input: Entity<InputState>,
+    pub(crate) rotation_threshold_input: Entity<InputState>,
     pub(crate) terminal_zoom_input: Entity<InputState>,
     pub(crate) usage_schedule_error: Option<UiError>,
     pub(crate) expanded_provider_account: Option<AccountId>,
@@ -347,6 +348,14 @@ impl Workspace {
         };
         let ui_zoom_input = new_zoom_input();
         let terminal_zoom_input = new_zoom_input();
+        let rotation_threshold_input = cx.new(|cx| {
+            let percent = layout.account_rotation.get(&ProviderId::CODEX)
+                .and_then(|policy| policy.remaining).unwrap_or(25);
+            let mut input = InputState::new(window, cx)
+                .validate(|value, _| value.len() <= 3 && value.bytes().all(|byte| byte.is_ascii_digit()));
+            input.set_value(percent.to_string(), window, cx);
+            input
+        });
         let local_profile_name = cx.new(|cx| {
             let mut input = InputState::new(window, cx);
             input.set_value(layout.local_profile_name.clone(), window, cx);
@@ -440,6 +449,7 @@ impl Workspace {
                 terminal_font_picker: None,
                 settings_search,
                 ui_zoom_input,
+                rotation_threshold_input,
                 terminal_zoom_input,
                 usage_schedule_error: None,
                 expanded_provider_account: None,
@@ -510,6 +520,11 @@ impl Workspace {
         });
         entity.update(cx, |this, cx| {
             this.update_input_placeholders(window, cx);
+            cx.subscribe_in(&this.rotation_threshold_input, window, |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_rotation_threshold(window, cx);
+                }
+            }).detach();
             for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
                 let input = this.zoom_input(surface).clone();
                 let current = this.zoom_percent(surface, cx);

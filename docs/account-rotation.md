@@ -11,7 +11,8 @@ provider policy determines when a chat may move and which profiles it may use.
    Pause a profile to keep its place while excluding it from rotation.
 3. Select queue order, most quota remaining, or nearest reset.
 4. Select the quota window and choose exhaustion or a percentage. For a
-   percentage, choose used or remaining quota and set the value from 1 to 99.
+   percentage, choose used or remaining quota, type a value from 1 to 99 and
+   press Enter or leave the field to save it.
 5. In a chat's menu, inherit the provider policy, turn it off, or keep a
    designated one-time reserve. Existing explicit reserves keep their
    exhaustion-only behavior.

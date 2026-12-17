@@ -1765,9 +1765,6 @@ impl Workspace {
             .border_color(rgb(colors(cx).border))
             .bg(rgb(colors(cx).surface))
             .shadow(crate::theme::Shadow::Sm.layers(cx))
-            .when(provider == ProviderId::CODEX, |section| {
-                section.child(self.rotation_settings(&accounts, cx))
-            })
             .child(
                 div()
                     .flex()
@@ -1902,6 +1899,9 @@ impl Workspace {
                         card.child(self.provider_accounts(&provider, &accounts, cx))
                     }),
             )
+            .when(provider == ProviderId::CODEX, |section| {
+                section.child(self.rotation_settings(&accounts, cx))
+            })
     }
 
     fn unavailable_provider_accounts(&self, cx: &App, accounts: &[&Account]) -> Div {
