@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- Allow Codex account fallback after a successful turn exhausts the active quota window.
 - Use consistent padding around project rows in the sidebar.
 
 ## v0.7.1

@@ -125,6 +125,33 @@ impl Limits {
                 .windows()
                 .any(|window| window.resets_at.is_some_and(|reset| reset <= now))
     }
+
+    pub(crate) fn exhausted(&self, now: u64) -> bool {
+        self.observed_at > 0 && !self.stale(now) && self.windows().any(|window| {
+            window.resets_at.is_some_and(|reset| reset > now)
+                && window.precise_used_percent.unwrap_or(f64::from(window.used_percent)) >= 100.0
+        })
+    }
+}
+
+#[test]
+fn exhaustion_requires_a_fresh_snapshot_and_an_unexpired_window() {
+    let limits = |used_percent, resets_at, observed_at| Limits {
+        pair: LimitPair {
+            primary: Some(LimitWindow {
+                used_percent,
+                resets_at: Some(resets_at),
+                ..Default::default()
+            }),
+            secondary: None,
+        },
+        observed_at,
+        ..Default::default()
+    };
+    assert!(limits(100, 500, 200).exhausted(201));
+    assert!(!limits(99, 500, 200).exhausted(201));
+    assert!(!limits(100, 201, 200).exhausted(201));
+    assert!(!limits(100, 500, 200).exhausted(320));
 }
 
 #[derive(Clone, Default, PartialEq)]

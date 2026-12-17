@@ -1,5 +1,6 @@
 mod account_handoff;
 
+use crate::usage;
 use account_handoff::is_quota_failure;
 pub(crate) use account_handoff::browser_sign_in;
 
@@ -1106,6 +1107,15 @@ fn relay_terminal(
                             thread.id.as_bytes(),
                         )?;
                         record_activity(endpoint, &json!({"threadId":thread.id}));
+                        if thread.checkpointed && turn_status.load(Ordering::Relaxed) != TurnStatus::Working as u8
+                            && usage::read(home, None).limits.is_some_and(|limits| limits.exhausted(usage::now()))
+                        {
+                            *quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()) =
+                                Some(QuotaFailure {
+                                    thread: thread.id.clone(),
+                                    completed_turn: completed_turn.load(Ordering::Acquire),
+                                });
+                        }
                     }
                 }
                 if matches!(
@@ -1119,7 +1129,11 @@ fn relay_terminal(
                         let turn = &response["params"]["turn"];
                         let sequence = COMPLETED_TURN_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
                         completed_turn.store(sequence, Ordering::Release);
-                        if is_quota_failure(turn) {
+                        // Codex can finish the turn that uses the last of the quota.
+                        // Switch at that boundary without requiring another failed prompt.
+                        let exhausted = turn["status"] == "completed"
+                            && usage::read(home, None).limits.is_some_and(|limits| limits.exhausted(usage::now()));
+                        if is_quota_failure(turn) || exhausted {
                             *quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()) =
                                 Some(QuotaFailure { thread: thread.id.clone(), completed_turn: sequence });
                         }

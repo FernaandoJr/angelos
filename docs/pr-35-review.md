@@ -60,5 +60,10 @@ regression coverage, so the total line count is higher.
 
 ## Manual acceptance
 
-- [ ] Browser OAuth and quota attribution with two authorized Codex test accounts.
+- [x] Windows live fallback with two authenticated Codex profiles. The source
+  reached 100% after a successful turn. After rebuilding and reopening the
+  preview, the reserve resumed the original thread and worktree and answered
+  a follow-up sent through MCP.
+- [ ] Review browser OAuth and independently verify the provider quota delta
+  for the follow-up turn.
 - [ ] Interactive desktop verification of login, cancellation, and account fallback.

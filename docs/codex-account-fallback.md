@@ -2,7 +2,8 @@
 
 Angelos binds a project chat to a profile, checkout, and provider thread. Account
 fallback should move only the affected chat to a user-authorized Codex profile
-after a confirmed usage limit and after the current turn ends.
+after the current turn ends and Codex reports a usage-limit failure or a fresh
+quota snapshot confirms that an active window is exhausted.
 
 ## Resume qualification
 
