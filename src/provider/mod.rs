@@ -258,6 +258,10 @@ pub trait AgentSession: Send {
         false
     }
 
+    fn stop_for_sign_in(&mut self) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn terminal(&self) -> gpui_terminal::PtyCommand;
 
     /// Input behavior of the provider's TUI; `None` keeps ordinary shell input.

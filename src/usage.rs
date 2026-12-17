@@ -185,6 +185,13 @@ pub(crate) fn read(home: &Path, thread: Option<&str>) -> ProfileUsage {
     }
 }
 
+pub(crate) fn invalidate_limits(home: &Path) -> io::Result<()> {
+    match fs::remove_file(home.join(LIMIT_FILE)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> Option<T> {
     fs::read(home.join(file))
         .ok()

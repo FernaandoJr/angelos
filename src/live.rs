@@ -214,6 +214,26 @@ impl LiveSession {
         self.relay.as_ref().is_some_and(|(stopped, _)| stopped.load(Ordering::Acquire))
     }
 
+    pub(crate) fn stop_for_sign_in(&mut self) -> io::Result<bool> {
+        let _binding = self.endpoint.binding_lock()?;
+        if self.quota_fallback.turn_pending.load(Ordering::Acquire)
+            || self.turn_status() == TurnStatus::Working
+        {
+            return Ok(false);
+        }
+        if let Some(thread) = read_thread_id(&self.endpoint.active_thread_path())? {
+            let mut rpc = Rpc::connect(&self.endpoint)?;
+            if thread_is_active(&mut rpc, &thread)? {
+                return Ok(false);
+            }
+        }
+        self.endpoint.clear_binding()?;
+        if let Some((stopped, _)) = &self.relay {
+            stopped.store(true, Ordering::Release);
+        }
+        Ok(true)
+    }
+
     pub(crate) fn confirm_account_fallback(&self, email: &str) -> io::Result<()> {
         let mut rpc = Rpc::connect(&self.endpoint)?;
         if !account_identity(&mut rpc)?.is_some_and(|identity| identity.email.eq_ignore_ascii_case(email)) {

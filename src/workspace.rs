@@ -1,6 +1,7 @@
 use crate::diagnostics;
 use serde_json::json;
 use std::{env, io, path::PathBuf};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use gpui_kit::component::input::{
     InputEvent, InputState, NumberInputEvent, NumberStep, StepAction, TextareaState,
@@ -22,6 +23,13 @@ use crate::{
 };
 
 pub(crate) type Terminal = TerminalView<PtyTransport>;
+
+#[derive(Default)]
+pub(crate) struct CodexSignIn {
+    cancelled: Arc<AtomicBool>,
+    pub(crate) replacement: Option<provider::codex::sign_in::Replacement>,
+    pub(crate) publishing: bool,
+}
 
 pub(crate) enum TerminalTitle {
     Named(String),
@@ -214,6 +222,7 @@ pub(crate) struct Workspace {
     pub(crate) update_restart_args: Vec<std::ffi::OsString>,
     update_exit_gate: Option<std::process::ChildStdin>,
     pub(crate) browser_logins: std::collections::HashMap<AccountId, Option<bool>>,
+    pub(crate) codex_sign_ins: std::collections::HashMap<AccountId, CodexSignIn>,
     pub(crate) profile_checks: std::collections::HashMap<AccountId, Option<Result<ProfileHealth, UiError>>>,
     pub(crate) usage: std::collections::HashMap<AccountId, ProfileUsage>,
     pub(crate) usage_refreshing: bool,
@@ -455,6 +464,7 @@ impl Workspace {
                 history_loading: false,
                 history_rows: Vec::new(),
                 browser_logins: Default::default(),
+                codex_sign_ins: Default::default(),
                 profile_checks: Default::default(),
                 usage: Default::default(),
                 usage_refreshing: false,
@@ -900,7 +910,7 @@ impl Workspace {
         let now = chrono::Local::now();
         for account in &self.accounts {
             let id = &account.id;
-            if self.deleting_provider_account.as_ref() == Some(id) {
+            if self.deleting_provider_account.as_ref() == Some(id) || self.codex_sign_ins.contains_key(id) {
                 continue;
             }
             let Ok(adapter) = provider::registry()
@@ -962,7 +972,8 @@ impl Workspace {
                     let profiles = this
                         .accounts
                         .iter()
-                        .filter(|account| this.deleting_provider_account.as_ref() != Some(&account.id))
+                        .filter(|account| this.deleting_provider_account.as_ref() != Some(&account.id)
+                            && !this.codex_sign_ins.contains_key(&account.id))
                         .map(|account| {
                             let ready = this.account_has_live_chat(&account.id);
                             (
@@ -1469,6 +1480,7 @@ impl Workspace {
         let Some(account) = self.agent(reserve).filter(|account| {
             account.id != binding.account && account.provider == provider::ProviderId::CODEX
                 && self.deleting_provider_account.as_ref() != Some(&account.id)
+                && !self.codex_sign_ins.contains_key(&account.id)
         }).cloned() else {
             self.error = Some(UiError::message("projectChatFallbackUnavailable"));
             cx.notify();
@@ -1493,6 +1505,11 @@ impl Workspace {
         let Some(account) = self.project_chat_account(project, chat).cloned() else {
             return;
         };
+        if self.codex_sign_ins.contains_key(&account.id) {
+            self.error = Some(UiError::message("codexSignInInProgress"));
+            cx.notify();
+            return;
+        }
         let Some(repository) = self.projects.iter().find(|entry| entry.id == project).cloned() else {
             return;
         };
@@ -1597,6 +1614,7 @@ impl Workspace {
                 };
                 if switched_account.as_ref().is_some_and(|(id, _)| {
                     this.agent(id).is_none() || this.deleting_provider_account.as_ref() == Some(id)
+                        || this.codex_sign_ins.contains_key(id)
                 }) {
                     this.project_agents.remove(&chat);
                     cx.background_spawn(async move { drop(result) }).detach();
@@ -2398,6 +2416,9 @@ impl Workspace {
     }
 
     pub(crate) fn check_profile(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
+        if self.codex_sign_ins.contains_key(&id) {
+            return;
+        }
         if self.profile_checks.get(&id).is_some_and(Option::is_none) {
             return;
         }
@@ -2436,7 +2457,14 @@ impl Workspace {
         else {
             return;
         };
+        if self.deleting_provider_account.as_ref() == Some(id) {
+            return;
+        }
         diagnostics::event("workspace.login", json!({"profile": id}));
+        if provider == ProviderId::CODEX {
+            self.start_codex_sign_in(id.clone(), home, window, cx);
+            return;
+        }
         let command = provider::registry()
             .require(&provider, Capability::SignIn)
             .and_then(|adapter| {
@@ -2491,6 +2519,152 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn codex_sign_in_chats(&self, id: &AccountId) -> Vec<(Uuid, Uuid)> {
+        self.project_sessions.iter().flat_map(|state| &state.projects)
+            .flat_map(|(project, session)| session.chats.iter().filter_map(|(chat, binding)| {
+                (&binding.account == id).then_some((*project, *chat))
+            })).collect()
+    }
+
+    fn start_codex_sign_in(&mut self, id: AccountId, home: PathBuf, window: &Window, cx: &mut Context<Self>) {
+        let attempt = CodexSignIn::default();
+        let cancelled = attempt.cancelled.clone();
+        let task_flag = cancelled.clone();
+        self.codex_sign_ins.insert(id.clone(), attempt);
+        self.browser_logins.insert(id.clone(), None);
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                provider::codex::sign_in::authenticate(&home, &task_flag)
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(attempt) = this.codex_sign_ins.get_mut(&id)
+                    .filter(|attempt| Arc::ptr_eq(&attempt.cancelled, &cancelled)) else { return };
+                if cancelled.load(Ordering::Acquire) {
+                    this.codex_sign_ins.remove(&id);
+                    this.browser_logins.remove(&id);
+                } else {
+                    match result {
+                        Ok(replacement) => {
+                            let needs_confirmation = replacement.needs_confirmation();
+                            attempt.replacement = Some(replacement);
+                            if !needs_confirmation {
+                                this.confirm_codex_sign_in(id.clone(), window, cx);
+                            }
+                        }
+                        Err(error) => {
+                            this.codex_sign_ins.remove(&id);
+                            this.browser_logins.insert(id, Some(false));
+                            this.set_io_error(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(crate) fn cancel_codex_sign_in(&mut self, id: &AccountId, cx: &mut Context<Self>) {
+        let Some(attempt) = self.codex_sign_ins.get(id).filter(|attempt| !attempt.publishing) else { return };
+        attempt.cancelled.store(true, Ordering::Release);
+        if attempt.replacement.is_some() {
+            self.codex_sign_ins.remove(id);
+            self.browser_logins.remove(id);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_codex_sign_in(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
+        let Some(attempt) = self.codex_sign_ins.get_mut(&id) else { return };
+        let Some(replacement) = attempt.replacement.take() else { return };
+        attempt.publishing = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let mut restart = Vec::new();
+            let result = loop {
+                let Ok(chats) = this.update_in(cx, |this, _, _| {
+                    if this.usage_poll_running || this.usage_schedule_running.contains(&id)
+                        || this.profile_checks.get(&id).is_some_and(Option::is_none)
+                    {
+                        return None;
+                    }
+                    let chats = this.codex_sign_in_chats(&id);
+                    if chats.iter().any(|(_, chat)| match this.project_agents.get(chat) {
+                        Some(AgentState::Starting { .. }) => true,
+                        Some(AgentState::Ready { live, .. }) => live.turn_status() == live::TurnStatus::Working,
+                        _ => false,
+                    }) {
+                        return None;
+                    }
+                    Some(chats.into_iter().find(|(_, chat)| matches!(this.project_agents.get(chat), Some(AgentState::Ready { .. }))))
+                }) else { return };
+                let Some(chat) = chats else {
+                    cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                    continue;
+                };
+                let Some((project, chat)) = chat else {
+                    break cx.background_spawn(async move { replacement.publish() }).await;
+                };
+                let Ok(Some(AgentState::Ready { mut live, terminal, turn_status, conversation_title, _subscription })) =
+                    this.update_in(cx, |this, _, cx| {
+                        let state = this.project_agents.remove(&chat);
+                        cx.notify();
+                        state
+                    })
+                else { continue };
+                let (stopped, live) = cx.background_spawn(async move {
+                    let result = live.stop_for_sign_in();
+                    match result {
+                        Ok(true) => (Ok(true), None),
+                        result => (result, Some(live)),
+                    }
+                }).await;
+                if let Some(live) = live {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        if this.tabs.contains(&Tab::ProjectChat { project, chat }) {
+                            this.project_agents.insert(chat, AgentState::Ready { live, terminal, turn_status, conversation_title, _subscription });
+                            cx.notify();
+                        } else {
+                            cx.background_spawn(async move { drop(live) }).detach();
+                        }
+                    });
+                }
+                match stopped {
+                    Ok(true) => restart.push((project, chat)),
+                    Ok(false) => cx.background_executor().timer(std::time::Duration::from_millis(250)).await,
+                    Err(error) => break Err(error),
+                }
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                diagnostics::event("workspace.login.finished", json!({
+                    "profile": id,
+                    "ok": result.is_ok(),
+                    "error_kind": result.as_ref().err().map(|error| format!("{:?}", error.kind())),
+                }));
+                this.codex_sign_ins.remove(&id);
+                this.browser_logins.insert(id.clone(), Some(result.is_ok()));
+                match result {
+                    Ok(()) => {
+                        this.usage.remove(&id);
+                        this.profile_checks.remove(&id);
+                        this.usage_manual = Some(UsageRefresh::All);
+                        this.usage_refreshing = true;
+                    }
+                    Err(error) => this.set_io_error(error),
+                }
+                for (project, chat) in restart {
+                    this.stop_project_chat(chat, cx);
+                    if this.tabs.contains(&Tab::ProjectChat { project, chat }) {
+                        this.start_project_chat(project, chat, window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     pub(crate) fn hide_project_chat(&mut self, project: Uuid, chat: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -3927,7 +4101,7 @@ impl Workspace {
 
     pub(crate) fn delete_provider_account(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
-        if self.deleting_provider_account.is_some() {
+        if self.deleting_provider_account.is_some() || self.codex_sign_ins.contains_key(&id) {
             return;
         }
         let Some(account) = self.agent(&id).cloned() else { return };

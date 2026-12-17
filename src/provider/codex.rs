@@ -7,6 +7,9 @@ use gpui_terminal::{PromptInput, PtyCommand};
 use super::*;
 use crate::{live, usage};
 
+#[path = "codex_sign_in.rs"]
+pub(crate) mod sign_in;
+
 pub(crate) const PROGRAM: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
 const SKILL_OVERRIDES: &str =
     r#"skills.config=[{name="orca-cli",enabled=false},{name="orca-computer-use",enabled=false}]"#;
@@ -199,6 +202,10 @@ impl AgentSession for live::LiveSession {
 
     fn account_fallback_stopped(&self) -> bool {
         live::LiveSession::account_fallback_stopped(self)
+    }
+
+    fn stop_for_sign_in(&mut self) -> io::Result<bool> {
+        live::LiveSession::stop_for_sign_in(self)
     }
 
     fn confirm_checkout_move(&self) -> io::Result<()> {

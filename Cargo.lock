@@ -298,6 +298,7 @@ dependencies = [
  "sys-locale",
  "tar",
  "tempfile",
+ "toml 0.8.23",
  "tray-icon",
  "tungstenite",
  "unicode-normalization",

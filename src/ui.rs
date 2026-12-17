@@ -2182,7 +2182,11 @@ impl Workspace {
         let language = Language::resolve(self.layout.language);
         let id = account.id.clone();
         div().flex().flex_col().gap_3()
-            .when(self.browser_logins.get(&id) == Some(&Some(false)), |panel| {
+            .when(account.provider == crate::provider::ProviderId::CODEX, |panel| {
+                panel.child(self.codex_sign_in_controls(account, cx))
+            })
+            .when(account.provider != crate::provider::ProviderId::CODEX
+                && self.browser_logins.get(&id) == Some(&Some(false)), |panel| {
                 let id = id.clone();
                 panel.child(
                     div().flex().child(
@@ -2208,8 +2212,53 @@ impl Workspace {
             })
     }
 
+    fn codex_sign_in_controls(&self, account: &Account, cx: &Context<Self>) -> Div {
+        let language = Language::resolve(self.layout.language);
+        let id = account.id.clone();
+        if let Some(attempt) = self.codex_sign_ins.get(&id) {
+            let cancel_id = id.clone();
+            let mut panel = div().flex().flex_col().gap_2();
+            if let Some(replacement) = &attempt.replacement {
+                let label = if replacement.changes_account() {
+                    message!(language, "codexSignInConfirmChange",
+                        previous = replacement.previous_email.as_deref().unwrap_or_default(),
+                        account = replacement.email.as_str())
+                } else {
+                    message!(language, "codexSignInConfirm", account = replacement.email.as_str())
+                };
+                panel = panel.child(div().text_sm().child(label))
+                    .child(control("apply-codex-sign-in", message!(language, "codexSignInApply"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_codex_sign_in(id.clone(), window, cx);
+                        })));
+            } else {
+                panel = panel.child(div().text_sm().child(if attempt.publishing {
+                    message!(language, "codexSignInApplying")
+                } else {
+                    message!(language, "codexSignInAwaitBrowser")
+                }));
+            }
+            return panel.when(!attempt.publishing, |panel| {
+                panel.child(control("cancel-codex-sign-in", message!(language, "cancel"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.cancel_codex_sign_in(&cancel_id, cx))))
+            });
+        }
+        let identity = self.usage.get(&id).and_then(|usage| usage.identity.as_ref());
+        let signed_in = identity.is_some() || self.browser_logins.get(&id) == Some(&Some(true));
+        div().child(control("codex-browser-sign-in", if signed_in {
+                message!(language, "codexSignInAgain")
+            } else {
+                message!(language, "codexSignInBrowser")
+            }).on_click(cx.listener(move |this, _, window, cx| this.login(&id, window, cx))))
+    }
+
     fn confirm_provider_account_deletion(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent(id).is_none() { return; }
+        if self.codex_sign_ins.contains_key(id) {
+            self.error = Some(crate::i18n::UiError::message("codexSignInInProgress"));
+            cx.notify();
+            return;
+        }
         self.error = None;
         let id = id.clone();
         let owner = cx.weak_entity();
