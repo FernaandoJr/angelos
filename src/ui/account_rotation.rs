@@ -175,10 +175,7 @@ impl Workspace {
                                         div().w(px(92.)).child(
                                             Input::new(&self.rotation_threshold_input)
                                                 .small()
-                                                .aria_label(message!(
-                                                    lang,
-                                                    "rotationPercentage"
-                                                ))
+                                                .aria_label(message!(lang, "rotationPercentage"))
                                                 .suffix(
                                                     div()
                                                         .text_sm()
@@ -227,28 +224,26 @@ impl Workspace {
                     )
                     .when(!available.is_empty(), |row| {
                         row.child(
-                            control("rotation-add", message!(lang, "rotationInclude"))
-                                .outline()
-                                .dropdown_menu_with_anchor(
-                                    Anchor::BottomRight,
-                                    move |menu, _, _| {
-                                        available.iter().fold(menu, |menu, (id, name)| {
-                                            let owner = owner.clone();
-                                            let id = id.clone();
-                                            menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                                move |_, _, cx| {
-                                                    let _ = owner.update(cx, |this, cx| {
-                                                        this.edit_rotation(cx, |policy| {
-                                                            if !policy.queue.contains(&id) {
-                                                                policy.queue.push(id.clone());
-                                                            }
-                                                        })
-                                                    });
-                                                },
-                                            ))
-                                        })
-                                    },
-                                ),
+                            rotation_button(cx, "rotation-add", 0x20ad93)
+                                .label(message!(lang, "rotationInclude"))
+                                .icon(Icon::default().path(LucideIcon::Plus.asset_path()))
+                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                    available.iter().fold(menu, |menu, (id, name)| {
+                                        let owner = owner.clone();
+                                        let id = id.clone();
+                                        menu.item(PopupMenuItem::new(name.clone()).on_click(
+                                            move |_, _, cx| {
+                                                let _ = owner.update(cx, |this, cx| {
+                                                    this.edit_rotation(cx, |policy| {
+                                                        if !policy.queue.contains(&id) {
+                                                            policy.queue.push(id.clone());
+                                                        }
+                                                    })
+                                                });
+                                            },
+                                        ))
+                                    })
+                                }),
                         )
                     }),
             )
@@ -325,7 +320,7 @@ impl Workspace {
                                     control("rotation-actions", "⋯")
                                         .outline()
                                         .accessibility_label(message!(lang, "workspaceActions"))
-                                        .dropdown_menu_with_anchor(Anchor::BottomRight, {
+                                        .dropdown_menu_with_anchor(Anchor::TopRight, {
                                             let owner = cx.weak_entity();
                                             move |menu, _, _| {
                                                 let pause = pause.clone();
@@ -412,32 +407,73 @@ fn rotation_select<T: Copy + Eq + 'static, const N: usize>(
         .map(|(_, key)| crate::i18n::translate(lang, key, None))
         .unwrap_or_default();
     let owner = cx.weak_entity();
-    control(id, label)
-        .outline()
+    let accent = match id {
+        "rotation-strategy" => 0x5393ff,
+        "rotation-window" => 0xa480f4,
+        "rotation-trigger" => 0xe6a440,
+        _ => 0x20ad93,
+    };
+    rotation_button(cx, id, accent)
         .w_full()
-        .icon(Icon::default().path(LucideIcon::ChevronDown.asset_path()))
-        .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-            options.into_iter().fold(menu, |menu, (value, key)| {
-                let owner = owner.clone();
-                menu.item(
-                    PopupMenuItem::new(crate::i18n::translate(lang, key, None))
-                        .checked(value == selected)
-                        .on_click(move |_, window, cx| {
-                            let _ = owner.update(cx, |this, cx| {
-                                this.edit_rotation(cx, |policy| edit(policy, value));
-                                if id == "rotation-trigger" {
-                                    let value = this.layout.account_rotation[&ProviderId::CODEX]
-                                        .remaining
-                                        .unwrap_or(25);
-                                    this.rotation_threshold_input.update(cx, |input, cx| {
-                                        input.set_value(value.to_string(), window, cx)
-                                    });
-                                }
-                            });
-                        }),
-                )
-            })
+        .accessibility_label(label.clone())
+        .child(
+            div()
+                .flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().truncate().text_left().child(label))
+                .child(
+                    Icon::default()
+                        .path(LucideIcon::ChevronDown.asset_path())
+                        .size(px(14.))
+                        .text_color(rgb(accent)),
+                ),
+        )
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            options
+                .into_iter()
+                .fold(menu.min_w(px(175.)), |menu, (value, key)| {
+                    let owner = owner.clone();
+                    menu.item(
+                        PopupMenuItem::new(crate::i18n::translate(lang, key, None))
+                            .checked(value == selected)
+                            .on_click(move |_, window, cx| {
+                                let _ = owner.update(cx, |this, cx| {
+                                    this.edit_rotation(cx, |policy| edit(policy, value));
+                                    if id == "rotation-trigger" {
+                                        let value = this.layout.account_rotation
+                                            [&ProviderId::CODEX]
+                                            .remaining
+                                            .unwrap_or(25);
+                                        this.rotation_threshold_input.update(cx, |input, cx| {
+                                            input.set_value(value.to_string(), window, cx)
+                                        });
+                                    }
+                                });
+                            }),
+                    )
+                })
         })
+}
+
+fn rotation_button(cx: &App, id: &'static str, accent: u32) -> Button {
+    let accent = Hsla::from(rgb(accent));
+    action_button(id)
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .color(accent)
+                .foreground(rgb(colors(cx).text).into())
+                .hover(accent.opacity(0.32))
+                .active(accent.opacity(0.42)),
+        )
+        .small()
+        .h(px(34.))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(accent.opacity(0.64))
 }
 
 fn rotation_move(
