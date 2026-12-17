@@ -54,8 +54,10 @@ and turn completion can also initiate evaluation without an MCP call.
   disabled policy.
 - [x] Fixture coverage for the MCP cache-only report, a forced fresh reading
   crossing the threshold, and the same-call desktop acknowledgment.
-- [ ] Run the final Rust suite on Windows and Linux.
-- [ ] Build and open the updated Windows demo.
+- [x] Windows x64. `cargo test --locked -- --test-threads=4` passed with 162
+  tests and 12 ignored.
+- [x] Ubuntu x64 under WSL. The same suite passed with 163 tests and 11 ignored.
+- [x] Built with `cargo build --locked` and opened the Windows demonstration preview.
 - [ ] Exercise two concurrent MCP calls against one active desktop chat and
   verify that there is one handoff.
 - [ ] With two authenticated profiles and the desktop continuously open, call
