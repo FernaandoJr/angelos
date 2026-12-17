@@ -116,6 +116,7 @@ impl Workspace {
                                     cx,
                                     message!(lang, "rotationStrategyLabel"),
                                     rotation_select(
+                                        self,
                                         cx,
                                         lang,
                                         "rotation-strategy",
@@ -128,6 +129,7 @@ impl Workspace {
                                     cx,
                                     message!(lang, "rotationWindowLabel"),
                                     rotation_select(
+                                        self,
                                         cx,
                                         lang,
                                         "rotation-window",
@@ -147,6 +149,7 @@ impl Workspace {
                                     cx,
                                     message!(lang, "rotationTriggerLabel"),
                                     rotation_select(
+                                        self,
                                         cx,
                                         lang,
                                         "rotation-trigger",
@@ -163,6 +166,7 @@ impl Workspace {
                                         cx,
                                         message!(lang, "rotationQuotaLabel"),
                                         rotation_select(
+                                            self,
                                             cx,
                                             lang,
                                             "rotation-basis",
@@ -394,6 +398,7 @@ fn rotation_field(cx: &App, label: impl Into<SharedString>, control: impl IntoEl
 }
 
 fn rotation_select<T: Copy + Eq + 'static, const N: usize>(
+    workspace: &Workspace,
     cx: &Context<Workspace>,
     lang: Language,
     id: &'static str,
@@ -407,7 +412,9 @@ fn rotation_select<T: Copy + Eq + 'static, const N: usize>(
         .map(|(_, key)| crate::i18n::translate(lang, key, None))
         .unwrap_or_default();
     let owner = cx.weak_entity();
-    rotation_button(cx, id)
+    let trigger_widths = workspace.rotation_selector_widths.clone();
+    let measured_widths = trigger_widths.clone();
+    let selector = rotation_button(cx, id)
         .w_full()
         .accessibility_label(label.clone())
         .child(
@@ -426,30 +433,42 @@ fn rotation_select<T: Copy + Eq + 'static, const N: usize>(
                 ),
         )
         .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-            options
-                .into_iter()
-                .fold(menu.min_w(px(175.)), |menu, (value, key)| {
-                    let owner = owner.clone();
-                    menu.item(
-                        PopupMenuItem::new(crate::i18n::translate(lang, key, None))
-                            .checked(value == selected)
-                            .on_click(move |_, window, cx| {
-                                let _ = owner.update(cx, |this, cx| {
-                                    this.edit_rotation(cx, |policy| edit(policy, value));
-                                    if id == "rotation-trigger" {
-                                        let value = this.layout.account_rotation
-                                            [&ProviderId::CODEX]
-                                            .remaining
-                                            .unwrap_or(25);
-                                        this.rotation_threshold_input.update(cx, |input, cx| {
-                                            input.set_value(value.to_string(), window, cx)
-                                        });
-                                    }
-                                });
-                            }),
-                    )
-                })
-        })
+            let menu = if let Some(width) = trigger_widths.borrow().get(id).copied() {
+                menu.min_w(width).max_w(width)
+            } else {
+                menu
+            };
+            options.into_iter().fold(menu, |menu, (value, key)| {
+                let owner = owner.clone();
+                menu.item(
+                    PopupMenuItem::new(crate::i18n::translate(lang, key, None))
+                        .checked(value == selected)
+                        .on_click(move |_, window, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                this.edit_rotation(cx, |policy| edit(policy, value));
+                                if id == "rotation-trigger" {
+                                    let value = this.layout.account_rotation[&ProviderId::CODEX]
+                                        .remaining
+                                        .unwrap_or(25);
+                                    this.rotation_threshold_input.update(cx, |input, cx| {
+                                        input.set_value(value.to_string(), window, cx)
+                                    });
+                                }
+                            });
+                        }),
+                )
+            })
+        });
+    div().relative().w_full().child(selector).child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| {
+                measured_widths.borrow_mut().insert(id, bounds.size.width);
+            },
+        )
+        .absolute()
+        .size_full(),
+    )
 }
 
 fn rotation_button(cx: &App, id: &'static str) -> Button {
