@@ -247,141 +247,157 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
-            this.update_input_placeholders(window, cx);
-            cx.subscribe_in(
-                &this.rotation_threshold_input,
-                window,
-                |this, _, event, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        this.save_rotation_threshold(window, cx);
-                    }
-                },
-            )
-            .detach();
-            this.bind_zoom_inputs(window, cx);
-            let search_owner = cx.weak_entity();
-            cx.intercept_keystrokes(move |event, window, cx| {
-                if event.keystroke.key.as_str() != "escape" {
-                    return;
+            this.observe_inputs(window, cx);
+            this.start_watchers(window, cx);
+            this.restore_initial_views(&homes, window, cx);
+        });
+        entity
+    }
+    fn observe_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update_input_placeholders(window, cx);
+        cx.subscribe_in(
+            &self.rotation_threshold_input,
+            window,
+            |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.save_rotation_threshold(window, cx);
                 }
-                let handled = search_owner
-                    .update(cx, |this, cx| {
-                        if this.terminal_find_target.is_some()
-                            && this
-                                .terminal_find
-                                .read(cx)
-                                .focus_handle(cx)
-                                .is_focused(window)
-                        {
-                            this.close_terminal_search(window, cx);
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                if handled {
-                    cx.stop_propagation();
-                }
-            })
-            .detach();
-            for input in [
-                this.local_profile_name.clone(),
-                this.local_profile_email.clone(),
-            ] {
-                cx.subscribe(&input, |this, _, event, cx| match event {
-                    InputEvent::Change => {
-                        this.local_profile_save = Some(cx.spawn(async move |this, cx| {
-                            cx.background_executor()
-                                .timer(std::time::Duration::from_millis(400))
-                                .await;
-                            let _ = this.update(cx, |this, cx| this.save_local_profile(cx));
-                        }));
-                    }
-                    InputEvent::Blur | InputEvent::PressEnter { .. } => {
-                        this.local_profile_save = None;
-                        this.save_local_profile(cx);
-                    }
-                    _ => {}
-                })
-                .detach();
+            },
+        )
+        .detach();
+        self.bind_zoom_inputs(window, cx);
+        let search_owner = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if event.keystroke.key.as_str() != "escape" {
+                return;
             }
-            let emoji_search = this.project_identity_inputs[2].clone();
-            cx.subscribe(&emoji_search, |this, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.project_identity
-                        .emoji_scroll
-                        .scroll_to_item(0, ScrollStrategy::Top);
-                    cx.notify();
-                }
-            })
-            .detach();
-            let input = this.terminal_find.clone();
+            let handled = search_owner
+                .update(cx, |this, cx| {
+                    if this.terminal_find_target.is_some()
+                        && this
+                            .terminal_find
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window)
+                    {
+                        this.close_terminal_search(window, cx);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if handled {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
+        for input in [
+            self.local_profile_name.clone(),
+            self.local_profile_email.clone(),
+        ] {
             cx.subscribe(&input, |this, _, event, cx| match event {
-                InputEvent::Change => this.find_terminal_text(false, true, cx),
-                InputEvent::PressEnter { shift, .. } => this.find_terminal_text(*shift, false, cx),
+                InputEvent::Change => {
+                    this.local_profile_save = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(400))
+                            .await;
+                        let _ = this.update(cx, |this, cx| this.save_local_profile(cx));
+                    }));
+                }
+                InputEvent::Blur | InputEvent::PressEnter { .. } => {
+                    this.local_profile_save = None;
+                    this.save_local_profile(cx);
+                }
                 _ => {}
             })
             .detach();
-            Self::watch_usage(window, cx).detach();
-            Self::watch_usage_schedule(window, cx).detach();
-            Self::watch_conversation_titles(window, cx).detach();
-            Self::watch_turn_status(window, cx).detach();
-            Self::watch_rotation_requests(window, cx).detach();
-            crate::project_identity::watch_github_avatars(window, cx);
-            Self::watch_requested_chat_opens(window, cx).detach();
-            Self::watch_git_turns(window, cx).detach();
-            this.schedule_workspace_scans(cx);
-            Self::watch_notifications(window, cx).detach();
-            Self::watch_theme_inbox(window, cx).detach();
-            this.check_updates(UpdateCheckSource::Startup, window, cx);
-            this.refresh_provider_cli(window, cx);
-            if let Some(project) = this
-                .projects
+        }
+        let emoji_search = self.project_identity_inputs[2].clone();
+        cx.subscribe(&emoji_search, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.project_identity
+                    .emoji_scroll
+                    .scroll_to_item(0, ScrollStrategy::Top);
+                cx.notify();
+            }
+        })
+        .detach();
+        let input = self.terminal_find.clone();
+        cx.subscribe(&input, |this, _, event, cx| match event {
+            InputEvent::Change => this.find_terminal_text(false, true, cx),
+            InputEvent::PressEnter { shift, .. } => this.find_terminal_text(*shift, false, cx),
+            _ => {}
+        })
+        .detach();
+    }
+
+    fn start_watchers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Self::watch_usage(window, cx).detach();
+        Self::watch_usage_schedule(window, cx).detach();
+        Self::watch_conversation_titles(window, cx).detach();
+        Self::watch_turn_status(window, cx).detach();
+        Self::watch_rotation_requests(window, cx).detach();
+        crate::project_identity::watch_github_avatars(window, cx);
+        Self::watch_requested_chat_opens(window, cx).detach();
+        Self::watch_git_turns(window, cx).detach();
+        self.schedule_workspace_scans(cx);
+        Self::watch_notifications(window, cx).detach();
+        Self::watch_theme_inbox(window, cx).detach();
+        self.check_updates(UpdateCheckSource::Startup, window, cx);
+        self.refresh_provider_cli(window, cx);
+    }
+
+    fn restore_initial_views(
+        &mut self,
+        homes: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(project) = self
+            .projects
+            .iter()
+            .find(|project| Some(project.id) == self.selected_project)
+            .cloned()
+        {
+            self.refresh_project(project.clone(), window, cx);
+            if self.git_panel.open
+                && let Some(path) = self.layout.selected_checkout.clone()
+            {
+                let path = project.current_checkout(&path).to_owned();
+                self.layout.selected_checkout = Some(path.clone());
+                self.refresh_git_preview(project, path, None, window, cx);
+            }
+        }
+        for (index, home) in homes.iter().enumerate() {
+            let provider = self
+                .accounts
                 .iter()
-                .find(|project| Some(project.id) == this.selected_project)
-                .cloned()
+                .find(|account| &account.home == home)
+                .map(|account| account.provider.clone())
+                .unwrap_or_default();
+            if let Ok(adapter) = provider::registry().resolve(&provider)
+                && let Ok(program) = adapter.locate()
             {
-                this.refresh_project(project.clone(), window, cx);
-                if this.git_panel.open
-                    && let Some(path) = this.layout.selected_checkout.clone()
-                {
-                    let path = project.current_checkout(&path).to_owned();
-                    this.layout.selected_checkout = Some(path.clone());
-                    this.refresh_git_preview(project, path, None, window, cx);
-                }
+                self.open_terminal(
+                    TerminalTitle::Named(format!("{} {}", adapter.name(), index + 1)),
+                    adapter.interactive_terminal(home, &program),
+                    window,
+                    cx,
+                );
             }
-            for (index, home) in homes.iter().enumerate() {
-                let provider = this
-                    .accounts
-                    .iter()
-                    .find(|account| &account.home == home)
-                    .map(|account| account.provider.clone())
-                    .unwrap_or_default();
-                if let Ok(adapter) = provider::registry().resolve(&provider)
-                    && let Ok(program) = adapter.locate()
-                {
-                    this.open_terminal(
-                        TerminalTitle::Named(format!("{} {}", adapter.name(), index + 1)),
-                        adapter.interactive_terminal(home, &program),
-                        window,
-                        cx,
-                    );
-                }
-            }
-            if !this
-                .active
-                .as_ref()
-                .is_some_and(|active| this.visible_tabs().any(|tab| tab == active))
-            {
-                let active = this.visible_tabs().next().cloned();
-                this.active = active;
-            }
-            this.restore_project_tabs(window, cx);
-            if this.active.is_none() {
-                this.focus.focus(window, cx);
-            }
-        });
-        entity
+        }
+        if !self
+            .active
+            .as_ref()
+            .is_some_and(|active| self.visible_tabs().any(|tab| tab == active))
+        {
+            let active = self.visible_tabs().next().cloned();
+            self.active = active;
+        }
+        self.restore_project_tabs(window, cx);
+        if self.active.is_none() {
+            self.focus.focus(window, cx);
+        }
     }
 }

@@ -148,6 +148,104 @@ struct PreparedChat {
     fallback: Option<(AccountId, String)>,
 }
 
+struct ChatPreparation {
+    repository: crate::projects::Project,
+    account: Account,
+    chat: Uuid,
+    target: Option<Uuid>,
+    saved_worktree: Option<Uuid>,
+    permissions: accounts::AgentPermissionMode,
+    launch: ChatLaunch,
+    previous_live: Option<Box<dyn AgentSession>>,
+}
+
+impl ChatPreparation {
+    fn prepare(self) -> (io::Result<PreparedChat>, Option<Box<dyn AgentSession>>) {
+        let Self {
+            repository,
+            account,
+            chat,
+            target,
+            saved_worktree,
+            permissions,
+            launch,
+            mut previous_live,
+        } = self;
+        let result = (|| {
+            let data = crate::platform::data_dir()?;
+            let guard = repository.session_guard(&data)?;
+            let worktree = match target.or(saved_worktree) {
+                Some(id) if target != Some(chat) => repository.managed_checkout(&data, id)?,
+                _ => repository.ensure_chat_checkout(&data, chat)?,
+            };
+            if worktree.phase != crate::projects::CheckoutPhase::Ready {
+                return Err(crate::i18n::io_message(
+                    io::ErrorKind::NotFound,
+                    "gitCheckoutUnavailable",
+                ));
+            }
+            let path = repository.resolve_checkout(&worktree.path)?;
+            let mut previous = repository.previous_checkout_paths(&path).to_vec();
+            if target.is_some()
+                && let Some(old) = saved_worktree
+            {
+                previous.push(repository.managed_checkout(&data, old)?.path);
+            }
+            let checkout = Some((path.as_path(), chat, previous.as_slice()));
+            let (mut live, fallback) = match launch {
+                ChatLaunch::Fallback {
+                    accounts,
+                    failure,
+                    policy,
+                } => {
+                    let source = previous_live.as_mut().ok_or(io::ErrorKind::NotFound)?;
+                    let mut destination = None;
+                    let mut last_error =
+                        io::Error::other(UiError::message("projectChatFallbackUnavailable"));
+                    for account in accounts {
+                        match source.prepare_account_fallback(
+                            &account.home,
+                            &failure,
+                            policy.as_ref(),
+                        ) {
+                            Ok(identity) => {
+                                destination = Some((account, identity));
+                                break;
+                            }
+                            Err(error) if !source.account_fallback_stopped() => last_error = error,
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    let (account, identity) = destination.ok_or(last_error)?;
+                    drop(previous_live.take());
+                    let live = start_agent(&account, Some(&failure.thread), checkout, permissions)?;
+                    live.confirm_account_fallback(&identity)?;
+                    (live, Some((account.id, failure.thread)))
+                }
+                ordinary => {
+                    drop(previous_live.take());
+                    let live = start_agent(&account, None, checkout, permissions)?;
+                    if matches!(ordinary, ChatLaunch::Move(_)) && saved_worktree.is_some() {
+                        live.confirm_checkout_move()?;
+                    }
+                    (live, None)
+                }
+            };
+            live.hold_checkout(guard);
+            Ok::<_, io::Error>(PreparedChat {
+                worktree: worktree.id,
+                path,
+                live,
+                fallback,
+            })
+        })();
+        let recoverable = previous_live
+            .take()
+            .filter(|live| !live.account_fallback_stopped());
+        (result, recoverable)
+    }
+}
+
 impl Workspace {
     fn launch_project_chat(
         &mut self,
@@ -211,7 +309,7 @@ impl Workspace {
         if !is_fallback {
             self.split_terminals.retain(|split| split.owner != tab);
         }
-        let (mut previous_live, previous_view) = match self.project_agents.remove(&chat) {
+        let (previous_live, previous_view) = match self.project_agents.remove(&chat) {
             Some(AgentState::Ready {
                 live,
                 terminal,
@@ -233,94 +331,18 @@ impl Workspace {
         };
 
         let task = cx.spawn_in(window, async move |this, cx| {
+            let preparation = ChatPreparation {
+                repository,
+                account,
+                chat,
+                target,
+                saved_worktree: binding.worktree,
+                permissions,
+                launch,
+                previous_live,
+            };
             let (result, recoverable) = cx
-                .background_spawn(async move {
-                    let result = (|| {
-                        let data = crate::platform::data_dir()?;
-                        let guard = repository.session_guard(&data)?;
-                        let worktree = match target.or(binding.worktree) {
-                            Some(id) if target != Some(chat) => {
-                                repository.managed_checkout(&data, id)?
-                            }
-                            _ => repository.ensure_chat_checkout(&data, chat)?,
-                        };
-                        if worktree.phase != crate::projects::CheckoutPhase::Ready {
-                            return Err(crate::i18n::io_message(
-                                io::ErrorKind::NotFound,
-                                "gitCheckoutUnavailable",
-                            ));
-                        }
-                        let path = repository.resolve_checkout(&worktree.path)?;
-                        let mut previous = repository.previous_checkout_paths(&path).to_vec();
-                        if target.is_some()
-                            && let Some(old) = binding.worktree
-                        {
-                            previous.push(repository.managed_checkout(&data, old)?.path);
-                        }
-                        let checkout = Some((path.as_path(), chat, previous.as_slice()));
-                        let (mut live, fallback) = match launch {
-                            ChatLaunch::Fallback {
-                                accounts,
-                                failure,
-                                policy,
-                            } => {
-                                let source =
-                                    previous_live.as_mut().ok_or(io::ErrorKind::NotFound)?;
-                                let mut destination = None;
-                                let mut last_error = io::Error::other(UiError::message(
-                                    "projectChatFallbackUnavailable",
-                                ));
-                                for account in accounts {
-                                    match source.prepare_account_fallback(
-                                        &account.home,
-                                        &failure,
-                                        policy.as_ref(),
-                                    ) {
-                                        Ok(identity) => {
-                                            destination = Some((account, identity));
-                                            break;
-                                        }
-                                        Err(error) if !source.account_fallback_stopped() => {
-                                            last_error = error
-                                        }
-                                        Err(error) => return Err(error),
-                                    }
-                                }
-                                let (account, identity) = destination.ok_or(last_error)?;
-                                drop(previous_live.take());
-                                let live = start_agent(
-                                    &account,
-                                    Some(&failure.thread),
-                                    checkout,
-                                    permissions,
-                                )?;
-                                live.confirm_account_fallback(&identity)?;
-                                (live, Some((account.id, failure.thread)))
-                            }
-                            ordinary => {
-                                drop(previous_live.take());
-                                let live = start_agent(&account, None, checkout, permissions)?;
-                                if matches!(ordinary, ChatLaunch::Move(_))
-                                    && binding.worktree.is_some()
-                                {
-                                    live.confirm_checkout_move()?;
-                                }
-                                (live, None)
-                            }
-                        };
-                        live.hold_checkout(guard);
-                        Ok::<_, io::Error>(PreparedChat {
-                            worktree: worktree.id,
-                            path,
-                            live,
-                            fallback,
-                        })
-                    })();
-                    let recoverable = previous_live
-                        .take()
-                        .filter(|live| !live.account_fallback_stopped());
-                    (result, recoverable)
-                })
+                .background_spawn(async move { preparation.prepare() })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| {

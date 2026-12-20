@@ -9,6 +9,11 @@ use std::{
 use serde::Deserialize;
 use serde_json::Value;
 
+#[cfg(windows)]
+use rayon::prelude::*;
+#[cfg(windows)]
+use std::sync::OnceLock;
+
 use super::read_thread_id;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -167,14 +172,21 @@ struct FileStamp {
     modified: SystemTime,
     created: Option<SystemTime>,
     bytes: u64,
+    #[cfg(unix)]
+    change: (u64, i64, i64),
 }
 
 impl FileStamp {
     fn from_metadata(metadata: &fs::Metadata) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
         Some(Self {
             modified: metadata.modified().ok()?,
             created: metadata.created().ok(),
             bytes: metadata.len(),
+            #[cfg(unix)]
+            change: (metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
         })
     }
 }
@@ -189,6 +201,24 @@ struct Rollout {
     id: String,
     timestamp: String,
     checkout: Option<String>,
+}
+
+const ROLLOUT_BATCH: usize = 256;
+type PendingRollout = (PathBuf, Option<FileStamp>);
+
+#[cfg(windows)]
+fn rollout_workers() -> Option<&'static rayon::ThreadPool> {
+    static WORKERS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    WORKERS
+        .get_or_init(|| {
+            let threads =
+                std::thread::available_parallelism().map_or(2, |count| count.get().min(4));
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .ok()
+        })
+        .as_ref()
 }
 
 impl RolloutHistory {
@@ -227,7 +257,7 @@ impl RolloutHistory {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         let mut directories = vec![self.home.join("sessions")];
-        let mut header = String::new();
+        let mut pending = Vec::with_capacity(ROLLOUT_BATCH);
         while let Some(directory) = directories.pop() {
             let entries = match fs::read_dir(directory) {
                 Ok(entries) => entries,
@@ -257,22 +287,59 @@ impl RolloutHistory {
                         cached.seen_in = generation;
                         continue;
                     }
-                    if let Some(metadata) = read_rollout(&path, &mut header)? {
-                        self.rollouts.insert(
-                            path,
-                            CachedRollout {
-                                stamp,
-                                seen_in: generation,
-                                metadata,
-                            },
-                        );
+                    pending.push((path, stamp));
+                    if pending.len() == ROLLOUT_BATCH {
+                        self.read_pending(&mut pending)?;
                     }
                 }
             }
         }
+        self.read_pending(&mut pending)?;
         self.rollouts
             .retain(|_, rollout| rollout.seen_in == generation);
         Ok(())
+    }
+
+    fn read_pending(&mut self, pending: &mut Vec<PendingRollout>) -> io::Result<()> {
+        #[cfg(windows)]
+        if pending.len() >= 32
+            && let Some(pool) = rollout_workers()
+        {
+            let loaded: Vec<_> = pool.install(|| {
+                pending
+                    .par_drain(..)
+                    .map_init(String::new, |header, (path, stamp)| {
+                        let row = read_rollout(&path, header)?;
+                        Ok::<_, io::Error>((path, stamp, row))
+                    })
+                    .collect()
+            });
+            for result in loaded {
+                let (path, stamp, row) = result?;
+                self.remember(path, stamp, row);
+            }
+            return Ok(());
+        }
+
+        let mut header = String::new();
+        for (path, stamp) in pending.drain(..) {
+            let row = read_rollout(&path, &mut header)?;
+            self.remember(path, stamp, row);
+        }
+        Ok(())
+    }
+
+    fn remember(&mut self, path: PathBuf, stamp: Option<FileStamp>, row: Option<Rollout>) {
+        if let Some(metadata) = row {
+            self.rollouts.insert(
+                path,
+                CachedRollout {
+                    stamp,
+                    seen_in: self.generation,
+                    metadata,
+                },
+            );
+        }
     }
 }
 

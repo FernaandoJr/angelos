@@ -33,7 +33,7 @@ use crate::{
     accounts::{self, Account, AccountId, WorkspaceState},
     automatic_window::CheckRecord,
     i18n::UiError,
-    live::{self},
+    live,
     provider::{self, AgentSession, Capability, ProviderId},
     settings::SettingsPage,
     updates::{self, UpdateCheck, UpdateCheckSource},

@@ -49,14 +49,18 @@ fn benchmark_archive_preview() -> io::Result<()> {
     let fixture = tempfile::tempdir()?;
     let data = fixture.path().join("data");
     let project = fixture_project(fixture.path())?;
-    for index in 0..24 {
-        project.create_checkout_in(&data, &format!("preview-{index}"), Some("HEAD"), None)?;
-    }
-    assert_eq!(project.archive_count(&data)?, 24);
-    for _ in 0..3 {
-        let start = Instant::now();
-        assert_eq!(project.archive_count(&data)?, 24);
-        println!("24 managed worktrees: {:?}", start.elapsed());
+    let mut existing = 0;
+    for count in [1, 8, 24] {
+        for index in existing..count {
+            project.create_checkout_in(&data, &format!("preview-{index}"), Some("HEAD"), None)?;
+        }
+        existing = count;
+        assert_eq!(project.archive_count(&data)?, count);
+        for _ in 0..3 {
+            let start = Instant::now();
+            assert_eq!(project.archive_count(&data)?, count);
+            println!("{count} managed worktrees: {:?}", start.elapsed());
+        }
     }
     Ok(())
 }
