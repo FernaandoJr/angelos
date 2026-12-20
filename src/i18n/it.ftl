@@ -55,8 +55,6 @@ tokenCount = { $count ->
     [one] { $count } token
    *[other] { $count } token
     }
-plannedIntegrations = Integrazioni previste
-openDocumentation = Apri documentazione
 documentation = Documentazione
 installingCli = Installazione della CLI…
 installCli = Installa CLI

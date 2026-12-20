@@ -66,7 +66,8 @@ fn main() -> io::Result<()> {
         }
         if args.peek().is_some_and(|arg| arg == "hook") {
             args.next();
-            return provider::run_hook(args.next().and_then(|id| id.into_string().ok()));
+            provider::run_hook(args.next().and_then(|id| id.into_string().ok()));
+            return Ok(());
         }
         #[cfg(windows)]
         attach_agent_console();

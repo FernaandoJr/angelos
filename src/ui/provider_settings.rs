@@ -5,14 +5,12 @@ use super::*;
 
 impl Workspace {
     pub(crate) fn accounts_view(&self, cx: &Context<Self>) -> impl IntoElement {
-        let language = Language::resolve(self.layout.language);
         let registry = crate::provider::registry();
         let orphans: Vec<_> = self
             .accounts
             .iter()
             .filter(|account| registry.resolve(&account.provider).is_err())
             .collect();
-        let planned: Vec<_> = crate::provider::catalog::planned(registry).collect();
         div().id("accounts-view").w_full().child(
             div()
                 .max_w(crate::theme::ui_rem(660.))
@@ -26,35 +24,6 @@ impl Workspace {
                 )
                 .when(!orphans.is_empty(), |view| {
                     view.child(self.unavailable_provider_accounts(cx, &orphans))
-                })
-                .when(!planned.is_empty(), |view| {
-                    view.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(message!(language, "plannedIntegrations")),
-                            )
-                            .child(div().flex().flex_wrap().gap_2().children(
-                                planned.into_iter().map(|candidate| {
-                                    control(
-                                        (
-                                            ElementId::from("planned-provider"),
-                                            SharedString::from(candidate.id.to_string()),
-                                        ),
-                                        candidate.name,
-                                    )
-                                    .icon(
-                                        Icon::default().path(LucideIcon::ExternalLink.asset_path()),
-                                    )
-                                    .tooltip(message!(language, "openDocumentation"))
-                                    .on_click(move |_, _, cx| cx.open_url(candidate.documentation))
-                                }),
-                            )),
-                    )
                 }),
         )
     }

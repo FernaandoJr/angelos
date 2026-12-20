@@ -599,19 +599,17 @@ impl Registry {
 
 /// Entry point of `angelos agent hook <provider>`. Hooks must never disturb the
 /// CLI that runs them, so failures are logged and swallowed.
-pub fn run_hook(provider: Option<String>) -> io::Result<()> {
+pub(crate) fn run_hook(provider: Option<String>) {
     let result = provider
         .map(ProviderId::new)
         .ok_or_else(|| io::Error::other("Informe o provedor do hook."))
-        .and_then(|id| Ok(registry().resolve(&id)?.clone()))
-        .and_then(|adapter| adapter.handle_hook(&mut io::stdin()));
+        .and_then(|id| registry().resolve(&id)?.handle_hook(&mut io::stdin()));
     if let Err(error) = result {
         crate::diagnostics::event(
             "provider.hook.failed",
             serde_json::json!({"error_kind": format!("{:?}", error.kind())}),
         );
     }
-    Ok(())
 }
 
 /// Instructions that teach an agent how to use the Angelos MCP tools.

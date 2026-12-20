@@ -59,8 +59,6 @@ tokenCount = { $count ->
     [many] { $count } токенов
    *[other] { $count } токена
     }
-plannedIntegrations = Планируемые интеграции
-openDocumentation = Открыть документацию
 documentation = Документация
 installingCli = Установка CLI…
 installCli = Установить CLI
