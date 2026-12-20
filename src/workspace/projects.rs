@@ -159,7 +159,6 @@ impl Workspace {
             self.selected_project = None;
             self.layout.selected_checkout = None;
             self.git_panel.preview = None;
-            self.edit_project_sessions(|sessions| sessions.selected_project = None);
             self.persist(cx);
         }
         if removed {

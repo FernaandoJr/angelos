@@ -294,7 +294,6 @@ workspaces = ワークスペース
 onboarding = はじめに
 changelog = 変更履歴
 restartApp = アプリを再起動する
-profileSaveFailed = プロファイルを保存できませんでした。 { $detail }
 
 projectName = 名前
 defaultValue = デフォルト · { $value }

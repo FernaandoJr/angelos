@@ -195,27 +195,24 @@ impl Workspace {
             .retain(|_, active| active != &tab);
         self.split_terminals.retain(|split| split.owner != tab);
         if let Tab::ProjectChat { project, chat } = &tab {
-            self.edit_project_sessions(|state| {
-                if let Some(session) = state.projects.get_mut(project)
-                    && let Some(id) = session.tabs.iter().find_map(|tab| {
-                        (tab.content
-                            == crate::project_sessions::ProjectTabContent::Chat { chat: *chat })
-                        .then_some(tab.id)
-                    })
-                {
-                    session.close_tab(id);
-                }
-            });
+            if let Some(session) = self
+                .project_sessions
+                .as_mut()
+                .and_then(|state| state.projects.get_mut(project))
+            {
+                session.close_chat_tab(*chat);
+            }
             self.stop_project_chat(*chat, cx);
         }
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
-            if let Some(terminal) = self.terminal_checkout_guards.remove(&id) {
-                self.edit_project_sessions(|state| {
-                    if let Some(session) = state.projects.get_mut(&terminal.project) {
-                        session.close_tab(id);
-                    }
-                });
+            if let Some(terminal) = self.terminal_checkout_guards.remove(&id)
+                && let Some(session) = self
+                    .project_sessions
+                    .as_mut()
+                    .and_then(|state| state.projects.get_mut(&terminal.project))
+            {
+                session.close_tab(id);
             }
         }
         if self.active.as_ref() == Some(&tab) {
@@ -228,6 +225,6 @@ impl Workspace {
             self.sync_active_checkout(window, cx);
             self.focus.focus(window, cx);
         }
-        self.persist(cx);
+        self.queue_navigation_save(true, cx);
     }
 }

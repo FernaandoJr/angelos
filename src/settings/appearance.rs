@@ -104,17 +104,10 @@ impl Workspace {
             }
             return;
         }
-        let previous_name = std::mem::replace(&mut self.layout.local_profile_name, name);
-        let previous_email = std::mem::replace(&mut self.layout.local_profile_email, email);
-        self.local_profile_error = match self.save_workspace_layout() {
-            Ok(()) => None,
-            Err(error) => {
-                self.layout.local_profile_name = previous_name;
-                self.layout.local_profile_email = previous_email;
-                Some(crate::local_profile::ProfileError::Save(error))
-            }
-        };
-        cx.notify();
+        self.layout.local_profile_name = name;
+        self.layout.local_profile_email = email;
+        self.local_profile_error = None;
+        self.persist(cx);
     }
 
     fn choose_local_profile_photo(&mut self, window: &Window, cx: &mut Context<Self>) {

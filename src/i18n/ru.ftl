@@ -309,7 +309,6 @@ workspaces = Рабочие пространства
 onboarding = Начало работы
 changelog = Журнал изменений
 restartApp = Перезапустить приложение
-profileSaveFailed = Не удалось сохранить профиль. { $detail }
 
 projectName = Имя
 defaultValue = По умолчанию · { $value }

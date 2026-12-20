@@ -294,7 +294,6 @@ workspaces = 工作空间
 onboarding = 开始使用
 changelog = 变更日志
 restartApp = 重新启动应用程序
-profileSaveFailed = 无法保存配置文件。 { $detail }
 
 projectName = 名称
 defaultValue = 默认·{ $value }

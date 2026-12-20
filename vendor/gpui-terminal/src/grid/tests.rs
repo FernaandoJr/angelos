@@ -224,6 +224,15 @@ fn terminal_find_cycles_literal_matches_and_copies_selection() {
 }
 
 #[test]
+fn terminal_find_copies_a_match_across_soft_wrapped_rows() {
+    let mut grid = grid(8, 4);
+    grid.feed(b"123456wrapped result");
+
+    assert_eq!(grid.find_text("wrapped result", false, false, true).unwrap(), Some((1, 1)));
+    assert_eq!(grid.selection_text().as_deref(), Some("wrapped result"));
+}
+
+#[test]
 fn double_and_triple_click_select_word_and_line() {
     let mut grid = grid(30, 4);
     grid.feed(b"hello world");

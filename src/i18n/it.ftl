@@ -303,7 +303,6 @@ workspaces = Spazi di lavoro
 onboarding = Primi passi
 changelog = Note di rilascio
 restartApp = Riavvia l’app
-profileSaveFailed = Impossibile salvare il profilo. { $detail }
 
 projectName = Nome
 defaultValue = Predefinito · { $value }

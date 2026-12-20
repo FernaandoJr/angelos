@@ -294,7 +294,6 @@ workspaces = Ruang kerja
 onboarding = Memulai
 changelog = log perubahan
 restartApp = Mulai ulang aplikasi
-profileSaveFailed = Tidak dapat menyimpan profil. { $detail }
 
 projectName = Nama
 defaultValue = Bawaan · { $value }

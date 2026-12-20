@@ -123,10 +123,14 @@ impl ProjectSession {
     pub fn disable_chat(&mut self, id: Uuid) {
         if let Some(chat) = self.chat_mut(&id) {
             chat.enabled = false;
-            self.tabs
-                .retain(|tab| tab.content != ProjectTabContent::Chat { chat: id });
-            self.reconcile_active_tab();
+            self.close_chat_tab(id);
         }
+    }
+
+    pub(crate) fn close_chat_tab(&mut self, id: Uuid) {
+        self.tabs
+            .retain(|tab| tab.content != ProjectTabContent::Chat { chat: id });
+        self.reconcile_active_tab();
     }
 
     pub fn remove_chat(&mut self, id: Uuid) {
