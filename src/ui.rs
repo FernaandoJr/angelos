@@ -327,9 +327,9 @@ impl Workspace {
             rems(RAIL_WIDTH.0 + sidebar_width.0) + crate::theme::ui_rem(4.)
         };
         let title_bar = TitleBar::new()
-            .on_close_window(|_, window, cx| {
+            .on_close_window(|_, window, _cx| {
                 #[cfg(windows)]
-                if crate::tray::hide_on_close(window, cx) {
+                if crate::tray::hide_on_close(window, _cx) {
                     return;
                 }
                 window.remove_window();

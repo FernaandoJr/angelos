@@ -73,6 +73,56 @@ fn benchmark_shared_title_index() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "duration of listing large Codex rollout stores"]
+fn benchmark_rollout_history() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let selected = fixture.path().join("selected");
+    let other = fixture.path().join("other");
+    fs::create_dir(&selected)?;
+    fs::create_dir(&other)?;
+    let selected = selected.canonicalize()?;
+    let other = other.canonicalize()?;
+    let sessions = fixture.path().join("sessions");
+    fs::create_dir(&sessions)?;
+    let mut existing = 0;
+    for total in [1_000, 10_000, 50_000] {
+        for index in existing..total {
+            let directory = sessions.join((index / 500).to_string());
+            if index % 500 == 0 {
+                fs::create_dir(&directory)?;
+            }
+            let record = json!({
+                "type": "session_meta",
+                "payload": {
+                    "id": format!("thread-{index}"),
+                    "cwd": if index % 2 == 0 { &selected } else { &other },
+                    "timestamp": format!("2026-05-01T00:{:02}:{:02}Z", index / 60 % 60, index % 60),
+                    "source": "cli",
+                    "originator": "codex_cli_rs"
+                }
+            });
+            fs::write(
+                directory.join(format!("rollout-{index}.jsonl")),
+                record.to_string(),
+            )?;
+        }
+        existing = total;
+        assert_eq!(
+            list_conversations(fixture.path(), Some(&selected))?.len(),
+            total / 2
+        );
+        for _ in 0..3 {
+            let start = Instant::now();
+            let result = std::hint::black_box(list_conversations(fixture.path(), Some(&selected))?);
+            let elapsed = start.elapsed();
+            assert_eq!(result.len(), total / 2);
+            println!("{total} local rollout files, checkout-filtered history: {elapsed:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn relay_retries_upstream_when_the_first_connection_is_closed() -> io::Result<()> {
     let home = tempfile::tempdir()?;
     let token_file = home.path().join("token");
