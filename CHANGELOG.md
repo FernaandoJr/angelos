@@ -2,10 +2,27 @@
 
 ## Unreleased
 
-- Keep Git file filters and commit drafts scoped to the current checkout.
-- Save ordinary desktop preferences and create or rename profiles in the background.
-- Publish a newly saved provider profile without rereading the profile directory.
-- Remove the Open in settings panel for the retired workspace editor menu. Saved editor preferences remain in the layout file.
+## v0.10.0
+
+Angelos 0.10.0 makes routine profile and project changes less disruptive and keeps Git panel state tied to the current checkout. It includes the conversation history and batch archive improvements documented in 0.9.0.
+
+### Improved
+
+- Save routine desktop preferences and create or rename provider profiles in the background.
+- Show a newly saved provider profile without rereading the profile directory.
+- Reuse shared project settings, icon pickers, and provider setup components.
+
+### Fixed
+
+- Keep Git file filters and commit drafts scoped to the current checkout when switching projects.
+- Remove the settings panel for the retired workspace editor menu. Saved editor preferences remain in the layout file.
+- Read the release version from Windows checkouts and keep the Linux packaging script compatible with WSL.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
 
 ## v0.9.0
 
