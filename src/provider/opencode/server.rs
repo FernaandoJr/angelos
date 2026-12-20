@@ -87,7 +87,10 @@ impl Server {
         }
         let health: HealthResponse = server.request("/global/health", false)?;
         if !health.healthy || !semver::Version::parse(&health.version).is_ok_and(|v| v.major == 1) {
-            return Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "opencodeVersionRequired"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::Unsupported,
+                "opencodeVersionRequired",
+            ));
         }
         Ok(server)
     }
@@ -101,7 +104,10 @@ impl Server {
         let session: Session = match saved {
             Some(id) if valid_session(id) => self.request(&format!("/session/{id}"), false)?,
             Some(_) => {
-                return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "opencodeInvalidConversation"));
+                return Err(crate::i18n::io_message(
+                    io::ErrorKind::InvalidData,
+                    "opencodeInvalidConversation",
+                ));
             }
             None => self.request("/session", true)?,
         };
@@ -109,7 +115,10 @@ impl Server {
             || saved.is_some_and(|id| id != session.id)
             || session.directory.canonicalize()? != cwd.canonicalize()?
         {
-            return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "opencodeUnexpectedConversation"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::InvalidData,
+                "opencodeUnexpectedConversation",
+            ));
         }
         Ok((session.id, session.directory))
     }

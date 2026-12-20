@@ -2,7 +2,12 @@
 //!
 //! Provider credentials and live processes belong to their existing stores.
 
-use std::{collections::BTreeMap, fs, io, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -17,7 +22,7 @@ pub(crate) struct ProjectSessions {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct ProjectSession {
-    pub chats: BTreeMap<Uuid, ProjectChat>,
+    chats: Arc<BTreeMap<Uuid, ProjectChat>>,
     pub tabs: Vec<ProjectTab>,
     pub active_tab: Option<Uuid>,
 }
@@ -43,7 +48,9 @@ pub(crate) struct ProjectTab {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ProjectTabContent {
-    Chat { chat: Uuid },
+    Chat {
+        chat: Uuid,
+    },
     Terminal {
         worktree: Option<Uuid>,
         #[serde(default)]
@@ -69,6 +76,18 @@ impl ProjectSessions {
 }
 
 impl ProjectSession {
+    pub(crate) fn chats(&self) -> &BTreeMap<Uuid, ProjectChat> {
+        &self.chats
+    }
+
+    pub(crate) fn chats_mut(&mut self) -> &mut BTreeMap<Uuid, ProjectChat> {
+        Arc::make_mut(&mut self.chats)
+    }
+
+    pub(crate) fn chat_mut(&mut self, id: &Uuid) -> Option<&mut ProjectChat> {
+        self.chats_mut().get_mut(id)
+    }
+
     pub fn account_fully_enabled(&self, account: &AccountId) -> bool {
         let mut chats = self.chats.values().filter(|chat| &chat.account == account);
         chats.next().is_some_and(|chat| chat.enabled) && chats.all(|chat| chat.enabled)
@@ -76,7 +95,7 @@ impl ProjectSession {
 
     pub fn enable_account(&mut self, account: AccountId) -> Uuid {
         let mut first = None;
-        for (&id, chat) in &mut self.chats {
+        for (&id, chat) in self.chats_mut() {
             if chat.account == account {
                 chat.enabled = true;
                 first.get_or_insert(id);
@@ -90,15 +109,22 @@ impl ProjectSession {
 
     pub fn new_chat(&mut self, account: AccountId, worktree: Option<Uuid>) -> Uuid {
         let id = Uuid::new_v4();
-        self.chats.insert(
+        self.chats_mut().insert(
             id,
-            ProjectChat { account, fallback_account: None, rotation_disabled: false, enabled: true, worktree, thread: None },
+            ProjectChat {
+                account,
+                fallback_account: None,
+                rotation_disabled: false,
+                enabled: true,
+                worktree,
+                thread: None,
+            },
         );
         id
     }
 
     pub fn disable_chat(&mut self, id: Uuid) {
-        if let Some(chat) = self.chats.get_mut(&id) {
+        if let Some(chat) = self.chat_mut(&id) {
             chat.enabled = false;
             self.tabs
                 .retain(|tab| tab.content != ProjectTabContent::Chat { chat: id });
@@ -108,7 +134,7 @@ impl ProjectSession {
 
     pub fn remove_chat(&mut self, id: Uuid) {
         self.disable_chat(id);
-        self.chats.remove(&id);
+        self.chats_mut().remove(&id);
     }
 
     pub fn open_chat(&mut self, id: Uuid) -> Option<Uuid> {
@@ -154,6 +180,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn staged_navigation_retains_chat_bindings_after_live_edits() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let project = Uuid::new_v4();
+        let mut live = ProjectSessions::default();
+        let state = live.projects.entry(project).or_default();
+        let chat = state.new_chat("codex".into(), None);
+        let tab = state.open_chat(chat);
+        state.chat_mut(&chat).unwrap().thread = Some("original".into());
+        let staged = live.clone();
+
+        live.projects
+            .get_mut(&project)
+            .unwrap()
+            .chat_mut(&chat)
+            .unwrap()
+            .thread = Some("new".into());
+        staged.save(fixture.path())?;
+        let restored = ProjectSessions::load(fixture.path())?;
+        let row = &restored.projects[&project];
+        assert_eq!(row.active_tab, tab);
+        assert_eq!(row.chats()[&chat].thread.as_deref(), Some("original"));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "timing comparison of staging navigation with saved chat bindings"]
+    fn benchmark_navigation_snapshot_clone() {
+        use std::{hint::black_box, time::Instant};
+
+        for count in [250, 2_000] {
+            let mut sessions = ProjectSessions::default();
+            let project = sessions.projects.entry(Uuid::new_v4()).or_default();
+            for _ in 0..count {
+                let chat = project.new_chat("codex".into(), Some(Uuid::new_v4()));
+                project.chat_mut(&chat).unwrap().thread = Some(Uuid::new_v4().to_string());
+            }
+            for _ in 0..3 {
+                let start = Instant::now();
+                for _ in 0..1_000 {
+                    let mut snapshot = sessions.clone();
+                    for project in snapshot.projects.values_mut() {
+                        // Copy each chat map as the old snapshot implementation did.
+                        black_box(project.chats_mut());
+                    }
+                    black_box(snapshot);
+                }
+                let deep = start.elapsed();
+                let start = Instant::now();
+                for _ in 0..1_000 {
+                    black_box(sessions.clone());
+                }
+                println!(
+                    "{count} chat bindings, 1,000 snapshots: {deep:?} -> {:?}",
+                    start.elapsed()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn hiding_and_removing_a_chat_preserves_its_sibling() {
         let mut session = ProjectSession::default();
         let account: AccountId = "codex".into();
@@ -189,7 +275,7 @@ mod tests {
             let chat = project.enable_account("codex".into());
             chat_ids.push(chat);
             let worktree = Uuid::new_v4();
-            let binding = project.chats.get_mut(&chat).unwrap();
+            let binding = project.chat_mut(&chat).unwrap();
             binding.thread = Some(thread.into());
             binding.worktree = Some(worktree);
             for _ in 0..terminal_count {
@@ -232,11 +318,17 @@ mod tests {
         let restored = ProjectSessions::load(data.path())?;
         let session = &restored.projects[&project];
         assert_eq!(session.active_tab, Some(first));
-        assert_eq!(session.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [first, second]);
-        assert_eq!(session.tabs[0].content, ProjectTabContent::Terminal {
-            worktree: None,
-            checkout: Some(checkout),
-        });
+        assert_eq!(
+            session.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert_eq!(
+            session.tabs[0].content,
+            ProjectTabContent::Terminal {
+                worktree: None,
+                checkout: Some(checkout),
+            }
+        );
         Ok(())
     }
 
@@ -245,7 +337,7 @@ mod tests {
         let worktree = Uuid::new_v4();
         let mut session = ProjectSession::default();
         let first = session.new_chat("account".into(), Some(worktree));
-        session.chats.get_mut(&first).unwrap().thread = Some("original".into());
+        session.chat_mut(&first).unwrap().thread = Some("original".into());
         let second = session.new_chat("account".into(), Some(worktree));
         assert_ne!(first, second);
         assert_eq!(session.chats[&second].worktree, Some(worktree));
@@ -261,7 +353,7 @@ mod tests {
     fn disabling_and_reenabling_an_account_preserves_the_chat_and_checkout() {
         let mut project = ProjectSession::default();
         let chat = project.enable_account("codex".into());
-        project.chats.get_mut(&chat).unwrap().thread = Some("saved".into());
+        project.chat_mut(&chat).unwrap().thread = Some("saved".into());
         let terminal = Uuid::new_v4();
         project.record_terminal(terminal, None, Some("checkout".into()));
         project.open_chat(chat).unwrap();

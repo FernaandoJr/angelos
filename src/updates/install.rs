@@ -319,9 +319,10 @@ fn desktop_process(pid: u32) -> io::Result<Option<std::os::windows::io::OwnedHan
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{Foundation::ERROR_INVALID_PARAMETER, System::Threading::OpenProcess};
 
-    // SYNCHRONIZE gives the helper permission to wait without access to memory.
+    // SAFETY: OpenProcess takes a process ID and flags, with no pointer arguments.
     let handle = unsafe { OpenProcess(0x0010_0000, 0, pid) };
     if !handle.is_null() {
+        // SAFETY: The successful call transferred ownership of the returned handle.
         return Ok(Some(unsafe { OwnedHandle::from_raw_handle(handle) }));
     }
     let error = io::Error::last_os_error();
@@ -337,6 +338,7 @@ fn wait_desktop_exit(desktop: Option<std::os::windows::io::OwnedHandle>) -> io::
     use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
 
     if let Some(desktop) = desktop {
+        // SAFETY: The owned process handle grants SYNCHRONIZE and lives through the wait.
         if unsafe { WaitForSingleObject(desktop.as_raw_handle(), 20_000) } != WAIT_OBJECT_0 {
             return Err(io::Error::other("desktop did not exit before the update"));
         }
@@ -407,11 +409,11 @@ fn apply(plan: &Plan, staging: &Path) -> io::Result<()> {
 
     let result = matching_version(&plan.executable, &plan.version)
         .and_then(|()| launch_updated(plan, staging));
-    if let Some(backup) = replacement {
-        if result.is_err() {
-            restore_backup(backup, &plan.executable)?;
-        }
-        // The temporary backup is removed on successful startup.
+    // The temporary backup is removed on successful startup.
+    if let Some(backup) = replacement
+        && result.is_err()
+    {
+        restore_backup(backup, &plan.executable)?;
     }
     result
 }

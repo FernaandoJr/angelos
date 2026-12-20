@@ -2,6 +2,7 @@
 name = "angelos"
 version = "0.8.0"
 edition = "2024"
+rust-version = "1.100.1"
 license = "MIT"
 
 [dependencies]
@@ -12,8 +13,10 @@ gpui-icons = "=0.8.0"
 gpui-pre-reqwest = { version = "=0.12.15", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
 gpui-terminal = { path = "vendor/gpui-terminal" }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+memchr = "2"
+rayon = "1"
 semver = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tungstenite = "0.29"
 uuid = { version = "1", features = ["v4"] }
@@ -21,6 +24,7 @@ tempfile = "3"
 toml = "0.8.23"
 futures-channel = "0.3"
 futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 fluent-bundle = "0.16"
 sys-locale = "0.3"
 icu_decimal = { version = "2.4", features = ["alloc"] }

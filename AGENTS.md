@@ -9,6 +9,12 @@ Angelos is a Rust and GPUI desktop app for running agents with separate local pr
 - Reuse the existing GPUI components, theme, and state transitions. Keep Git and provider I/O off the UI thread. After an async operation, confirm the destination is still current before applying its result.
 - Write project documentation, PR descriptions, commit subjects, and release notes in English. Use Conventional Commits.
 
+## Rust changes and reviews
+
+- Apply [Rust Skills](https://github.com/leonardomso/rust-skills) to every Rust implementation, Cargo configuration change, and pull request review. Read the installed `rust-skills/SKILL.md` from the agent's skills directory and the rule files relevant to the affected code. If the skill is unavailable locally, read the upstream files at revision `0e94a9e517cb2539bfd30694f5d785f610c27374`.
+- Use the rules to review ownership, error paths, concurrency, public interfaces, and test coverage where applicable. Record relevant rule IDs and any consequential trade-offs in the PR or review.
+- Measure representative workloads before claiming performance improvements. Report the baseline, fixture, build profile, and measured scope.
+
 ## Behavior to preserve
 
 - A conversation belongs to its profile and workspace. Resume the saved conversation and verify the expected thread before sending a delegated turn. An agent's usage belongs to its own profile. There is no global primary agent.

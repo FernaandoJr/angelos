@@ -12,7 +12,7 @@ use crate::{
     accounts::{Account, UsageDisplay},
     provider::{self, Capability, ProviderId},
     theme::{colors, spacing},
-    usage::{LimitWindow, TokenUsage},
+    usage::LimitWindow,
     workspace::{Tab, Workspace},
 };
 
@@ -742,62 +742,6 @@ fn short_duration(language: Language, seconds: u64) -> String {
     } else {
         message!(language, "shortMinutes", count = minutes)
     }
-}
-
-pub(crate) fn conversation_tokens(
-    cx: &App,
-    language: Language,
-    value: Option<&TokenUsage>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .p_2()
-        .text_xs()
-        .border_b_1()
-        .border_color(rgb(colors(cx).border))
-        .child(
-            div()
-                .font_weight(FontWeight::MEDIUM)
-                .child(message!(language, "conversationTokens")),
-        )
-        .when_some(value, |panel, usage| {
-            let total = &usage.total;
-            panel
-                .child(message!(
-                    language,
-                    "tokenTotals",
-                    total = total.total_tokens,
-                    last = usage.last.total_tokens
-                ))
-                .child(div().text_color(rgb(colors(cx).muted)).child(message!(
-                    language,
-                    "inputTokenTotals",
-                    input = total.input_tokens,
-                    cached = total.cached_input_tokens
-                )))
-                .child(div().text_color(rgb(colors(cx).muted)).child(message!(
-                    language,
-                    "outputTokenTotals",
-                    output = total.output_tokens,
-                    reasoning = total.reasoning_output_tokens
-                )))
-                .when_some(usage.model_context_window, |panel, size| {
-                    panel.child(div().text_color(rgb(colors(cx).muted)).child(message!(
-                        language,
-                        "contextWindowSize",
-                        size = size
-                    )))
-                })
-        })
-        .when(value.is_none(), |panel| {
-            panel.child(
-                div()
-                    .text_color(rgb(colors(cx).muted))
-                    .child(message!(language, "waitingForProfileUsage")),
-            )
-        })
 }
 
 #[cfg(test)]

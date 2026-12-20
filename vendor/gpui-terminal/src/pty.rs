@@ -74,7 +74,7 @@ impl PtyCommand {
         if let Some(cwd) = &self.cwd {
             command.cwd(cwd);
         }
-        strip_host_terminal_env(&mut command);
+        strip_host_terminal_env(&mut command, std::env::vars_os().map(|(key, _)| key));
         // Describe this PTY independently of the process that launched the app.
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
@@ -89,8 +89,8 @@ impl PtyCommand {
     }
 }
 
-fn strip_host_terminal_env(command: &mut CommandBuilder) {
-    for (key, _) in std::env::vars_os() {
+fn strip_host_terminal_env(command: &mut CommandBuilder, keys: impl IntoIterator<Item = OsString>) {
+    for key in keys {
         let Some(name) = key.to_str()
         else {
             continue;

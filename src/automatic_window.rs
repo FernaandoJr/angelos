@@ -291,7 +291,10 @@ pub(crate) fn assess(
         (WindowCheck::Immediate(due_at), None) => due_at,
         (WindowCheck::Immediate(due_at), Some(window))
             if window.is_idle_estimate(now)
-                || (window.used_percent == 0 && window.resets_at.is_none()) => due_at,
+                || (window.used_percent == 0 && window.resets_at.is_none()) =>
+        {
+            due_at
+        }
         (_, Some(window)) => window.resets_at.ok_or(Outcome::Unconfirmed)?,
         (WindowCheck::Scheduled, None) => return Err(Outcome::Unconfirmed),
     };

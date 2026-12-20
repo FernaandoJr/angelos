@@ -9,19 +9,14 @@ use std::{
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::ActivityFeed;
-use crate::{
-    accounts,
-    chat::{self, Timeline},
-    live::TurnStatus,
-};
+use crate::{accounts, live::TurnStatus};
 
 pub(super) const LIVE_ENV: &str = "ANGELOS_CLAUDE_LIVE";
 const REGISTRATION: &str = "angelos-claude-active.json";
@@ -174,34 +169,6 @@ impl Activity {
             HookEvent::Other | HookEvent::SessionStart => return Ok(false),
         }
         Ok(true)
-    }
-
-    fn timeline(self) -> Timeline {
-        let turns = self
-            .turns
-            .into_iter()
-            .map(|turn| {
-                let mut items = vec![chat::Item::UserMessage {
-                    content: vec![chat::Input::Text { text: turn.prompt }],
-                }];
-                if let Some(response) = turn.response {
-                    items.push(chat::Item::AgentMessage { text: response });
-                }
-                let status = match turn.state {
-                    TurnState::Completed => chat::TurnStatus::Completed,
-                    TurnState::InProgress => chat::TurnStatus::InProgress,
-                    TurnState::Failed => chat::TurnStatus::Failed,
-                    TurnState::Interrupted => chat::TurnStatus::Interrupted,
-                };
-                chat::Turn {
-                    id: turn.id.to_string(),
-                    status,
-                    items,
-                    error: None,
-                }
-            })
-            .collect();
-        Timeline::new(self.conversation.to_string(), turns, None)
     }
 }
 
@@ -369,35 +336,12 @@ fn active_dir(home: &Path) -> io::Result<PathBuf> {
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("angelos-claude-"))
     {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeActivityFolderInvalid"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "claudeActivityFolderInvalid",
+        ));
     }
     Ok(dir)
-}
-
-pub(super) struct ClaudeActivity;
-
-impl ActivityFeed for ClaudeActivity {
-    fn stamp(&self, home: &Path, _chat: uuid::Uuid) -> io::Result<SystemTime> {
-        let dir = active_dir(home)?;
-        let lock = snapshot_lock(&dir)?;
-        lock.lock_shared()?;
-        let result = fs::metadata(dir.join(SNAPSHOT)).and_then(|metadata| metadata.modified());
-        let _ = lock.unlock();
-        result
-    }
-
-    fn load(&self, home: &Path, _chat: uuid::Uuid) -> io::Result<Timeline> {
-        let dir = active_dir(home)?;
-        let lock = snapshot_lock(&dir)?;
-        lock.lock_shared()?;
-        let result = read_snapshot(&dir);
-        let _ = lock.unlock();
-        Ok(result?.timeline())
-    }
-
-    fn load_older(&self, _home: &Path, _chat: uuid::Uuid, _conversation: &str, _cursor: &str) -> io::Result<Timeline> {
-        Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "claudeNoOlderActivity"))
-    }
 }
 
 #[cfg(test)]

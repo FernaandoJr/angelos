@@ -184,6 +184,18 @@ struct Span {
     flags:      Flags,
 }
 
+fn is_prompt_border(chars: impl Iterator<Item = char>) -> bool {
+    let mut chars = chars.skip_while(|ch| ch.is_whitespace());
+    let mut rules = 0;
+    for ch in chars.by_ref() {
+        if ch != '─' {
+            return rules >= 8 && ch.is_whitespace() && chars.all(char::is_whitespace);
+        }
+        rules += 1;
+    }
+    rules >= 8
+}
+
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
 fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_background: Option<u32>, history_background: Option<(u32, u32)>, hover: Option<(usize, usize)>, style: &super::TerminalStyle) -> Vec<Vec<Span>> {
@@ -194,17 +206,12 @@ fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_backgro
         if grid.display_offset() != 0 {
             return None;
         }
-        let rule = |row| {
-            let text = grid.row_text(row);
-            let text = text.trim();
-            text.starts_with('─')
-                && text.chars().take(8).count() == 8
-                && text.chars().all(|ch| ch == '─')
-        };
+        let row_chars = |row| grid.row_cells(row).map(|cell| cell.c);
+        let rule = |row| is_prompt_border(row_chars(row));
         let top = (0..cursor_row).rev().find(|&row| rule(row))?;
         let bottom = (cursor_row + 1..grid.size().rows).find(|&row| rule(row))?;
-        let opening = grid.row_text(top + 1);
-        opening.trim_start().starts_with('›').then_some((top..=bottom, background))
+        (row_chars(top + 1).find(|ch| !ch.is_whitespace()) == Some('›'))
+            .then_some((top..=bottom, background))
     });
     (0..grid.size().rows).map(|row| {
         let mut palette = *colors;

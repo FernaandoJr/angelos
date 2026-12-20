@@ -41,7 +41,10 @@ pub(super) fn register(
         if existing["args"] != desired["args"]
             || existing["env"]["ANGELOS_AGENT"] != desired["env"]["ANGELOS_AGENT"]
         {
-            return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "angelosMcpServerExists"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::AlreadyExists,
+                "angelosMcpServerExists",
+            ));
         }
         if let Some(fields) = existing.as_object() {
             for (name, value) in fields {

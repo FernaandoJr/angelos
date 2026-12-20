@@ -70,7 +70,10 @@ impl ProviderAdapter for CodexAdapter {
     ) -> io::Result<Box<dyn AgentSession>> {
         let mut options = Vec::from(session_options(&request.account.home, request.executable)?);
         if let Some(checkout) = &request.checkout {
-            options.push(format!("mcp_servers.angelos.env.ANGELOS_PROJECT_CHAT=\"{}\"", checkout.id));
+            options.push(format!(
+                "mcp_servers.angelos.env.ANGELOS_PROJECT_CHAT=\"{}\"",
+                checkout.id
+            ));
         }
         let checkout = request
             .checkout
@@ -106,21 +109,8 @@ impl ProviderAdapter for CodexAdapter {
         })
     }
 
-    fn list_conversations(
-        &self,
-        home: &Path,
-        checkout: Option<&Path>,
-    ) -> io::Result<Vec<Conversation>> {
-        live::list_conversations(home, checkout)
-    }
-
-    fn prepare_conversation_switch(
-        &self,
-        home: &Path,
-        target: &str,
-        checkout: Option<&Path>,
-    ) -> io::Result<bool> {
-        live::prepare_history_switch(home, target, checkout)
+    fn open_history(&self, home: &Path) -> io::Result<Box<dyn ConversationHistory>> {
+        Ok(Box::new(live::RolloutHistory::new(home.to_owned())))
     }
 
     fn usage(&self) -> Option<&dyn UsageSource> {
@@ -133,10 +123,6 @@ impl ProviderAdapter for CodexAdapter {
 
     fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
         Some(&CodexDelegation)
-    }
-
-    fn activity(&self) -> Option<&dyn ActivityFeed> {
-        Some(&CodexActivity)
     }
 }
 
@@ -196,7 +182,12 @@ impl AgentSession for live::LiveSession {
         live::LiveSession::quota_witness(self)
     }
 
-    fn prepare_account_fallback(&mut self, destination: &Path, failure: &live::QuotaFailure, policy: Option<&crate::account_rotation::Policy>) -> io::Result<String> {
+    fn prepare_account_fallback(
+        &mut self,
+        destination: &Path,
+        failure: &live::QuotaFailure,
+        policy: Option<&crate::account_rotation::Policy>,
+    ) -> io::Result<String> {
         live::LiveSession::prepare_account_fallback(self, destination, failure, policy)
     }
 
@@ -300,7 +291,9 @@ pub(crate) fn refresh_usage(
 }
 
 fn primary_rate_limits(response: &serde_json::Value) -> &serde_json::Value {
-    response["rateLimitsByLimitId"].get("codex").unwrap_or(&response["rateLimits"])
+    response["rateLimitsByLimitId"]
+        .get("codex")
+        .unwrap_or(&response["rateLimits"])
 }
 
 #[cfg(test)]
@@ -308,21 +301,32 @@ fn reserve_has_quota(response: &serde_json::Value, now: u64) -> io::Result<bool>
     reserve_meets_policy(response, now, None)
 }
 
-pub(crate) fn reserve_meets_policy(response: &serde_json::Value, now: u64, policy: Option<&crate::account_rotation::Policy>) -> io::Result<bool> {
+pub(crate) fn reserve_meets_policy(
+    response: &serde_json::Value,
+    now: u64,
+    policy: Option<&crate::account_rotation::Policy>,
+) -> io::Result<bool> {
     let limits = decode_sparse_usage(primary_rate_limits(response))?.pair;
-    Ok(limits.windows().next().is_some() && limits.windows().all(|window| {
-        window.resets_at.is_none_or(|reset| reset > now)
-            && window.precise_used_percent.unwrap_or(f64::from(window.used_percent)) < 100.0
-    }) && !policy.is_some_and(|policy| policy.windows_trigger(limits.windows(), now)))
+    Ok(limits.windows().next().is_some()
+        && limits.windows().all(|window| {
+            window.resets_at.is_none_or(|reset| reset > now)
+                && window
+                    .precise_used_percent
+                    .unwrap_or(f64::from(window.used_percent))
+                    < 100.0
+        })
+        && !policy.is_some_and(|policy| policy.windows_trigger(limits.windows(), now)))
 }
 
 #[test]
 fn reserve_requires_a_nonexpired_window_with_remaining_quota() -> io::Result<()> {
     use serde_json::json;
 
-    let snapshot = |used, resets| json!({
-        "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": used, "resetsAt": resets}}}
-    });
+    let snapshot = |used, resets| {
+        json!({
+            "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": used, "resetsAt": resets}}}
+        })
+    };
     assert!(reserve_has_quota(&snapshot(45, 200), 100)?);
     assert!(!reserve_has_quota(&snapshot(100, 200), 100)?);
     assert!(!reserve_has_quota(&snapshot(45, 100), 100)?);
@@ -342,10 +346,19 @@ pub(crate) fn decode_sparse_usage(
 
 impl DelegationEndpoint for CodexDelegation {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {
-        Ok(Box::new(CodexTarget(live::Destination::capture(home, None)?)))
+        Ok(Box::new(CodexTarget(live::Destination::capture(
+            home, None,
+        )?)))
     }
-    fn capture_project(&self, home: &Path, chat: uuid::Uuid) -> io::Result<Box<dyn DelegationTarget>> {
-        Ok(Box::new(CodexTarget(live::Destination::capture(home, Some(chat))?)))
+    fn capture_project(
+        &self,
+        home: &Path,
+        chat: uuid::Uuid,
+    ) -> io::Result<Box<dyn DelegationTarget>> {
+        Ok(Box::new(CodexTarget(live::Destination::capture(
+            home,
+            Some(chat),
+        )?)))
     }
 }
 
@@ -375,36 +388,6 @@ impl DelegationTarget for CodexTarget {
         control: Option<&DelegationControl>,
     ) -> io::Result<Vec<String>> {
         live::send_to(self.0, sender, body, control)
-    }
-}
-
-struct CodexActivity;
-
-fn load_activity(home: &Path, chat: uuid::Uuid, cursor: Option<(&str, &str)>) -> io::Result<Timeline> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Page {
-        data: Vec<crate::chat::Turn>,
-        next_cursor: Option<String>,
-    }
-
-    let (thread, response) = live::chat_page(home, chat, cursor)?;
-    let mut page: Page = serde_json::from_value(response)?;
-    page.data.reverse();
-    Ok(Timeline::new(thread, page.data, page.next_cursor))
-}
-
-impl ActivityFeed for CodexActivity {
-    fn stamp(&self, home: &Path, chat: uuid::Uuid) -> io::Result<std::time::SystemTime> {
-        live::activity_stamp(home, chat)
-    }
-
-    fn load(&self, home: &Path, chat: uuid::Uuid) -> io::Result<Timeline> {
-        load_activity(home, chat, None)
-    }
-
-    fn load_older(&self, home: &Path, chat: uuid::Uuid, conversation: &str, cursor: &str) -> io::Result<Timeline> {
-        load_activity(home, chat, Some((conversation, cursor)))
     }
 }
 
