@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.8.0
+
 ### Added
 
 - Configure a shared Codex rotation queue, quota threshold, and account selection strategy in Providers. Refreshing usage through MCP can evaluate the policy immediately.
