@@ -86,7 +86,7 @@ impl Policy {
             .iter()
             .skip(start + 1)
             .chain(&self.queue[..start])
-            .filter(|id| self.includes(id))
+            .filter(|id| self.enabled && !self.paused.contains(id))
             .filter_map(|id| {
                 let limits = snapshot(id)?;
                 if limits.observed_at == 0 || limits.stale(now) || self.triggered(limits, now) {
@@ -155,16 +155,61 @@ pub(crate) mod desktop {
         Provider(AccountId),
     }
 
-    static EVENTS: std::sync::Mutex<Option<mpsc::UnboundedSender<Event>>> =
-        std::sync::Mutex::new(None);
+    const EVENT_CAPACITY: usize = 32;
+
+    struct Notifications {
+        sender: mpsc::Sender<Event>,
+        pending: std::collections::HashSet<AccountId>,
+    }
+
+    impl Notifications {
+        fn post(&mut self, account: &str) {
+            if !self.pending.contains(account)
+                && self
+                    .sender
+                    .try_send(Event::Provider(account.to_owned()))
+                    .is_ok()
+            {
+                self.pending.insert(account.to_owned());
+            }
+        }
+    }
+
+    static EVENTS: std::sync::Mutex<Option<Notifications>> = std::sync::Mutex::new(None);
+
+    #[cfg(test)]
+    #[test]
+    fn repeated_refreshes_share_a_slot_and_a_full_queue_allows_retry() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let mut notifications = Notifications {
+            sender,
+            pending: Default::default(),
+        };
+        notifications.post("first");
+        notifications.post("first");
+        notifications.post("second");
+        notifications.post("third");
+        assert!(!notifications.pending.contains("third"));
+        assert!(matches!(receiver.try_recv(), Ok(Event::Provider(id)) if id == "first"));
+        notifications.post("third");
+        assert!(notifications.pending.contains("third"));
+        assert!(matches!(receiver.try_recv(), Ok(Event::Provider(id)) if id == "second"));
+        assert!(matches!(receiver.try_recv(), Ok(Event::Provider(id)) if id == "third"));
+    }
 
     pub fn notify(home: &Path) {
-        if let Ok(events) = EVENTS.lock()
-            && let Some(events) = events.as_ref()
+        if let Ok(mut events) = EVENTS.lock()
+            && let Some(events) = events.as_mut()
         {
-            let _ = events.unbounded_send(Event::Provider(
-                crate::diagnostics::profile(home).to_owned(),
-            ));
+            events.post(crate::diagnostics::profile(home));
+        }
+    }
+
+    pub fn received_notification(account: &str) {
+        if let Ok(mut events) = EVENTS.lock()
+            && let Some(events) = events.as_mut()
+        {
+            events.pending.remove(account);
         }
     }
 
@@ -179,7 +224,7 @@ pub(crate) mod desktop {
     }
 
     impl Listener {
-        pub fn start(data: &Path) -> io::Result<(Self, mpsc::UnboundedReceiver<Event>)> {
+        pub fn start(data: &Path) -> io::Result<(Self, mpsc::Receiver<Event>)> {
             let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
             let std::net::SocketAddr::V4(address) = socket.local_addr()? else {
                 return Err(io::ErrorKind::InvalidData.into());
@@ -189,7 +234,7 @@ pub(crate) mod desktop {
                 token: Uuid::new_v4(),
             };
             let path = endpoint_path(data);
-            crate::accounts::write_atomic(&path, &serde_json::to_vec(&endpoint)?)?;
+            crate::accounts::write_json_atomic(&path, &endpoint)?;
             let stopped = Arc::new(AtomicBool::new(false));
             let listener = Self {
                 path,
@@ -198,8 +243,11 @@ pub(crate) mod desktop {
             };
             let root = data.to_owned();
             let token = listener.endpoint.token;
-            let (send, receive) = mpsc::unbounded();
-            *EVENTS.lock().unwrap_or_else(|error| error.into_inner()) = Some(send.clone());
+            let (mut send, receive) = mpsc::channel(EVENT_CAPACITY);
+            *EVENTS.lock().unwrap_or_else(|error| error.into_inner()) = Some(Notifications {
+                sender: send.clone(),
+                pending: Default::default(),
+            });
             std::thread::Builder::new()
                 .name("angelos-account-rotation".into())
                 .spawn(move || {
@@ -209,7 +257,9 @@ pub(crate) mod desktop {
                         }
                         let Ok(stream) = stream else { break };
                         if let Ok(evaluation) = read_request(&root, token, stream)
-                            && send.unbounded_send(evaluation).is_err()
+                            && send
+                                .try_send(evaluation)
+                                .is_err_and(|error| error.is_disconnected())
                         {
                             break;
                         }

@@ -1,6 +1,58 @@
 use super::*;
 
 impl Workspace {
+    pub(super) fn pick_project_folder(
+        &self,
+        prompt: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Result<Option<PathBuf>, UiError>> + use<> {
+        let language = crate::i18n::Language::resolve(self.layout.language);
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(crate::i18n::translate(language, prompt, None).into()),
+        });
+        async move {
+            match picker.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
+                Ok(Err(error)) => Err(UiError::with_arg(
+                    "folderPickerFailed",
+                    "detail",
+                    error.to_string(),
+                )),
+                Err(_) => Ok(None),
+            }
+        }
+    }
+
+    pub(super) fn publish_projects(
+        &mut self,
+        projects: Vec<crate::projects::Project>,
+        cx: &mut Context<Self>,
+    ) {
+        self.projects = projects;
+        self.schedule_workspace_scans(cx);
+    }
+
+    pub(super) fn publish_and_refresh_project(
+        &mut self,
+        projects: Vec<crate::projects::Project>,
+        id: Uuid,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.publish_projects(projects, cx);
+        if let Some(project) = self
+            .projects
+            .iter()
+            .find(|project| project.id == id)
+            .cloned()
+        {
+            self.refresh_project(project, window, cx);
+        }
+    }
+
     pub(crate) fn clone_repository(&mut self, window: &Window, cx: &mut Context<Self>) {
         if self.clone_in_progress.is_some() {
             return;
@@ -14,43 +66,24 @@ impl Workspace {
             cx.notify();
             return;
         }
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(
-                crate::i18n::message!(
-                    crate::i18n::Language::resolve(self.layout.language),
-                    "selectCloneParent"
-                )
-                .into(),
-            ),
-        });
+        let picker = self.pick_project_folder("selectCloneParent", cx);
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.clone_in_progress = Some(cancelled.clone());
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
-                Ok(Ok(Some(paths))) => match paths.into_iter().next() {
-                    Some(parent) => Some(
-                        cx.background_spawn(async move {
-                            let project = crate::projects::clone_project(
-                                &source, &parent, &name, &cancelled,
-                            )?;
-                            Ok::<_, io::Error>((project, crate::projects::list()?))
-                        })
-                        .await
-                        .map_err(crate::i18n::UiError::from),
-                    ),
-                    None => None,
-                },
-                Ok(Ok(None)) | Err(_) => None,
-                Ok(Err(error)) => Some(Err(UiError::with_arg(
-                    "folderPickerFailed",
-                    "detail",
-                    error.to_string(),
-                ))),
+                Ok(Some(parent)) => Some(
+                    cx.background_spawn(async move {
+                        let project =
+                            crate::projects::clone_project(&source, &parent, &name, &cancelled)?;
+                        Ok::<_, io::Error>((project, crate::projects::list()?))
+                    })
+                    .await
+                    .map_err(UiError::from),
+                ),
+                Ok(None) => None,
+                Err(error) => Some(Err(error)),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.clone_in_progress = None;
@@ -58,11 +91,13 @@ impl Workspace {
                     diagnostics::event("projects.clone.finished", json!({"ok": result.is_ok()}));
                     match result {
                         Ok((project, projects)) => {
-                            this.projects = projects;
-                            this.schedule_workspace_scans(cx);
-                            this.select_project(project, window, cx);
+                            this.publish_projects(projects, cx);
+                            if this.clone_open {
+                                this.select_project(project, window, cx);
+                            }
                         }
-                        Err(error) => this.error = Some(error),
+                        Err(error) if this.clone_open => this.error = Some(error),
+                        Err(_) => {}
                     }
                 }
                 cx.notify();
@@ -81,44 +116,29 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(
-                crate::i18n::message!(
-                    crate::i18n::Language::resolve(self.layout.language),
-                    "selectGitRepository"
-                )
-                .into(),
-            ),
-        });
+        let picker = self.pick_project_folder("selectGitRepository", cx);
+        let selected = self.selected_project;
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
-                Ok(Ok(Some(paths))) => {
-                    let Some(path) = paths.into_iter().next() else {
-                        return;
-                    };
-                    cx.background_spawn(async move {
+                Ok(Some(path)) => cx
+                    .background_spawn(async move {
                         let project = crate::projects::register(&path)?;
                         let projects = crate::projects::list()?;
                         Ok::<_, io::Error>((project, projects))
                     })
                     .await
-                    .map_err(crate::i18n::UiError::from)
-                }
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => Err(UiError::with_arg(
-                    "folderPickerFailed",
-                    "detail",
-                    error.to_string(),
-                )),
+                    .map_err(UiError::from),
+                Ok(None) => return,
+                Err(error) => Err(error),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok((project, projects)) => {
-                        this.projects = projects;
-                        this.schedule_workspace_scans(cx);
+                        this.publish_projects(projects, cx);
+                        if this.selected_project != selected {
+                            cx.notify();
+                            return;
+                        }
                         this.error = None;
                         if create {
                             this.begin_project_worktree(project, window, cx);
@@ -131,7 +151,8 @@ impl Workspace {
                             }
                         }
                     }
-                    Err(error) => this.error = Some(error),
+                    Err(error) if this.selected_project == selected => this.error = Some(error),
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -159,7 +180,6 @@ impl Workspace {
             self.selected_project = None;
             self.layout.selected_checkout = None;
             self.git_panel.preview = None;
-            self.edit_project_sessions(|sessions| sessions.selected_project = None);
             self.persist(cx);
         }
         if removed {
@@ -198,16 +218,10 @@ impl Workspace {
     pub(crate) fn select_project(
         &mut self,
         project: crate::projects::Project,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.clone_open = false;
-        self.editing_project = None;
-        self.worktree_form = None;
-        self.worktree_review = None;
-        self.show_archived = false;
-        self.archive_batch = None;
-        self.branch_removal = None;
+        self.reset_project_dialog();
         self.expanded_projects.insert(project.id);
         if self.selected_project != Some(project.id) {
             if let Some(active) = self.active.take() {
@@ -237,11 +251,10 @@ impl Workspace {
                     |(_, path)| project.current_checkout(path).to_owned(),
                 );
             self.layout.selected_checkout = Some(checkout.clone());
-            self.git_panel.preview = None;
+            self.reset_git_destination(window, cx);
             if self.git_panel.open {
                 self.refresh_git_preview(project.clone(), checkout, None, window, cx);
             }
-            self.git_panel.diff_file = None;
             self.terminal_find_target = None;
             self.terminal_match = None;
         }

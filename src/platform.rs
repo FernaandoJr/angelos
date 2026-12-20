@@ -235,3 +235,13 @@ pub(crate) fn attach_kill_on_close_job(
     }
     Ok(job)
 }
+
+pub(crate) fn lock_file(path: &Path) -> io::Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)?;
+    lock.lock()?;
+    Ok(lock)
+}

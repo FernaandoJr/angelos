@@ -54,12 +54,12 @@ fn activity_ignores_other_conversations_and_marks_interruptions() -> io::Result<
             json!({"hook_event_name":"Stop", "last_assistant_message":"other"}),
         ),
     )?;
-    assert!(read_snapshot(host.dir())?.turn_status() == TurnStatus::Working);
+    assert!(read_snapshot(host.dir())?.status == TurnStatus::Working);
     record_hook(
         host.dir(),
         hook(id, cwd, json!({"hook_event_name":"Interrupt"})),
     )?;
-    assert!(read_snapshot(host.dir())?.turn_status() == TurnStatus::Idle);
+    assert!(read_snapshot(host.dir())?.status == TurnStatus::Idle);
     record_hook(
         host.dir(),
         hook(
@@ -77,8 +77,14 @@ fn activity_ignores_other_conversations_and_marks_interruptions() -> io::Result<
         ),
     )?;
     let snapshot = read_snapshot(host.dir())?;
-    assert!(snapshot.turn_status() == TurnStatus::Completed);
-    assert_eq!(snapshot.turns[1].response.as_deref(), Some("answer"));
+    assert!(snapshot.status == TurnStatus::Completed);
+    let snapshot = fs::read_to_string(host.dir().join(SNAPSHOT))?;
+    assert!(
+        serde_json::from_str::<Value>(&snapshot)?
+            .get("turns")
+            .is_none()
+    );
+    assert!(!snapshot.contains("answer"));
     assert_eq!(active_dir(cwd)?, host.dir());
     drop(host);
     assert!(active_dir(cwd).is_err());

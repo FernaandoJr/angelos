@@ -20,7 +20,6 @@ pub(crate) fn load_photo() -> Option<Arc<Image>> {
 
 pub(crate) enum ProfileError {
     InvalidEmail,
-    Save(io::Error),
     Photo(PhotoError),
 }
 
@@ -30,9 +29,6 @@ impl ProfileError {
 
         match self {
             Self::InvalidEmail => message!(language, "invalidEmail"),
-            Self::Save(error) => {
-                message!(language, "profileSaveFailed", detail = error.to_string())
-            }
             Self::Photo(error) => error.localized(language),
         }
     }

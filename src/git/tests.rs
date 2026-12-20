@@ -186,6 +186,93 @@ fn reviewed_stage_rejects_a_new_file_and_detects_binary_content() -> io::Result<
 }
 
 #[test]
+fn preview_keeps_staged_and_unstaged_changes_on_an_unborn_branch() -> io::Result<()> {
+    let repo = tempfile::tempdir()?;
+    run(repo.path(), &["init"])?;
+    let name = "first.txt";
+    std::fs::write(repo.path().join(name), "staged line\n")?;
+    run(repo.path(), &["add", "--", name])?;
+    std::fs::write(repo.path().join(name), "working tree line\n")?;
+
+    let preview = changes(repo.path(), Some(Path::new(name)))?;
+    assert!(preview.branch.unborn);
+    assert_eq!(preview.files.len(), 1);
+    assert!(preview.files[0].staged && preview.files[0].unstaged);
+    assert!(preview.staged.contains("+staged line"));
+    assert!(preview.unstaged.contains("+working tree line"));
+    Ok(())
+}
+
+#[test]
+fn preview_reports_submodule_changes_without_entering_its_worktree() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let repo = fixture.path().join("repo");
+    let source = fixture.path().join("source");
+    std::fs::create_dir(&repo)?;
+    std::fs::create_dir(&source)?;
+    for path in [&repo, &source] {
+        run(path, &["init"])?;
+        run(
+            path,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-m",
+                "fixture",
+                "--allow-empty",
+            ],
+        )?;
+    }
+    run(
+        &repo,
+        &[
+            OsStr::new("-c"),
+            OsStr::new("protocol.file.allow=always"),
+            OsStr::new("submodule"),
+            OsStr::new("add"),
+            source.as_os_str(),
+            OsStr::new("module"),
+        ],
+    )?;
+    run(
+        &repo,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "add submodule",
+        ],
+    )?;
+    let module = repo.join("module");
+    run(
+        &module,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-m",
+            "update module",
+            "--allow-empty",
+        ],
+    )?;
+
+    let preview = changes(&repo, Some(Path::new("module")))?;
+    assert_eq!(preview.files.len(), 1);
+    assert_eq!(preview.files[0].path, Path::new("module"));
+    assert!(preview.files[0].unstaged);
+    assert!(preview.unstaged.contains("Subproject commit"));
+    Ok(())
+}
+
+#[test]
 fn discovery_reports_live_branch_without_exposing_local_paths() -> io::Result<()> {
     let fixture = tempfile::tempdir()?;
     let root = fixture.path();

@@ -1,13 +1,7 @@
 use super::{Input, Language, Workspace, choice, section, setting_row};
-use crate::{
-    accounts::AgentPermissionMode,
-    i18n::{UiError, translate},
-    theme::colors,
-};
+use crate::{accounts::AgentPermissionMode, i18n::translate, theme::colors};
 use gpui_kit::component::{
     Sizable,
-    button::ButtonVariants,
-    menu::{DropdownMenu, PopupMenuItem},
     tab::{Tab, TabBar},
 };
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -60,66 +54,43 @@ impl Workspace {
 
     pub(super) fn notification_settings(&self, cx: &Context<Self>) -> AnyElement {
         let language = Language::resolve(self.layout.language);
-        section(crate::i18n::message!(language, "delegations"))
-            .child(
-                setting_row(
-                    cx,
-                    crate::i18n::message!(language, "notifyDelegationDone"),
-                    crate::i18n::message!(language, "notifyDelegationDoneHelp"),
+        type NotificationToggle = fn(&mut crate::accounts::WorkspaceState) -> &mut bool;
+        let toggles: [(_, _, _, _, NotificationToggle); 3] = [
+            (
+                "notify-delegation-success",
+                "notifyDelegationDone",
+                "notifyDelegationDoneHelp",
+                self.layout.notify_delegation_success,
+                |layout| &mut layout.notify_delegation_success,
+            ),
+            (
+                "notify-delegation-failure",
+                "notifyDelegationFailed",
+                "notifyDelegationFailedHelp",
+                self.layout.notify_delegation_failure,
+                |layout| &mut layout.notify_delegation_failure,
+            ),
+            (
+                "notify-approval",
+                "notifyApprovalPending",
+                "notifyApprovalHelp",
+                self.layout.notify_approval_pending,
+                |layout| &mut layout.notify_approval_pending,
+            ),
+        ];
+        section(translate(language, "delegations", None))
+            .children(toggles.map(|(id, title, help, enabled, toggle)| {
+                let title = translate(language, title, None);
+                setting_row(cx, title.clone(), translate(language, help, None)).child(
+                    choice(language, id, enabled)
+                        .accessibility_label(title)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let enabled = toggle(&mut this.layout);
+                            *enabled = !*enabled;
+                            this.persist(cx);
+                        })),
                 )
-                .child(
-                    choice(
-                        language,
-                        "notify-delegation-success",
-                        self.layout.notify_delegation_success,
-                    )
-                    .accessibility_label(crate::i18n::message!(language, "notifyDelegationDone"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.layout.notify_delegation_success =
-                            !this.layout.notify_delegation_success;
-                        this.persist(cx);
-                    })),
-                ),
-            )
-            .child(
-                setting_row(
-                    cx,
-                    crate::i18n::message!(language, "notifyDelegationFailed"),
-                    crate::i18n::message!(language, "notifyDelegationFailedHelp"),
-                )
-                .child(
-                    choice(
-                        language,
-                        "notify-delegation-failure",
-                        self.layout.notify_delegation_failure,
-                    )
-                    .accessibility_label(crate::i18n::message!(language, "notifyDelegationFailed"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.layout.notify_delegation_failure =
-                            !this.layout.notify_delegation_failure;
-                        this.persist(cx);
-                    })),
-                ),
-            )
-            .child(
-                setting_row(
-                    cx,
-                    crate::i18n::message!(language, "notifyApprovalPending"),
-                    crate::i18n::message!(language, "notifyApprovalHelp"),
-                )
-                .child(
-                    choice(
-                        language,
-                        "notify-approval",
-                        self.layout.notify_approval_pending,
-                    )
-                    .accessibility_label(crate::i18n::message!(language, "notifyApprovalPending"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.layout.notify_approval_pending = !this.layout.notify_approval_pending;
-                        this.persist(cx);
-                    })),
-                ),
-            )
+            }))
             .into_any_element()
     }
 
@@ -235,7 +206,6 @@ impl Workspace {
                     ),
                 ),
             )
-            .child(self.open_in_settings(cx))
             .into_any_element()
     }
 
@@ -276,184 +246,5 @@ impl Workspace {
                 }),
             )
             .into_any_element()
-    }
-
-    fn open_in_settings(&self, cx: &Context<Self>) -> Div {
-        let language = Language::resolve(self.layout.language);
-        let owner = cx.weak_entity();
-        let installed = self.layout.open_in_apps.clone();
-        let presets = [
-            ("VS Code", if cfg!(windows) { "code.cmd" } else { "code" }),
-            (
-                "Cursor",
-                if cfg!(windows) {
-                    "cursor.cmd"
-                } else {
-                    "cursor"
-                },
-            ),
-            ("Zed", "zed"),
-        ];
-        section(crate::i18n::message!(language, "openIn"))
-            .mt_4()
-            .child(
-                div()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(colors(cx).border))
-                    .bg(rgb(colors(cx).surface))
-                    .p_3()
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .items_start()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(crate::i18n::message!(language, "apps")),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(colors(cx).muted))
-                                            .child(crate::i18n::message!(language, "openInHelp")),
-                                    ),
-                            )
-                            .child(
-                                crate::ui::action_button("add-editor-app")
-                                    .small()
-                                    .label(crate::i18n::message!(language, "addApp"))
-                                    .dropdown_menu_with_anchor(
-                                        Anchor::TopRight,
-                                        move |menu, _, _| {
-                                            let menu = presets.into_iter().fold(
-                                                menu,
-                                                |menu, (name, command)| {
-                                                    let owner = owner.clone();
-                                                    let added = installed.iter().any(|app| {
-                                                        app.command == std::path::Path::new(command)
-                                                    });
-                                                    menu.item(
-                                                        PopupMenuItem::new(name)
-                                                            .disabled(added)
-                                                            .on_click(move |_, _, cx| {
-                                                                let _ =
-                                                                    owner.update(cx, |this, cx| {
-                                                                        this.add_editor_app(
-                                                                            name.into(),
-                                                                            command.into(),
-                                                                            cx,
-                                                                        )
-                                                                    });
-                                                            }),
-                                                    )
-                                                },
-                                            );
-                                            let owner = owner.clone();
-                                            menu.item(
-                                                PopupMenuItem::new(crate::i18n::message!(
-                                                    language,
-                                                    "customApp"
-                                                ))
-                                                .on_click(move |_, window, cx| {
-                                                    let _ = owner.update(cx, |this, cx| {
-                                                        this.pick_editor_app(window, cx)
-                                                    });
-                                                }),
-                                            )
-                                        },
-                                    ),
-                            ),
-                    )
-                    .children(
-                        self.layout
-                            .open_in_apps
-                            .iter()
-                            .enumerate()
-                            .map(|(index, app)| {
-                                let command = app.command.clone();
-                                setting_row(cx, app.name.clone(), app.command.display().to_string())
-                                    .child(
-                                        crate::ui::action_button(("remove-editor-app", index))
-                                            .small()
-                                            .ghost()
-                                            .label(crate::i18n::message!(language, "remove"))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.layout
-                                                    .open_in_apps
-                                                    .retain(|app| app.command != command);
-                                                this.persist(cx);
-                                            })),
-                                    )
-                            }),
-                    ),
-            )
-    }
-
-    fn add_editor_app(
-        &mut self,
-        name: String,
-        command: std::path::PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        if !self
-            .layout
-            .open_in_apps
-            .iter()
-            .any(|app| app.command == command)
-        {
-            self.layout
-                .open_in_apps
-                .push(crate::accounts::EditorApp { name, command });
-            self.persist(cx);
-        }
-    }
-
-    fn pick_editor_app(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let language = Language::resolve(self.layout.language);
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(crate::i18n::message!(language, "chooseAppExecutable").into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let paths = match picker.await {
-                Ok(Ok(Some(paths))) => paths,
-                Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => {
-                    let _ = this.update_in(cx, |this, _, cx| {
-                        this.error = Some(UiError::with_arg(
-                            "editorPickerFailed",
-                            "detail",
-                            error.to_string(),
-                        ));
-                        cx.notify();
-                    });
-                    return;
-                }
-            };
-            let Some(command) = paths.into_iter().next() else {
-                return;
-            };
-            let name = command
-                .file_stem()
-                .unwrap_or(command.as_os_str())
-                .to_string_lossy()
-                .into_owned();
-            let _ = this.update_in(cx, |this, _, cx| {
-                this.error = None;
-                this.add_editor_app(name, command, cx);
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }

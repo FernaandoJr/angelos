@@ -15,26 +15,18 @@ const PROGRAM: &str = if cfg!(windows) { "grok.exe" } else { "grok" };
 pub(super) struct Grok;
 
 impl ProviderAdapter for Grok {
-    fn id(&self) -> ProviderId {
-        ID
-    }
-    fn name(&self) -> &'static str {
-        "Grok Build"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "grokDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-grok.svg",
-            bytes: Some(include_bytes!("../../assets/grok.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ID,
+            name: "Grok Build",
+            description_key: "grokDescription",
+            icon_path: "icons/angelos-grok.svg",
+            icon_bytes: Some(include_bytes!("../../assets/grok.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://docs.grok.com/build/whats-new"),
+            setup: Some("https://docs.grok.com/build/agents-window/help/getting-started/install"),
+        };
+        &METADATA
     }
 
     fn installer(&self) -> Option<install::Installer> {

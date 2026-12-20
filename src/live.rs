@@ -193,7 +193,7 @@ impl TurnStatus {
         let result = path
             .parent()
             .map_or(Ok(()), crate::platform::create_data_dir)
-            .and_then(|()| accounts::write_atomic(&path, &serde_json::to_vec(&self)?));
+            .and_then(|()| accounts::write_json_atomic(&path, &self));
         if let Err(error) = result {
             diagnostics::event(
                 "agent.turn_status.save_failed",
@@ -520,7 +520,7 @@ impl LiveSession {
                 .turn_status
                 .store(status as u8, Ordering::Relaxed);
         }
-        accounts::write_atomic(&live.registration, &serde_json::to_vec(&live.endpoint)?)?;
+        accounts::write_json_atomic(&live.registration, &live.endpoint)?;
         let relay: Endpoint = live.endpoint.clone();
         let home = home.to_owned();
         let stopped = Arc::new(AtomicBool::new(false));

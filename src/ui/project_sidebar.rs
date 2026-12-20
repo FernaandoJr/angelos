@@ -5,14 +5,22 @@ impl Workspace {
         let language = crate::i18n::Language::resolve(self.layout.language);
         let query = self.search.read(cx).value().trim().to_lowercase();
         let workspace = cx.weak_entity();
-        let projects = self.projects.clone();
+        let matching_accounts: std::collections::HashSet<_> = if query.is_empty() {
+            Default::default()
+        } else {
+            self.accounts
+                .iter()
+                .filter(|account| account.name.to_lowercase().contains(&query))
+                .map(|account| &account.id)
+                .collect()
+        };
         let add_project = icon_control(
             "add-project",
             LucideIcon::Plus,
             crate::i18n::message!(language, "addProject"),
         )
         .tooltip(crate::i18n::message!(language, "addProject"))
-        .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, _| {
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, cx| {
             let add_target = workspace.clone();
             let clone_target = workspace.clone();
             let popup = popup
@@ -34,22 +42,29 @@ impl Workspace {
                         },
                     ),
                 );
-            projects.iter().fold(popup, |popup, project| {
-                let workspace = workspace.clone();
-                let project = project.clone();
-                popup.item(
-                    PopupMenuItem::new(crate::i18n::message!(
-                        language,
-                        "newWorkspaceForProject",
-                        project = project.name.as_str(),
-                    ))
-                    .on_click(move |_, window, cx| {
-                        let _ = workspace.update(cx, |this, cx| {
-                            this.begin_project_worktree(project.clone(), window, cx)
-                        });
-                    }),
-                )
-            })
+            let Some(owner) = workspace.upgrade() else {
+                return popup;
+            };
+            owner
+                .read(cx)
+                .projects
+                .iter()
+                .fold(popup, |popup, project| {
+                    let workspace = workspace.clone();
+                    let project = project.clone();
+                    popup.item(
+                        PopupMenuItem::new(crate::i18n::message!(
+                            language,
+                            "newWorkspaceForProject",
+                            project = project.name.as_str(),
+                        ))
+                        .on_click(move |_, window, cx| {
+                            let _ = workspace.update(cx, |this, cx| {
+                                this.begin_project_worktree(project.clone(), window, cx)
+                            });
+                        }),
+                    )
+                })
         });
         div()
             .w(crate::theme::ui_rem(
@@ -92,7 +107,8 @@ impl Workspace {
                         self.projects
                             .iter()
                             .filter(|project| {
-                                project.name.to_lowercase().contains(&query)
+                                query.is_empty()
+                                    || project.name.to_lowercase().contains(&query)
                                     || self
                                         .project_sessions
                                         .as_ref()
@@ -101,7 +117,7 @@ impl Workspace {
                                             session.chats().keys().any(|chat| {
                                                 self.project_chat_account(project.id, *chat)
                                                     .is_some_and(|account| {
-                                                        account.name.to_lowercase().contains(&query)
+                                                        matching_accounts.contains(&account.id)
                                                     })
                                             })
                                         })
@@ -207,12 +223,12 @@ impl Workspace {
                         }
                     }))
                     .child({
-                        let controls = target.clone();
-                        let disclosure = disclosure_project.clone();
+                        let controls = target;
+                        let disclosure = disclosure_project;
                         let settings = menu_project.clone();
                         let menu_target = controls.clone();
                         let membership_target = controls.clone();
-                        let project_name = menu_project.name.clone();
+                        let project_name = menu_project.name;
                         div()
                             .id(SharedString::from(format!("project-actions-{id}")))
                             .flex()

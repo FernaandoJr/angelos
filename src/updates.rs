@@ -118,6 +118,10 @@ pub(crate) fn check() -> Result<Option<Release>, &'static str> {
     newer_stable_release(release, &installed)
 }
 
+fn parse_release_tag(tag: &str) -> Result<Version, semver::Error> {
+    Version::parse(tag.strip_prefix('v').unwrap_or(tag))
+}
+
 fn newer_stable_release(
     release: Release,
     installed: &Version,
@@ -125,11 +129,7 @@ fn newer_stable_release(
     if release.draft || release.prerelease {
         return Ok(None);
     }
-    let tag = release
-        .tag_name
-        .strip_prefix('v')
-        .unwrap_or(&release.tag_name);
-    let version = Version::parse(tag).map_err(|_| "invalidReleaseVersion")?;
+    let version = parse_release_tag(&release.tag_name).map_err(|_| "invalidReleaseVersion")?;
     Ok((version.pre.is_empty() && version.cmp_precedence(installed).is_gt()).then_some(release))
 }
 

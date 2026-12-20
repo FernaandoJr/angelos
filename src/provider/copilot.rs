@@ -21,27 +21,20 @@ const PROGRAM: &str = if cfg!(windows) {
 pub(super) struct Copilot;
 
 impl ProviderAdapter for Copilot {
-    fn id(&self) -> ProviderId {
-        ID
-    }
-
-    fn name(&self) -> &'static str {
-        "GitHub Copilot"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "copilotDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-copilot.svg",
-            bytes: Some(include_bytes!("../../assets/copilot.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ID,
+            name: "GitHub Copilot",
+            description_key: "copilotDescription",
+            icon_path: "icons/angelos-copilot.svg",
+            icon_bytes: Some(include_bytes!("../../assets/copilot.svg")),
+            executable: PROGRAM,
+            documentation: Some(
+                "https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference",
+            ),
+            setup: Some("https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli"),
+        };
+        &METADATA
     }
 
     fn parse_version(&self, output: &str) -> Option<String> {

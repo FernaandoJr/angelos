@@ -5,14 +5,12 @@ use super::*;
 
 impl Workspace {
     pub(crate) fn accounts_view(&self, cx: &Context<Self>) -> impl IntoElement {
-        let language = Language::resolve(self.layout.language);
         let registry = crate::provider::registry();
         let orphans: Vec<_> = self
             .accounts
             .iter()
             .filter(|account| registry.resolve(&account.provider).is_err())
             .collect();
-        let planned: Vec<_> = crate::provider::catalog::planned(registry).collect();
         div().id("accounts-view").w_full().child(
             div()
                 .max_w(crate::theme::ui_rem(660.))
@@ -26,35 +24,6 @@ impl Workspace {
                 )
                 .when(!orphans.is_empty(), |view| {
                     view.child(self.unavailable_provider_accounts(cx, &orphans))
-                })
-                .when(!planned.is_empty(), |view| {
-                    view.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(message!(language, "plannedIntegrations")),
-                            )
-                            .child(div().flex().flex_wrap().gap_2().children(
-                                planned.into_iter().map(|candidate| {
-                                    control(
-                                        (
-                                            ElementId::from("planned-provider"),
-                                            SharedString::from(candidate.id.to_string()),
-                                        ),
-                                        candidate.name,
-                                    )
-                                    .icon(
-                                        Icon::default().path(LucideIcon::ExternalLink.asset_path()),
-                                    )
-                                    .tooltip(message!(language, "openDocumentation"))
-                                    .on_click(move |_, _, cx| cx.open_url(candidate.documentation))
-                                }),
-                            )),
-                    )
                 }),
         )
     }
@@ -66,14 +35,14 @@ impl Workspace {
     ) -> Stateful<Div> {
         let language = Language::resolve(self.layout.language);
         use crate::provider::{Capability, Support};
+        let metadata = adapter.metadata();
         let provider = adapter.id();
         let accounts: Vec<_> = self
             .accounts
             .iter()
             .filter(|account| account.provider == provider)
             .collect();
-        let missing = self.provider_cli.get(&provider).is_some_and(Result::is_err);
-        let installing = self.installing_cli.contains(&provider);
+        let (missing, installing) = self.provider_cli_status(&provider);
         div()
             .id(SharedString::from(format!("provider-{provider}")))
             .flex()
@@ -95,25 +64,20 @@ impl Workspace {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(adapter.name()),
+                            .child(metadata.name),
                     )
-                    .when_some(
-                        crate::provider::catalog::CANDIDATES
-                            .iter()
-                            .find(|candidate| candidate.id == provider),
-                        |heading, candidate| {
-                            heading.child(
-                                icon_control(
-                                    SharedString::from(format!("provider-docs-{provider}")),
-                                    LucideIcon::ExternalLink,
-                                    message!(language, "documentation"),
-                                )
-                                .ml_auto()
-                                .tooltip(message!(language, "documentation"))
-                                .on_click(move |_, _, cx| cx.open_url(candidate.documentation)),
+                    .when_some(metadata.documentation, |heading, url| {
+                        heading.child(
+                            icon_control(
+                                SharedString::from(format!("provider-docs-{provider}")),
+                                LucideIcon::ExternalLink,
+                                message!(language, "documentation"),
                             )
-                        },
-                    ),
+                            .ml_auto()
+                            .tooltip(message!(language, "documentation"))
+                            .on_click(move |_, _, cx| cx.open_url(url)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -121,7 +85,7 @@ impl Workspace {
                     .text_color(rgb(colors(cx).muted))
                     .child(crate::i18n::translate(
                         language,
-                        adapter.description_key(),
+                        metadata.description_key,
                         None,
                     )),
             )
@@ -148,22 +112,17 @@ impl Workspace {
                         ),
                     )
                 } else {
-                    section.when_some(
-                        crate::provider::catalog::CANDIDATES
-                            .iter()
-                            .find(|entry| entry.id == id),
-                        |section, entry| {
-                            section.child(
-                                row.child(
-                                    control(
-                                        SharedString::from(format!("install-guide-{id}")),
-                                        message!(language, "installationGuide"),
-                                    )
-                                    .on_click(move |_, _, cx| cx.open_url(entry.setup)),
-                                ),
-                            )
-                        },
-                    )
+                    section.when_some(metadata.setup, |section, url| {
+                        section.child(
+                            row.child(
+                                control(
+                                    SharedString::from(format!("install-guide-{id}")),
+                                    message!(language, "installationGuide"),
+                                )
+                                .on_click(move |_, _, cx| cx.open_url(url)),
+                            ),
+                        )
+                    })
                 }
             })
             .child(
@@ -515,6 +474,7 @@ impl Workspace {
                             .child(
                                 div().w(crate::theme::ui_rem(180.)).min_w_0().child(
                                     Input::new(&self.rename_account_name)
+                                        .disabled(self.saving_account)
                                         .aria_label(crate::i18n::message!(language, "accountName"))
                                         .small(),
                                 ),
@@ -522,6 +482,7 @@ impl Workspace {
                             .child(
                                 control("save-provider-account-name", message!(language, "save"))
                                     .primary()
+                                    .disabled(self.saving_account)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.save_account_name(&id, window, cx)
                                     })),

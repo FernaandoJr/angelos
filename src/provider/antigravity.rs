@@ -12,23 +12,18 @@ const PROGRAM: &str = if cfg!(windows) { "agy.exe" } else { "agy" };
 pub(super) struct Antigravity;
 
 impl ProviderAdapter for Antigravity {
-    fn id(&self) -> ProviderId {
-        ID
-    }
-    fn name(&self) -> &'static str {
-        "Google Antigravity"
-    }
-    fn description_key(&self) -> &'static str {
-        "antigravityDescription"
-    }
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-antigravity.svg",
-            bytes: Some(include_bytes!("../../assets/antigravity.svg")),
-        }
-    }
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ID,
+            name: "Google Antigravity",
+            description_key: "antigravityDescription",
+            icon_path: "icons/angelos-antigravity.svg",
+            icon_bytes: Some(include_bytes!("../../assets/antigravity.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://antigravity.google/docs/cli/acp/"),
+            setup: Some("https://antigravity.google/docs/cli-getting-started"),
+        };
+        &METADATA
     }
 
     fn support(&self, capability: Capability) -> Support {

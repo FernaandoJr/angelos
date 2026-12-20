@@ -113,6 +113,45 @@ fn typing_in_the_focused_view_writes_to_the_transport(cx: &mut TestAppContext) {
     assert_eq!(harness.log.lock().written, b"ls\r");
 }
 
+#[gpui_kit::test]
+fn clipboard_paste_writes_a_single_bracketed_payload(cx: &mut TestAppContext) {
+    let (harness, mut cx) = harness(cx);
+    harness.sink.output(b"\x1b[?2004h");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("ação\nrevisão".into()));
+        harness.view.update(cx, |view, cx| view.paste_clipboard(cx));
+    });
+
+    assert_eq!(harness.log.lock().written, "\x1b[200~ação\rrevisão\x1b[201~".as_bytes());
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn windows_altgr_and_composition_write_committed_text_once(cx: &mut TestAppContext) {
+    use gpui_kit::InputHandler as _;
+
+    let (harness, mut cx) = harness(cx);
+    let mut altgr = gpui_kit::Keystroke::parse("ctrl-alt-q").expect("a valid keystroke");
+    for text in ["/", "?"] {
+        altgr.key_char = Some(text.into());
+        cx.update(|window, cx| {
+            assert!(!harness.view.update(cx, |view, cx| view.handle_key(&altgr, cx)));
+            let mut input = super::native_input::NativeInput(harness.view.downgrade());
+            input.replace_text_in_range(None, text, window, cx);
+        });
+    }
+    cx.update(|window, cx| {
+        let mut input = super::native_input::NativeInput(harness.view.downgrade());
+        input.replace_and_mark_text_in_range(None, "a😀", Some(1..3), window, cx);
+        assert_eq!(input.marked_text_range(window, cx), Some(0..3));
+        assert_eq!(harness.log.lock().written, b"/?");
+        input.replace_text_in_range(None, "á😀", window, cx);
+        assert_eq!(input.marked_text_range(window, cx), None);
+    });
+    assert_eq!(harness.log.lock().written, "/?á😀".as_bytes());
+}
+
 /// Scrolls the wheel over the view, `lines` up (negative: down).
 fn wheel(cx: &mut VisualTestContext, lines: f32) {
     use gpui_kit::{ScrollDelta, ScrollEvent, point};

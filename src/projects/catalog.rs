@@ -200,10 +200,7 @@ pub(crate) fn update_preferences(
 }
 
 fn save(directory: &Path, catalog: &Catalog) -> io::Result<()> {
-    accounts::write_atomic(
-        &directory.join("projects.json"),
-        &serde_json::to_vec(catalog)?,
-    )
+    accounts::write_json_atomic(&directory.join("projects.json"), catalog)
 }
 
 pub(crate) fn update_preferences_in(

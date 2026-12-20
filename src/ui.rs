@@ -403,16 +403,16 @@ pub(crate) fn provider_mark(
     size: Rems,
     fallback: LucideIcon,
 ) -> Div {
-    let icon = provider
+    let metadata = provider
         .and_then(|provider| crate::provider::registry().resolve(provider).ok())
-        .map(|adapter| adapter.icon());
-    let mark = match icon {
-        Some(icon) if icon.bytes.is_some() => {
+        .map(|adapter| adapter.metadata());
+    let mark = match metadata {
+        Some(metadata) if metadata.icon_bytes.is_some() => {
             let light = crate::theme::appearance(cx) == crate::theme::Appearance::Light;
-            crate::assets::provider_logo(icon.path, size, light).into_any_element()
+            crate::assets::provider_logo(metadata.icon_path, size, light).into_any_element()
         }
-        icon => Icon::default()
-            .path(icon.map_or(fallback.asset_path(), |icon| icon.path))
+        metadata => Icon::default()
+            .path(metadata.map_or(fallback.asset_path(), |metadata| metadata.icon_path))
             .size(size)
             .into_any_element(),
     };

@@ -68,10 +68,7 @@ impl ProjectSessions {
     }
 
     pub fn save(&self, data: &Path) -> io::Result<()> {
-        crate::accounts::write_atomic(
-            &data.join("project-sessions.json"),
-            &serde_json::to_vec(self)?,
-        )
+        crate::accounts::write_json_atomic(&data.join("project-sessions.json"), self)
     }
 }
 
@@ -126,10 +123,14 @@ impl ProjectSession {
     pub fn disable_chat(&mut self, id: Uuid) {
         if let Some(chat) = self.chat_mut(&id) {
             chat.enabled = false;
-            self.tabs
-                .retain(|tab| tab.content != ProjectTabContent::Chat { chat: id });
-            self.reconcile_active_tab();
+            self.close_chat_tab(id);
         }
+    }
+
+    pub(crate) fn close_chat_tab(&mut self, id: Uuid) {
+        self.tabs
+            .retain(|tab| tab.content != ProjectTabContent::Chat { chat: id });
+        self.reconcile_active_tab();
     }
 
     pub fn remove_chat(&mut self, id: Uuid) {

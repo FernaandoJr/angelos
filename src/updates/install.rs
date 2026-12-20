@@ -160,10 +160,10 @@ pub(crate) fn download(
 }
 
 fn newer_version(tag: &str) -> io::Result<String> {
-    let raw = tag
-        .strip_prefix('v')
-        .ok_or_else(|| io::Error::other("invalid update tag"))?;
-    let version = semver::Version::parse(raw).map_err(io::Error::other)?;
+    if !tag.starts_with('v') {
+        return Err(io::Error::other("invalid update tag"));
+    }
+    let version = super::parse_release_tag(tag).map_err(io::Error::other)?;
     let installed = semver::Version::parse(INSTALLED).map_err(io::Error::other)?;
     if !version.pre.is_empty()
         || !version.build.is_empty()

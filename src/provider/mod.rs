@@ -27,7 +27,6 @@ use crate::{
 
 mod acp;
 mod antigravity;
-pub(crate) mod catalog;
 pub(crate) mod claude;
 mod claude_live;
 mod cli_output;
@@ -212,6 +211,7 @@ pub fn unavailable_in(error: &io::Error) -> Option<&Unavailable> {
     error.get_ref()?.downcast_ref::<Unavailable>()
 }
 
+#[derive(PartialEq, Eq)]
 pub struct CliInfo {
     pub path: PathBuf,
     pub version: Option<String>,
@@ -223,11 +223,16 @@ pub enum LoginState {
     LoggedOut,
 }
 
-/// Where a provider's icon lives in the asset catalog.
-pub struct IconSource {
-    pub path: &'static str,
+pub struct ProviderMetadata {
+    pub id: ProviderId,
+    pub name: &'static str,
+    pub description_key: &'static str,
+    pub icon_path: &'static str,
     /// Embedded bytes when the icon is not part of the shared catalog.
-    pub bytes: Option<&'static [u8]>,
+    pub icon_bytes: Option<&'static [u8]>,
+    pub executable: &'static str,
+    pub documentation: Option<&'static str>,
+    pub setup: Option<&'static str>,
 }
 
 /// Where a session opens: an optional workspace checkout.
@@ -366,13 +371,15 @@ pub trait ProviderAdapter: Send + Sync {
         false
     }
 
-    fn id(&self) -> ProviderId;
-    fn name(&self) -> &'static str;
-    /// One sentence for the Providers settings page.
-    fn description_key(&self) -> &'static str;
-    fn icon(&self) -> IconSource;
-    /// Program name looked up on `PATH`.
-    fn executable(&self) -> &'static str;
+    fn metadata(&self) -> &'static ProviderMetadata;
+
+    fn id(&self) -> ProviderId {
+        self.metadata().id.clone()
+    }
+
+    fn executable(&self) -> &'static str {
+        self.metadata().executable
+    }
     fn support(&self, capability: Capability) -> Support;
 
     /// Prepares a freshly created profile directory.
@@ -599,19 +606,17 @@ impl Registry {
 
 /// Entry point of `angelos agent hook <provider>`. Hooks must never disturb the
 /// CLI that runs them, so failures are logged and swallowed.
-pub fn run_hook(provider: Option<String>) -> io::Result<()> {
+pub(crate) fn run_hook(provider: Option<String>) {
     let result = provider
         .map(ProviderId::new)
         .ok_or_else(|| io::Error::other("Informe o provedor do hook."))
-        .and_then(|id| Ok(registry().resolve(&id)?.clone()))
-        .and_then(|adapter| adapter.handle_hook(&mut io::stdin()));
+        .and_then(|id| registry().resolve(&id)?.handle_hook(&mut io::stdin()));
     if let Err(error) = result {
         crate::diagnostics::event(
             "provider.hook.failed",
             serde_json::json!({"error_kind": format!("{:?}", error.kind())}),
         );
     }
-    Ok(())
 }
 
 /// Instructions that teach an agent how to use the Angelos MCP tools.
@@ -625,7 +630,8 @@ pub fn registry() -> &'static Registry {
 
 /// Provider title or the raw id for providers without an installed adapter.
 pub fn display_name(id: &ProviderId) -> String {
-    registry()
-        .resolve(id)
-        .map_or_else(|_| id.to_string(), |adapter| adapter.name().to_owned())
+    registry().resolve(id).map_or_else(
+        |_| id.to_string(),
+        |adapter| adapter.metadata().name.to_owned(),
+    )
 }

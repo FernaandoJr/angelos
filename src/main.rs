@@ -20,6 +20,8 @@ mod project_sessions;
 mod projects;
 mod provider;
 mod settings;
+#[cfg(test)]
+mod test_support;
 mod theme;
 mod theme_ai;
 mod theme_ai_ui;
@@ -66,7 +68,8 @@ fn main() -> io::Result<()> {
         }
         if args.peek().is_some_and(|arg| arg == "hook") {
             args.next();
-            return provider::run_hook(args.next().and_then(|id| id.into_string().ok()));
+            provider::run_hook(args.next().and_then(|id| id.into_string().ok()));
+            return Ok(());
         }
         #[cfg(windows)]
         attach_agent_console();

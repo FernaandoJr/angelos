@@ -349,7 +349,7 @@ pub(crate) fn tools() -> [Value; 2] {
     let hex = json!({"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"});
     let ui_colors: serde_json::Map<String, Value> = ColorToken::ALL
         .into_iter()
-        .map(|token| (json!(token).as_str().unwrap().to_owned(), hex.clone()))
+        .map(|token| (token.key().to_owned(), hex.clone()))
         .collect();
     [
         json!({"name":"get_theme_context","description":"Read the Angelos theme format, semantic colors, palette bases and an optional user design brief. Call before proposing or revising a theme.",
@@ -402,7 +402,7 @@ pub(crate) fn context(agent: &str, args: &Value) -> io::Result<Value> {
 }
 
 pub(crate) fn propose(agent: &str, args: &Value) -> io::Result<Value> {
-    let theme: ThemeFile = serde_json::from_value(args["theme"].clone())?;
+    let theme: ThemeFile = ThemeFile::deserialize(&args["theme"])?;
     let proposal = Store::open()?.propose(agent, request_id(args)?, theme)?;
     crate::diagnostics::event(
         "theme.proposal.received",
@@ -416,7 +416,7 @@ pub(crate) fn propose(agent: &str, args: &Value) -> io::Result<Value> {
 
 fn request_id(args: &Value) -> io::Result<Option<Uuid>> {
     args.get("request_id")
-        .map(|value| serde_json::from_value(value.clone()).map_err(io::Error::from))
+        .map(|value| Uuid::deserialize(value).map_err(io::Error::from))
         .transpose()
 }
 

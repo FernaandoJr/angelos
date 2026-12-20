@@ -133,11 +133,11 @@ pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &m
     });
 }
 
-// GPUI registers the caption buttons as native hit-test regions. Override
-// only their cursor so Windows still handles clicks, resizing, and Snap Layouts.
-//
-// Safety: Windows calls this on the owner thread with a live, subclassed HWND
-// and the original message parameters. No Rust pointer is passed as callback data.
+/// Overrides the caption cursor while Windows handles clicks, resizing, and Snap Layouts.
+///
+/// # Safety
+/// Windows must call this on the owner thread with a live, subclassed HWND
+/// and the original message parameters. The callback carries no Rust pointer.
 unsafe extern "system" fn caption_cursor(
     hwnd: HWND,
     message: u32,
