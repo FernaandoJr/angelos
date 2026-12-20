@@ -2,8 +2,10 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -551,14 +553,23 @@ impl Project {
     pub(crate) fn archive_candidates(&self, data: &Path) -> io::Result<Vec<ArchiveCandidate>> {
         // Only the final archive needs an exclusive lock during Git operations.
         let idle = ActivityGuard::exclusive(self.open_activity_lock(data)?).is_ok();
-        let repo = self.repository()?;
-        self.map_visible_checkouts(data, repo.checkouts()?, |row, managed| {
+        let repo = self.validate_repository(Repository::discover_for_preview(&self.primary_checkout)?)?;
+        let worktree_admin = repo.common_dir.join("worktrees");
+        let rows = self.map_visible_checkouts(data, repo.checkouts()?, |row, managed| {
+            (row, managed.map(|result| result.cloned()))
+        })?;
+        let check = |(row, managed): (Checkout, Option<io::Result<ManagedCheckout>>)| {
             let result = match managed {
                 None => Err(crate::i18n::io_message(io::ErrorKind::Other, "primaryCheckoutPreserved")),
                 Some(_) if !idle => Err(crate::i18n::io_message(io::ErrorKind::Other, "projectActivityInProgress")),
-                Some(record) => record.and_then(|record| {
-                    Self::verify_archive_target(&repo, &row, record)?.verify_clean_for_archive()?;
-                    let mut preview = record.clone();
+                Some(record) => record.and_then(|mut preview| {
+                    Self::validate_archive_row(&row, &preview)?;
+                    Repository::inspect_archive_preview(
+                        &row.path,
+                        |git_dir| git_dir.parent() == Some(worktree_admin.as_path())
+                            && Self::archive_marker_matches(git_dir, &preview).unwrap_or(false),
+                        |link| Self::validate_archive_identity(&repo, link, &preview),
+                    )?;
                     preview.head = row.head.clone();
                     Ok(preview)
                 }),
@@ -573,7 +584,18 @@ impl Project {
                     Err(error) => ArchiveStatus::Blocked(error.into()),
                 },
             }
-        })
+        };
+        if idle && rows.iter().filter(|(_, record)| matches!(record, Some(Ok(_)))).take(2).count() == 2 {
+            static WORKERS: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+            let workers = WORKERS.get_or_init(|| {
+                let workers = std::thread::available_parallelism().map_or(4, |count| count.get().min(12));
+                rayon::ThreadPoolBuilder::new().num_threads(workers).build().ok()
+            });
+            if let Some(pool) = workers {
+                return Ok(pool.install(|| rows.into_par_iter().map(check).collect()));
+            }
+        }
+        Ok(rows.into_iter().map(check).collect())
     }
 
     pub(crate) fn archive_batch(&self, data: &Path, rows: &mut [ArchiveCandidate]) {
@@ -611,6 +633,13 @@ impl Project {
         row: &Checkout,
         record: &ManagedCheckout,
     ) -> io::Result<Repository> {
+        Self::validate_archive_row(row, record)?;
+        let link = Repository::discover(&row.path)?;
+        Self::validate_archive_identity(repo, &link, record)?;
+        Ok(link)
+    }
+
+    fn validate_archive_row(row: &Checkout, record: &ManagedCheckout) -> io::Result<()> {
         if row.bare
             || row.locked
             || row.prunable
@@ -619,15 +648,26 @@ impl Project {
         {
             return Err(crate::i18n::io_message(io::ErrorKind::Other, "checkoutLockedOrChanged"));
         }
-        let link = Repository::discover(&row.path)?;
+        Ok(())
+    }
+
+    fn validate_archive_identity(
+        repo: &Repository,
+        link: &Repository,
+        record: &ManagedCheckout,
+    ) -> io::Result<()> {
         if link.root != record.path
             || link.common_dir != repo.common_dir
             || link.git_dir == repo.git_dir
-            || fs::read_to_string(link.git_dir.join("angelos-workspace"))? != record.id.to_string()
+            || !Self::archive_marker_matches(&link.git_dir, record)?
         {
             return Err(crate::i18n::io_message(io::ErrorKind::Other, "checkoutIdentityChanged"));
         }
-        Ok(link)
+        Ok(())
+    }
+
+    fn archive_marker_matches(git_dir: &Path, record: &ManagedCheckout) -> io::Result<bool> {
+        Ok(fs::read_to_string(git_dir.join("angelos-workspace"))? == record.id.to_string())
     }
 
     pub(crate) fn archive_checkout(
@@ -808,7 +848,10 @@ impl Project {
     }
 
     fn repository(&self) -> io::Result<Repository> {
-        let repo = Repository::discover(&self.primary_checkout)?;
+        self.validate_repository(Repository::discover(&self.primary_checkout)?)
+    }
+
+    fn validate_repository(&self, repo: Repository) -> io::Result<Repository> {
         if repo.common_dir != self.common_dir
             || (self.repository_id.is_some() && repository_id(&repo)? != self.repository_id)
         {

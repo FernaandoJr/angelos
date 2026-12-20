@@ -513,7 +513,112 @@ fn read_diff(
     Ok((String::from_utf8_lossy(&output).into_owned(), truncated))
 }
 
+const ARCHIVE_STATUS: &[&str] = &[
+    "--no-optional-locks",
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--ignored=matching",
+    "--ignore-submodules=none",
+];
+
+fn verify_archive_status(output: &[u8]) -> io::Result<()> {
+    if output.is_empty() {
+        Ok(())
+    } else {
+        Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutDirty"))
+    }
+}
+
 impl Repository {
+    pub(crate) fn discover_for_preview(path: &Path) -> io::Result<Self> {
+        let output = run(
+            path,
+            &["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir", "--absolute-git-dir"],
+        )?;
+        let mut paths = output.strip_suffix(b"\n").ok_or_else(invalid_output)?
+            .split(|&byte| byte == b'\n');
+        let (Some(root), Some(common_dir), Some(git_dir), None) =
+            (paths.next(), paths.next(), paths.next(), paths.next())
+        else {
+            // A path can itself contain a newline. Read each result separately.
+            return Self::discover(path);
+        };
+        Ok(Self {
+            root: native_path(root)?.canonicalize()?,
+            common_dir: native_path(common_dir)?.canonicalize()?,
+            git_dir: native_path(git_dir)?.canonicalize()?,
+        })
+    }
+
+    pub(crate) fn inspect_archive_preview(
+        path: &Path,
+        preflight: impl Fn(&Path) -> bool,
+        verify_identity: impl Fn(&Self) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if std::env::var_os("GIT_TRACE_SETUP").is_none()
+            && let Some(git_dir) = Self::linked_git_dir(path)
+            && preflight(&git_dir)
+        {
+            let output = command(path, ARCHIVE_STATUS)
+                .env("GIT_TRACE_SETUP", "1")
+                .output()?;
+            if output.status.success()
+                && let Some(repo) = Self::from_status_setup(&output.stderr)
+                && repo.git_dir == git_dir
+                && verify_identity(&repo).is_ok()
+            {
+                repo.verify_no_pending_archive_operation()?;
+                return verify_archive_status(&output.stdout);
+            }
+        }
+
+        let repo = Self::discover_for_preview(path)?;
+        verify_identity(&repo)?;
+        repo.verify_clean_for_archive()
+    }
+
+    fn linked_git_dir(path: &Path) -> Option<PathBuf> {
+        let gitfile_path = path.join(".git");
+        if !gitfile_path.is_file() {
+            return None;
+        }
+        let entry = std::fs::File::open(gitfile_path).ok()?;
+        let mut gitfile = Vec::new();
+        entry.take(16_385).read_to_end(&mut gitfile).ok()?;
+        if gitfile.len() > 16_384 {
+            return None;
+        }
+        let target = gitfile.strip_prefix(b"gitdir: ")?;
+        let target = target.strip_suffix(b"\n").unwrap_or(target);
+        let target = target.strip_suffix(b"\r").unwrap_or(target);
+        path.join(native_path(target).ok()?).canonicalize().ok()
+    }
+
+    fn from_status_setup(trace: &[u8]) -> Option<Self> {
+        // The trace format is diagnostic. Use it only when the start of stderr
+        // matches a complete setup from the Git process that ran status.
+        let mut lines = trace.split(|&byte| byte == b'\n');
+        let mut field = |label: &[u8]| {
+            let line = lines.next()?;
+            let (_, data) = line.split_at(line.windows(7).position(|part| part == b"setup: ")? + 7);
+            native_path(data.strip_prefix(label)?).ok()
+        };
+        let git_dir = field(b"git_dir: ")?;
+        let common_dir = field(b"git_common_dir: ")?;
+        let root = field(b"worktree: ")?;
+        let cwd = field(b"cwd: ")?;
+        if !root.is_absolute() || !cwd.is_absolute() || root != cwd || field(b"prefix: ")?.as_os_str() != "(null)" {
+            return None;
+        }
+        Some(Self {
+            root: root.canonicalize().ok()?,
+            common_dir: cwd.join(common_dir).canonicalize().ok()?,
+            git_dir: cwd.join(git_dir).canonicalize().ok()?,
+        })
+    }
+
     pub(crate) fn discover(path: &Path) -> io::Result<Self> {
         Ok(Self {
             root: discover_path(path, "--show-toplevel")?,
@@ -530,24 +635,13 @@ impl Repository {
     }
 
     pub(crate) fn verify_clean_for_archive(&self) -> io::Result<()> {
+        self.verify_no_pending_archive_operation()?;
+        verify_archive_status(&run(&self.root, ARCHIVE_STATUS)?)
+    }
+
+    fn verify_no_pending_archive_operation(&self) -> io::Result<()> {
         if pending_operation(&self.git_dir)?.is_some() {
             return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitOperationPending"));
-        }
-        if !run(
-            &self.root,
-            &[
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--ignored=matching",
-                "--ignore-submodules=none",
-            ],
-        )?
-        .is_empty()
-        {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutDirty"));
         }
         Ok(())
     }

@@ -144,3 +144,20 @@ Windows x64, Intel Core i5-10400F, Rust 1.100.1, Cargo test profile. Median over
 - [x] Preserve the confirmation path and its fresh checks.
 - [x] Record the optimized timing using the same fixture and build profile.
 - [x] Run the locked test suites on Windows (159 passed, 14 ignored) and Linux under WSL (160 passed, 13 ignored). The batch regression verifies that the primary checkout, an external worktree, and a managed worktree changed after review are preserved while a clean managed worktree is archived.
+
+### Reducing Git process overhead
+
+Second baseline: `893f840`. The initial implementation did three separate Git discovery commands and one status command per managed worktree. Grouping discovery queries with [Git rev-parse](https://git-scm.com/docs/git-rev-parse) and running read-only previews on eight dedicated workers reduced the same Windows fixture to a 1.18 s median. A separate process probe showed diminishing returns above 12 workers and confirmed additional startup overhead from the [Git for Windows launcher](https://gitforwindows.org/git-wrapper.html). The app keeps the Git selected by the user's environment, including its configuration and launcher.
+
+The fast path checks the linked worktree's Git file and Angelos marker before starting [Git status](https://git-scm.com/docs/git-status). It takes repository paths from the same process's [setup trace](https://git-scm.com/book/en/v2/Git-Internals-Environment-Variables) only when the diagnostic fields are complete and match the expected repository and worktree. With unsupported or ambiguous trace output, a missing marker, or user-configured setup tracing, it uses explicit Git discovery and status. Both paths check for pending Git operations and use the same porcelain options, including ignored files and submodules. The final destructive archive continues to discover and revalidate the worktree under locks using its separate checks.
+
+The read-only work runs in the existing background task and uses one shared pool capped at 12 and at the available parallelism. The locked Rayon version was already in the dependency graph. Results keep the original Git order.
+
+Windows x64, Intel Core i5-10400F, Git for Windows 2.55.0, Rust 1.100.1, Cargo test profile. On the same 24-worktree fixture the final samples were 511.3, 517.8, and 509.3 ms. The **511.3 ms median** is **10.7× faster** than the 5.46 s second baseline. The measurement covers advisory preview with clean worktrees. It excludes destructive execution and gives no estimate for repositories with a large tracked file tree or large submodules.
+
+Rust Skills applied: `perf-profile-first` for subprocess measurements, `async-spawn-blocking` for keeping Git off the desktop executor, and `proj-dependency-cooldown` for using the existing locked Rayon version.
+
+- [x] Compare grouped Git calls and different levels of concurrency.
+- [x] Keep Git's authoritative status checks and explicit-discovery fallback.
+- [x] Measure the final guarded fast path against the 24-worktree baseline.
+- [x] Verify the locked app suites on Windows (160 passed, 14 ignored) and Linux under WSL (162 passed, 13 ignored). Separately exercise batch review and confirmation on Linux with `GIT_TRACE_SETUP=0` to force the explicit-discovery fallback.

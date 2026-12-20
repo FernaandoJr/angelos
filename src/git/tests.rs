@@ -110,6 +110,30 @@ fn benchmark_archive_preview() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn preview_discovery_preserves_newlines_in_checkout_paths() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let project = fixture_project(fixture.path())?;
+    let linked = fixture.path().join("linked\ncheckout");
+    run(
+        &project.primary_checkout,
+        &[OsStr::new("worktree"), OsStr::new("add"), OsStr::new("--detach"), linked.as_os_str()],
+    )?;
+    assert_eq!(Repository::discover_for_preview(&linked)?, Repository::discover(&linked)?);
+    Ok(())
+}
+
+#[test]
+fn archive_preview_rejects_incomplete_status_setup_traces() {
+    for trace in [
+        b"warning: unable to open configuration\n".as_slice(),
+        b"trace.c:316 setup: git_dir: .git\ntrace.c:317 setup: git_common_dir: .git\n",
+    ] {
+        assert!(Repository::from_status_setup(trace).is_none());
+    }
+}
+
 fn fixture_project(root: &Path) -> io::Result<crate::projects::Project> {
     let repo = root.join("repository");
     std::fs::create_dir(&repo)?;
@@ -520,14 +544,24 @@ fn batch_archive_revalidates_each_workspace_after_review() -> io::Result<()> {
     let project = crate::projects::register_in(&data, &repo)?;
     project.create_checkout_in(&data, "keep", Some("HEAD"), Some("keep"))?;
     project.create_checkout_in(&data, "archive", Some("HEAD"), Some("archive"))?;
+    let ignored = project.create_checkout_in(&data, "ignored", Some("HEAD"), Some("ignored"))?;
+    let ignored = ignored.iter().find(|row| row.name.as_deref() == Some("ignored")).unwrap();
+    std::fs::write(ignored.path.join(".gitignore"), "local-only\n")?;
+    run(&ignored.path, &["add", ".gitignore"])?;
+    run(&ignored.path, &[
+        "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgSign=false", "commit", "-qm", "Ignore local file",
+    ])?;
+    std::fs::write(ignored.path.join("local-only"), "preserve")?;
     let external = root.join("external");
     run(
         &repo,
         &[OsStr::new("worktree"), OsStr::new("add"), OsStr::new("--detach"), external.as_os_str()],
     )?;
     let mut rows = project.archive_candidates(&data)?;
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     assert!(matches!(rows[0].status, ArchiveStatus::Blocked(_)));
+    assert!(rows.iter().any(|row| row.title == "ignored" && matches!(row.status, ArchiveStatus::Blocked(_))));
     let external = external.canonicalize()?;
     assert!(rows.iter().any(|row| {
         row.path.canonicalize().is_ok_and(|path| path == external)
@@ -559,6 +593,7 @@ fn batch_archive_revalidates_each_workspace_after_review() -> io::Result<()> {
     );
     assert_eq!(std::fs::read_to_string(keep.join("late.txt"))?, "keep");
     assert!(external.is_dir());
+    assert_eq!(std::fs::read_to_string(ignored.path.join("local-only"))?, "preserve");
     assert_eq!(project.recovery_list(&data)?.len(), 1);
     Ok(())
 }
