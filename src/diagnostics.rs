@@ -194,8 +194,9 @@ mod tests {
 
     #[test]
     #[ignore = "timing comparison of diagnostic envelope encoding"]
-    fn benchmark_diagnostic_envelope() {
-        use std::{hint::black_box, time::Instant};
+    fn benchmark_diagnostic_envelope() -> std::io::Result<()> {
+        use crate::test_support::measure_samples;
+        use std::hint::black_box;
 
         let fields = json!({"profile":"fixture", "method":"item/agentMessage/delta", "bytes":256});
         let encode_old = || {
@@ -225,20 +226,15 @@ mod tests {
             serde_json::from_str::<Value>(&encode_old()).unwrap(),
             serde_json::from_slice::<Value>(&encode_new()).unwrap(),
         );
-        for _ in 0..3 {
-            let start = Instant::now();
-            for _ in 0..10_000 {
-                black_box(encode_old());
-            }
-            let old = start.elapsed();
-            let start = Instant::now();
-            for _ in 0..10_000 {
-                black_box(encode_new());
-            }
-            println!(
-                "10,000 diagnostic envelopes: {old:?} -> {:?}",
-                start.elapsed()
-            );
-        }
+        let old = measure_samples::<10_000>(|| {
+            drop(black_box(encode_old()));
+            Ok(())
+        })?;
+        let new = measure_samples::<10_000>(|| {
+            drop(black_box(encode_new()));
+            Ok(())
+        })?;
+        println!("Diagnostics envelope median/p95: {old:?} -> {new:?}");
+        Ok(())
     }
 }
