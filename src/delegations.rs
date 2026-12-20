@@ -15,15 +15,9 @@ use std::{
 #[derive(Default)]
 pub(crate) struct Delegation {
     pub(crate) trace: String,
-    pub(crate) sender: Option<String>,
     pub(crate) recipient: Option<String>,
-    pub(crate) profile: Option<String>,
-    pub(crate) thread: Option<String>,
-    pub(crate) turn: Option<String>,
-    pub(crate) elapsed_ms: Option<u64>,
-    pub(crate) status: Option<String>,
     pub(crate) outcome: Option<bool>,
-    pub(crate) queued: bool,
+    resolved_profile: bool,
     updated: u64,
     finished: Option<u64>,
 }
@@ -36,7 +30,7 @@ struct Event {
     fields: serde_json::Value,
 }
 
-fn load_since(since: Option<std::time::SystemTime>) -> io::Result<Vec<Delegation>> {
+fn load_since(since: std::time::SystemTime) -> io::Result<Vec<Delegation>> {
     let directory = crate::diagnostics::directory()?;
     let files = match fs::read_dir(&directory) {
         Ok(files) => files,
@@ -54,9 +48,7 @@ fn load_since(since: Option<std::time::SystemTime>) -> io::Result<Vec<Delegation
         {
             continue;
         }
-        if let Some(since) = since
-            && file.metadata()?.modified()? < since
-        {
+        if file.metadata()?.modified()? < since {
             continue;
         }
         read_events(&file.path(), &mut records)?;
@@ -98,52 +90,13 @@ fn project(mut events: Vec<Event>) -> Vec<Delegation> {
         let text = |key: &str| fields[key].as_str().map(str::to_owned);
         entry.updated = event.unix_ms;
         match event.event.as_str() {
-            "mcp.request" => {
-                entry.sender = text("sender");
-                entry.recipient = text("recipient");
-            }
+            "mcp.request" => entry.recipient = text("recipient"),
             "delegation.resolve" | "delegation.route" => {
-                entry.profile = text("profile").or(entry.profile.take());
-                entry.thread = text("thread").or(entry.thread.take());
+                entry.resolved_profile |= fields["profile"].is_string();
             }
-            "delegation.accepted" => {
-                entry.thread = text("thread").or(entry.thread.take());
-                entry.turn = text("turn");
-                entry.queued = false;
-            }
-            "delegation.completed" => entry.status = Some("Turno concluído".into()),
-            "delegation.failed" => {
-                entry.status = Some(
-                    if fields["status"] == "interrupted" {
-                        "Turno interrompido"
-                    } else {
-                        "Turno falhou"
-                    }
-                    .into(),
-                );
-            }
-            "delegation.queued" => entry.queued = true,
-            "delegation.cancelled" => {
-                entry.queued = false;
-                entry.status = Some("Cancelada antes do envio".into());
-            }
-            "delegation.queue_aborted" => {
-                entry.queued = false;
-                entry.status = Some(
-                    if fields["reason"] == "conversation_changed" {
-                        "Conversa de destino mudou"
-                    } else {
-                        "Tempo de fila esgotado"
-                    }
-                    .into(),
-                );
-            }
-            "delegation.blocked" => entry.status = Some("Destino ocupado".into()),
             "mcp.result" => {
-                entry.queued = false;
                 entry.outcome = fields["ok"].as_bool();
                 entry.finished = entry.outcome.map(|_| event.unix_ms);
-                entry.elapsed_ms = fields["elapsed_ms"].as_u64();
             }
             _ => {}
         }
@@ -151,7 +104,7 @@ fn project(mut events: Vec<Event>) -> Vec<Delegation> {
     let mut result: Vec<_> = calls
         .into_iter()
         .filter_map(|(trace, mut entry)| {
-            if entry.recipient.is_none() && entry.profile.is_none() {
+            if entry.recipient.is_none() && !entry.resolved_profile {
                 return None;
             }
             entry.trace = trace;
@@ -159,7 +112,6 @@ fn project(mut events: Vec<Event>) -> Vec<Delegation> {
         })
         .collect();
     result.sort_by_key(|entry| std::cmp::Reverse(entry.updated));
-    result.truncate(100);
     result
 }
 
@@ -190,10 +142,17 @@ impl NotificationCursor {
             .unwrap_or_default()
             .as_millis() as u64;
         self.seen.retain(|_, finished| *finished >= min);
-        let mut rows = load_since(Some(since))?;
-        rows.retain(|row| self.accept(row, min));
-        rows.reverse();
-        Ok(rows)
+        Ok(self.take_ready(load_since(since)?, min))
+    }
+
+    fn take_ready(&mut self, rows: Vec<Delegation>, min: u64) -> Vec<Delegation> {
+        let mut ready: Vec<_> = rows
+            .into_iter()
+            .filter(|row| self.accept(row, min))
+            .take(100)
+            .collect();
+        ready.reverse();
+        ready
     }
 
     fn accept(&mut self, row: &Delegation, min: u64) -> bool {
@@ -225,6 +184,30 @@ mod tests {
         row.finished = Some(11);
         assert!(cursor.accept(&row, 10));
         assert!(!cursor.accept(&row, 10));
+    }
+
+    #[test]
+    fn incomplete_calls_do_not_take_notification_slots() {
+        let mut cursor = super::NotificationCursor::default();
+        let rows = || {
+            (0..100)
+                .map(|id| super::Delegation {
+                    trace: id.to_string(),
+                    ..Default::default()
+                })
+                .chain([super::Delegation {
+                    trace: "finished".into(),
+                    finished: Some(11),
+                    outcome: Some(false),
+                    ..Default::default()
+                }])
+                .collect()
+        };
+        let ready = cursor.take_ready(rows(), 10);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].trace, "finished");
+        assert_eq!(ready[0].outcome, Some(false));
+        assert!(cursor.take_ready(rows(), 10).is_empty());
     }
 
     #[test]
@@ -266,9 +249,7 @@ mod tests {
         .collect();
         let calls = project(rows);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].profile.as_deref(), Some("beta"));
-        assert_eq!(calls[0].thread.as_deref(), Some("thread-a"));
-        assert_eq!(calls[0].turn.as_deref(), Some("turn-a"));
+        assert_eq!(calls[0].recipient.as_deref(), Some("Beta"));
         assert_eq!(calls[0].outcome, Some(true));
     }
 }
