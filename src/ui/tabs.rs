@@ -117,7 +117,7 @@ impl Workspace {
                     );
                 Some(
                     div().occlude().flex_shrink_0().child(
-                        ListItem::new((ElementId::from("select-tab"), id.clone()))
+                        ListItem::new((ElementId::from("select-tab"), id))
                             .group(TAB_GROUP)
                             .accessibility_label(name.clone())
                             .when(truncated, |item| {

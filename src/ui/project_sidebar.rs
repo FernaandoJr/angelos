@@ -207,12 +207,12 @@ impl Workspace {
                         }
                     }))
                     .child({
-                        let controls = target.clone();
-                        let disclosure = disclosure_project.clone();
+                        let controls = target;
+                        let disclosure = disclosure_project;
                         let settings = menu_project.clone();
                         let menu_target = controls.clone();
                         let membership_target = controls.clone();
-                        let project_name = menu_project.name.clone();
+                        let project_name = menu_project.name;
                         div()
                             .id(SharedString::from(format!("project-actions-{id}")))
                             .flex()

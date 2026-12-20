@@ -104,7 +104,7 @@ impl Workspace {
             return;
         };
         self.settings_page = Some(crate::settings::SettingsPage::Providers);
-        self.set_expanded_provider_account(Some(id.clone()), window, cx);
+        self.set_expanded_provider_account(Some(id), window, cx);
         self.settings_search
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.adding_provider = None;
