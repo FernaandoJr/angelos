@@ -757,9 +757,11 @@ fn read_conversation_titles(index: &Path) -> io::Result<HashMap<String, String>>
 
 pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Vec<Conversation>> {
     let checkout = checkout.map(Path::canonicalize).transpose()?;
+    let mut checkout_matches = HashMap::new();
     let titles = read_conversation_titles(&home.join("session_index.jsonl"))?;
     let mut directories = vec![home.join("sessions")];
     let mut conversations = Vec::new();
+    let mut header = String::new();
     while let Some(directory) = directories.pop() {
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
@@ -781,20 +783,15 @@ pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Ve
             {
                 continue;
             }
-            let file = fs::File::open(entry.path())?;
-            let Some(line) = io::BufReader::new(file).lines().next().transpose()? else {
+            header.clear();
+            let mut file = io::BufReader::new(fs::File::open(entry.path())?);
+            if file.read_line(&mut header)? == 0 {
                 continue;
-            };
-            let Ok(row) = serde_json::from_str::<Value>(&line) else {
+            }
+            let Ok(row) = serde_json::from_str::<Value>(&header) else {
                 continue;
             };
             let metadata = &row["payload"];
-            if checkout
-                .as_deref()
-                .is_some_and(|path| !thread_in_checkout(metadata, path))
-            {
-                continue;
-            }
             let (Some(id), Some(timestamp)) =
                 (metadata["id"].as_str(), metadata["timestamp"].as_str())
             else {
@@ -802,6 +799,22 @@ pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Ve
             };
             if row["type"] != "session_meta" || metadata["source"].get("subagent").is_some() {
                 continue;
+            }
+            if let Some(checkout) = checkout.as_deref() {
+                let Some(recorded) = metadata["cwd"].as_str() else {
+                    continue;
+                };
+                let matches = match checkout_matches.get(recorded) {
+                    Some(&matches) => matches,
+                    None => {
+                        let matches = thread_in_checkout(metadata, checkout);
+                        checkout_matches.insert(recorded.to_owned(), matches);
+                        matches
+                    }
+                };
+                if !matches {
+                    continue;
+                }
             }
             conversations.push((
                 timestamp.to_owned(),
@@ -1805,19 +1818,31 @@ fn history_is_filtered_by_checkout() -> io::Result<()> {
     for path in [&sessions, &first, &second] {
         fs::create_dir(path)?;
     }
-    for (id, cwd) in [("one", &first), ("two", &second)] {
+    let alternate_first = first.join("..").join("first");
+    let missing = data.path().join("deleted");
+    for (id, cwd, day) in [
+        ("one", &first, "01"),
+        ("two", &second, "01"),
+        ("alias", &alternate_first, "02"),
+        ("missing", &missing, "03"),
+    ] {
         fs::write(
             sessions.join(format!("rollout-{id}.jsonl")),
             json!({
                 "type": "session_meta",
-                "payload": {"id": id, "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z"}
+                "payload": {"id": id, "cwd": cwd, "timestamp": format!("2026-01-{day}T00:00:00Z")}
             })
             .to_string(),
         )?;
     }
     let history = list_conversations(data.path(), Some(&first))?;
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].id, "one");
-    assert_eq!(list_conversations(data.path(), None)?.len(), 2);
+    assert_eq!(
+        history
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        ["alias", "one"]
+    );
+    assert_eq!(list_conversations(data.path(), None)?.len(), 4);
     Ok(())
 }
