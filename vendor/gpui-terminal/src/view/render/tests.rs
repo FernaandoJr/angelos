@@ -19,12 +19,54 @@ fn benchmark_terminal_row_preparation() {
     }
     let mut style = TerminalStyle::new("monospace", px(13.));
     style.ensure_text_contrast = true;
-    for _ in 0..3 {
-        let started = Instant::now();
-        for _ in 0..400 {
-            black_box(super::rows(black_box(&grid), true, &style.palette, None, None, None, &style));
-        }
-        println!("400 terminal frames of spans: {:?}", started.elapsed());
+    let grid = parking_lot::Mutex::new(grid);
+    for concurrent in [false, true] {
+        use std::sync::{Barrier, atomic::{AtomicBool, Ordering}};
+        let done = AtomicBool::new(false);
+        let ready = Barrier::new(2);
+        std::thread::scope(|scope| {
+            let parser = concurrent.then(|| scope.spawn(|| {
+                let mut waits = Vec::new();
+                ready.wait();
+                while !done.load(Ordering::Relaxed) {
+                    let started = Instant::now();
+                    let mut grid = grid.lock();
+                    waits.push(started.elapsed());
+                    grid.feed(b"\x1b[34;47minfo\x1b[0m local fixture\r\n");
+                    drop(grid);
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                waits
+            }));
+            if concurrent {
+                ready.wait();
+            }
+            let mut waits = Vec::with_capacity(400);
+            let mut preparation = Vec::with_capacity(400);
+            let mut spans = 0;
+            for _ in 0..400 {
+                let started = Instant::now();
+                let grid = grid.lock();
+                waits.push(started.elapsed());
+                let started = Instant::now();
+                let frame = black_box(super::rows(&grid, true, &style.palette, None, None, None, &style));
+                let elapsed = started.elapsed();
+                drop(grid);
+                preparation.push(elapsed);
+                spans += frame.iter().map(Vec::len).sum::<usize>();
+            }
+            done.store(true, Ordering::Relaxed);
+            fn timings(mut samples: Vec<std::time::Duration>) -> Option<(std::time::Duration, std::time::Duration)> {
+                if samples.is_empty() {
+                    return None;
+                }
+                samples.sort_unstable();
+                Some((samples[samples.len() / 2], samples[(samples.len() * 95).div_ceil(100) - 1]))
+            }
+            let parser_wait = parser.and_then(|task| timings(task.join().unwrap()));
+            println!("parser={concurrent}: spans={spans}, render wait {:?}, render under lock {:?}, parser wait {parser_wait:?}",
+                timings(waits), timings(preparation));
+        });
     }
 }
 
