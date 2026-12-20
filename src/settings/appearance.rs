@@ -80,7 +80,7 @@ impl Workspace {
         }
         let previous_name = std::mem::replace(&mut self.layout.local_profile_name, name);
         let previous_email = std::mem::replace(&mut self.layout.local_profile_email, email);
-        self.local_profile_error = match crate::accounts::save_workspace(&self.layout) {
+        self.local_profile_error = match self.save_workspace_layout() {
             Ok(()) => None,
             Err(error) => {
                 self.layout.local_profile_name = previous_name;

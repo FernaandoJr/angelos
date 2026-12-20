@@ -3,6 +3,7 @@ mod archive;
 mod checkout_terminal;
 mod codex_sign_in;
 mod git_panel;
+mod navigation_save;
 mod profile_settings;
 mod project_chat_launch;
 mod project_preferences;
@@ -139,16 +140,7 @@ pub(crate) struct Workspace {
     pub(crate) clone_inputs: [Entity<InputState>; 2],
     pub(crate) clone_in_progress: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub(crate) selected_project: Option<Uuid>,
-    pub(crate) git_preview: Option<(
-        Uuid,
-        crate::projects::Project,
-        PathBuf,
-        Option<Result<crate::git::Changes, crate::i18n::UiError>>,
-    )>,
-    pub(crate) git_mutating: bool,
-    pub(crate) git_panel_open: bool,
-    pub(crate) git_diff_file: Option<PathBuf>,
-    pub(crate) git_commit_message: Entity<InputState>,
+    pub(crate) git_panel: git_panel::GitPanelState,
     pub(crate) projects: Vec<crate::projects::Project>,
     pub(crate) project_agents: std::collections::HashMap<Uuid, AgentState>,
     project_chat_paths: std::collections::HashMap<Uuid, PathBuf>,
@@ -212,10 +204,13 @@ pub(crate) struct Workspace {
     pub(crate) usage_provider: Option<crate::provider::ProviderId>,
     usage_poll_running: bool,
     usage_manual: Option<UsageRefresh>,
+    usage_wake: Option<futures_channel::oneshot::Sender<()>>,
     pub(crate) usage_now: u64,
     pub(crate) rotation_attempts: std::collections::HashMap<Uuid, (AccountId, u64)>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) layout: WorkspaceState,
+    navigation_writes: std::sync::Arc<navigation_save::NavigationWrites>,
+    navigation_save_task: Option<Task<()>>,
     pub(crate) theme_inbox: crate::theme_ai::Inbox,
     pub(crate) loading_theme_request: Option<uuid::Uuid>,
     pub(crate) tabs: Vec<Tab>,
@@ -400,13 +395,13 @@ impl Workspace {
                 project_agent: None,
                 archive_counts: Default::default(),
                 scan_task: None,
-                git_preview: None,
-                git_mutating: false,
-                git_panel_open: layout
-                    .git_panel_open
-                    .unwrap_or(layout.selected_checkout.is_some()),
-                git_diff_file: None,
-                git_commit_message,
+                git_panel: git_panel::GitPanelState {
+                    preview: None,
+                    mutating: false,
+                    open: layout.git_panel_open.unwrap_or(layout.selected_checkout.is_some()),
+                    diff_file: None,
+                    commit_message: git_commit_message,
+                },
                 worktree_branch,
                 worktree_name,
                 worktree_base,
@@ -460,11 +455,14 @@ impl Workspace {
                 usage_provider: None,
                 usage_poll_running: false,
                 usage_manual: None,
+                usage_wake: None,
                 usage_now: usage::now(),
                 rotation_attempts: Default::default(),
                 narrow_sidebar_open: false,
                 accounts,
                 layout,
+                navigation_writes: Default::default(),
+                navigation_save_task: None,
                 tabs,
                 tab_history: active.iter().cloned().collect(),
                 tab_history_cursor: 0,
@@ -580,7 +578,7 @@ impl Workspace {
                 .cloned()
             {
                 this.refresh_project(project.clone(), window, cx);
-                if this.git_panel_open
+                if this.git_panel.open
                     && let Some(path) = this.layout.selected_checkout.clone()
                 {
                     let path = project.current_checkout(&path).to_owned();
@@ -809,10 +807,11 @@ impl Workspace {
                 let (next, observations) = cx.background_spawn(async move {
                     let mut next = std::collections::HashMap::new();
                     let mut observations = Vec::with_capacity(sources.len());
+                    let mut indexes = live::ConversationTitleIndexes::default();
                     for (project, chat, entity, title_source, identity) in sources {
                         let mut title: live::ConversationTitle = cached.remove(&entity).unwrap_or_default();
                         if let Some(source) = title_source {
-                            let _ = source.refresh(&mut title);
+                            let _ = source.refresh(&mut title, &mut indexes);
                         }
                         let thread = identity.and_then(|source| source.read().ok().flatten());
                         observations.push((project, chat, entity, title.title.clone(), thread));
@@ -919,10 +918,10 @@ impl Workspace {
                     .timer(std::time::Duration::from_millis(700))
                     .await;
                 let Ok(scan) = this.update_in(cx, |this, window, cx| {
-                    if this.git_mutating || !this.git_panel_open {
+                    if this.git_panel.mutating || !this.git_panel.open {
                         return None;
                     }
-                    let (id, project, path, Some(_)) = this.git_preview.as_ref()? else {
+                    let git_panel::GitPreview { request, project, path, result: Some(_) } = this.git_panel.preview.as_ref()? else {
                         return None;
                     };
                     let stamp = this
@@ -943,10 +942,10 @@ impl Workspace {
                     // Keep the visible diff usable while checking for edits from external tools.
                     (last_scan.elapsed().as_secs() >= 10).then(|| {
                         (
-                            *id,
+                            *request,
                             project.clone(),
                             path.clone(),
-                            this.git_diff_file.clone(),
+                            this.git_panel.diff_file.clone(),
                         )
                     })
                 }) else {
@@ -967,15 +966,15 @@ impl Workspace {
                 last_scan = std::time::Instant::now();
                 if this
                     .update_in(cx, |this, _, cx| {
-                        if let Some((id, _, _, preview)) = &mut this.git_preview
-                            && *id == request
-                            && preview.as_ref() != Some(&result)
+                        if let Some(preview) = &mut this.git_panel.preview
+                            && preview.request == request
+                            && preview.result.as_ref() != Some(&result)
                         {
                             diagnostics::event(
                                 "projects.git.external_refresh",
                                 json!({"project": project_id, "ok": result.is_ok()}),
                             );
-                            *preview = Some(result);
+                            preview.result = Some(result);
                             cx.notify();
                         }
                     })
@@ -999,13 +998,13 @@ impl Workspace {
     }
 
     fn save_layout(&mut self) -> std::io::Result<()> {
-        self.layout.git_panel_open = Some(self.git_panel_open);
+        self.layout.git_panel_open = Some(self.git_panel.open);
         self.layout.selected_project = self.selected_project;
         if self.project_sessions.as_ref().is_some_and(|state| state.selected_project != self.selected_project) {
             let selected = self.selected_project;
             self.edit_project_sessions(|state| state.selected_project = selected);
         }
-        accounts::save_workspace(&self.layout)
+        self.save_workspace_layout()
     }
 
     pub(crate) fn activate(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1062,11 +1061,11 @@ impl Workspace {
         if let Tab::ProjectChat { project, chat } = &tab {
             self.selected_project = Some(*project);
             self.expanded_projects.insert(*project);
-            self.edit_project_sessions(|state| {
-                if let Some(session) = state.projects.get_mut(project) {
-                    session.open_chat(*chat);
-                }
-            });
+            if let Some(session) = self.project_sessions.as_mut()
+                .and_then(|state| state.projects.get_mut(project))
+            {
+                session.open_chat(*chat);
+            }
             if !self.project_agents.contains_key(chat) {
                 self.start_project_chat(*project, *chat, window, cx);
             }
@@ -1076,12 +1075,12 @@ impl Workspace {
         if let Tab::Terminal(id) = &tab
             && let Some(project) = self.selected_project
         {
-            self.edit_project_sessions(|state| {
+            if let Some(state) = self.project_sessions.as_mut() {
                 let session = state.projects.entry(project).or_default();
                 if session.tabs.iter().any(|tab| tab.id == *id) {
                     session.active_tab = Some(*id);
                 }
-            });
+            }
         }
         let terminal = self.main_terminal(&tab);
         if let Some(terminal) = terminal {
@@ -1089,7 +1088,7 @@ impl Workspace {
         } else {
             self.focus.focus(window, cx);
         }
-        self.persist(cx);
+        self.queue_navigation_save(window, cx);
     }
 
     fn tab_checkout(&self, tab: &Tab) -> Option<(Uuid, &std::path::Path)> {
@@ -1128,14 +1127,14 @@ impl Workspace {
         let binding = self.active.as_ref().and_then(|tab| self.tab_checkout(tab));
         if matches!(self.active, Some(Tab::ProjectChat { .. })) && binding.is_none() {
             self.layout.selected_checkout = None;
-            self.git_preview = None;
-            self.git_diff_file = None;
+            self.git_panel.preview = None;
+            self.git_panel.diff_file = None;
             return;
         }
         if self.active.is_none() {
             self.layout.selected_checkout = None;
-            self.git_preview = None;
-            self.git_diff_file = None;
+            self.git_panel.preview = None;
+            self.git_panel.diff_file = None;
             return;
         }
         let Some((project, path)) = binding.and_then(|(id, path)| {
@@ -1150,19 +1149,16 @@ impl Workspace {
         }) else {
             self.selected_project = None;
             self.layout.selected_checkout = None;
-            self.git_preview = None;
-            self.git_diff_file = None;
+            self.git_panel.preview = None;
+            self.git_panel.diff_file = None;
             return;
         };
         self.selected_project = Some(project.id);
         self.expanded_projects.insert(project.id);
-        if self.git_panel_open {
-            if !self
-                .git_preview
+        if self.git_panel.open {
+            if !self.git_panel.preview
                 .as_ref()
-                .is_some_and(|(_, current, current_path, _)| {
-                    current.id == project.id && *current_path == path
-                })
+                .is_some_and(|preview| preview.project.id == project.id && preview.path == path)
             {
                 self.inspect_checkout(project, path, window, cx);
             }
@@ -1473,7 +1469,7 @@ impl Workspace {
             return false;
         };
         edit(&mut next);
-        match crate::platform::data_dir().and_then(|data| next.save(&data)) {
+        match self.navigation_writes.commit_sessions(&next) {
             Ok(()) => {
                 self.project_sessions = Some(next);
                 true

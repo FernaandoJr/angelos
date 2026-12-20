@@ -134,6 +134,52 @@ fn archive_preview_rejects_incomplete_status_setup_traces() {
     }
 }
 
+#[test]
+fn archive_preview_matches_explicit_discovery_for_clean_and_dirty_worktrees() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let data = fixture.path().join("data");
+    let project = fixture_project(fixture.path())?;
+    let rows = project.create_checkout_in(&data, "parity", Some("HEAD"), None)?;
+    let path = &rows[1].path;
+    let expected = Repository::discover(path)?;
+    let check = |fast| {
+        Repository::inspect_archive_preview(
+            path,
+            |git_dir| fast && git_dir == expected.git_dir,
+            |repo| {
+                assert_eq!(repo, &expected);
+                Ok(())
+            },
+        )
+    };
+    check(true)?;
+    check(false)?;
+    std::fs::write(path.join("untracked"), "preserve")?;
+    let regular = check(false).unwrap_err();
+    let fast = check(true).unwrap_err();
+    assert_eq!(fast.kind(), regular.kind());
+    assert_eq!(fast.to_string(), regular.to_string());
+    std::fs::remove_file(path.join("untracked"))?;
+    let dependency = fixture.path().join("dependency");
+    std::fs::create_dir(&dependency)?;
+    let dependency = fixture_project(&dependency)?.primary_checkout;
+    let dependency = git_argument_path(&dependency);
+    run(path, &[
+        OsStr::new("-c"), OsStr::new("protocol.file.allow=always"),
+        OsStr::new("submodule"), OsStr::new("add"), OsStr::new("--"),
+        dependency.as_os_str(), OsStr::new("dependency"),
+    ])?;
+    run(path, &[
+        "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+        "-c", "commit.gpgSign=false", "commit", "-qm", "Add submodule",
+    ])?;
+    check(true)?;
+    check(false)?;
+    std::fs::write(path.join("dependency/new.txt"), "submodule change")?;
+    assert_eq!(check(true).unwrap_err().to_string(), check(false).unwrap_err().to_string());
+    Ok(())
+}
+
 fn fixture_project(root: &Path) -> io::Result<crate::projects::Project> {
     let repo = root.join("repository");
     std::fs::create_dir(&repo)?;

@@ -206,16 +206,25 @@ pub(crate) fn now() -> u64 {
 }
 
 pub(crate) fn read(home: &Path, thread: Option<&str>) -> ProfileUsage {
-    ProfileUsage {
-        identity: None,
-        limits: read_file(home, LIMIT_FILE),
-        tokens: thread
-            .and_then(|id| read_file::<BTreeMap<String, TokenUsage>>(home, TOKEN_FILE)?.remove(id)),
-        error: None,
+    let mut snapshot = ProfileUsage::default();
+    match read_file(home, LIMIT_FILE) {
+        Ok(limits) => snapshot.limits = limits,
+        Err(error) => snapshot.error = Some(format!("{LIMIT_FILE}: {error}")),
     }
+    if let Some(id) = thread {
+        match read_file::<BTreeMap<String, TokenUsage>>(home, TOKEN_FILE) {
+            Ok(entries) => snapshot.tokens = entries.and_then(|mut entries| entries.remove(id)),
+            Err(error) if snapshot.error.is_none() => {
+                snapshot.error = Some(format!("{TOKEN_FILE}: {error}"));
+            }
+            Err(_) => {}
+        }
+    }
+    snapshot
 }
 
 pub(crate) fn invalidate_limits(home: &Path) -> io::Result<()> {
+    let _guard = lock_snapshot(home, "angelos-rate-limits.lock")?;
     match fs::remove_file(home.join(LIMIT_FILE)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
@@ -226,9 +235,8 @@ pub(crate) fn refresh_for_rotation(home: &Path, refresh: impl FnOnce() -> io::Re
     let snapshot = home.join(LIMIT_FILE);
     let modified = || fs::metadata(&snapshot).and_then(|metadata| metadata.modified()).ok();
     let before = modified();
-    let lock = fs::OpenOptions::new().write(true).create(true).truncate(false)
-        .open(home.join("angelos-rotation-refresh.lock"))?;
-    lock.lock()?;
+    // If both locks are needed, acquire the refresh lock before the snapshot lock.
+    let _guard = lock_snapshot(home, "angelos-rotation-refresh.lock")?;
     if modified().is_some_and(|after| Some(after) != before)
         && read(home, None).limits.is_some_and(|limits| !limits.stale(now()))
     {
@@ -237,10 +245,22 @@ pub(crate) fn refresh_for_rotation(home: &Path, refresh: impl FnOnce() -> io::Re
     refresh()
 }
 
-fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> Option<T> {
-    fs::read(home.join(file))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> io::Result<Option<T>> {
+    match fs::read(home.join(file)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(io::Error::from),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn lock_snapshot(home: &Path, file: &str) -> io::Result<fs::File> {
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join(file))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 pub(crate) fn refresh_with(
@@ -250,7 +270,9 @@ pub(crate) fn refresh_with(
 ) -> io::Result<()> {
     if !manual
         && read_file::<Limits>(home, LIMIT_FILE)
-            .is_some_and(|value| now().saturating_sub(value.observed_at) < REFRESH_SECONDS)
+            .is_ok_and(|value| value.is_some_and(|value| {
+                now().saturating_sub(value.observed_at) < REFRESH_SECONDS
+            }))
     {
         return Ok(());
     }
@@ -278,14 +300,13 @@ pub(crate) fn save_limits(
     observation: LimitObservation,
     sparse: bool,
 ) -> io::Result<()> {
-    static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = SAVE.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = lock_snapshot(home, "angelos-rate-limits.lock")?;
     let LimitObservation {
         primary_id,
         mut pair,
         mut other_limits,
     } = observation;
-    let previous = read_file::<Limits>(home, LIMIT_FILE)
+    let previous = read_file::<Limits>(home, LIMIT_FILE)?
         .filter(|value| value.primary_limit_id.as_deref().unwrap_or("codex") == primary_id)
         .unwrap_or_default();
     let sampled_at = now();
@@ -372,13 +393,8 @@ pub(super) fn observe_codex(home: &Path, packet: &Value) {
 }
 
 pub(crate) fn save_tokens(home: &Path, id: &str, tokens: TokenUsage) -> io::Result<()> {
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(home.join("angelos-token-usage.lock"))?;
-    lock.lock()?;
-    let mut entries: BTreeMap<String, TokenUsage> = read_file(home, TOKEN_FILE).unwrap_or_default();
+    let _guard = lock_snapshot(home, "angelos-token-usage.lock")?;
+    let mut entries: BTreeMap<String, TokenUsage> = read_file(home, TOKEN_FILE)?.unwrap_or_default();
     entries.insert(id.to_owned(), tokens);
     accounts::write_atomic(&home.join(TOKEN_FILE), &serde_json::to_vec(&entries)?)
 }
@@ -426,6 +442,77 @@ fn decode_rollout_tokens(line: &[u8]) -> Option<TokenUsage> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quota_writer_child() -> io::Result<()> {
+        let Some(home) = std::env::var_os("ANGELOS_QUOTA_LOCK_TEST_HOME").map(std::path::PathBuf::from)
+        else {
+            return Ok(());
+        };
+        fs::write(home.join("writer-ready"), b"")?;
+        save_limits(
+            &home,
+            crate::provider::codex::decode_sparse_usage(&json!({
+                "secondary": {"usedPercent": 31, "windowDurationMins": 10080},
+            }))?,
+            true,
+        )
+    }
+
+    #[test]
+    fn quota_merge_observes_the_snapshot_committed_by_another_process() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let guard = lock_snapshot(home.path(), "angelos-rate-limits.lock")?;
+        let mut writer = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "usage::tests::quota_writer_child"])
+            .env("ANGELOS_QUOTA_LOCK_TEST_HOME", home.path())
+            .spawn()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !home.path().join("writer-ready").exists() {
+            assert!(writer.try_wait()?.is_none());
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(writer.try_wait()?.is_none(), "the writer must wait for the snapshot lock");
+        let observation = crate::provider::codex::decode_sparse_usage(&json!({
+            "primary": {"usedPercent": 12, "windowDurationMins": 300},
+        }))?;
+        let sample = now();
+        accounts::write_atomic(&home.path().join(LIMIT_FILE), &serde_json::to_vec(&Limits {
+            pair: observation.pair,
+            observed_at: sample,
+            ..Limits::default()
+        })?)?;
+        drop(guard);
+        assert!(writer.wait()?.success());
+        let snapshot = read(home.path(), None).limits.unwrap();
+        assert_eq!(snapshot.pair.primary.unwrap().used_percent, 12);
+        assert_eq!(snapshot.pair.secondary.unwrap().used_percent, 31);
+        assert_eq!(snapshot.observed_at, sample);
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_token_history_is_reported_and_preserved() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join(TOKEN_FILE);
+        let corrupt = b"{\"previous\":";
+        fs::write(&path, corrupt)?;
+        let snapshot = read(home.path(), Some("new"));
+        assert!(snapshot.tokens.is_none());
+        assert!(snapshot.error.is_some_and(|error| error.contains(TOKEN_FILE)));
+        assert!(save_tokens(
+            home.path(), "new",
+            TokenUsage {
+                total: TokenCounts::default(),
+                last: TokenCounts::default(),
+                model_context_window: None,
+            }
+        ).is_err());
+        assert_eq!(fs::read(path)?, corrupt);
+        Ok(())
+    }
 
     fn token_event(total_tokens: u64) -> String {
         let counts = TokenCounts { total_tokens, ..TokenCounts::default() };

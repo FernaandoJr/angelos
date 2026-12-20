@@ -265,7 +265,7 @@ mod tests {
             unreachable!();
         };
         let mut state = crate::live::ConversationTitle::default();
-        source.refresh(&mut state)?;
+        source.refresh(&mut state, &mut crate::live::ConversationTitleIndexes::default())?;
         assert!(state.title.is_none());
         std::fs::create_dir_all(path.parent().unwrap())?;
         for title in ["First title", "Renamed conversation"] {
@@ -275,7 +275,7 @@ mod tests {
                     "sessionId": id, "title": title
                 }))?,
             )?;
-            source.refresh(&mut state)?;
+            source.refresh(&mut state, &mut crate::live::ConversationTitleIndexes::default())?;
             assert_eq!(state.title.as_deref(), Some(title));
         }
         assert!(conversation_title(home.path(), "../other").is_none());

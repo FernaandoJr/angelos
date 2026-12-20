@@ -1,5 +1,58 @@
     use super::*;
 
+#[test]
+fn title_indexes_follow_replacements_and_keep_profiles_separate() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let first = fixture.path().join("first.jsonl");
+    let second = fixture.path().join("second.jsonl");
+    fs::write(&first, br#"{"id":"shared","thread_name":"first"}"#)?;
+    fs::write(&second, br#"{"id":"shared","thread_name":"second"}"#)?;
+    let mut indexes = ConversationTitleIndexes::default();
+    let stamp = |path: &Path| -> io::Result<_> {
+        let metadata = fs::metadata(path)?;
+        Ok((metadata.modified()?, metadata.len()))
+    };
+    assert_eq!(indexes.lookup(&first, stamp(&first)?, "shared")?.as_deref(), Some("first"));
+    assert_eq!(indexes.lookup(&second, stamp(&second)?, "shared")?.as_deref(), Some("second"));
+    fs::write(&first, br#"{"id":"shared","thread_name":"renamed title"}"#)?;
+    assert_eq!(indexes.lookup(&first, stamp(&first)?, "shared")?.as_deref(), Some("renamed title"));
+    Ok(())
+}
+
+#[test]
+#[ignore = "timing comparison of batched Codex title lookups"]
+fn benchmark_shared_title_index() -> io::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let path = fixture.path().join("session_index.jsonl");
+    let mut input = String::new();
+    for thread in 0..10_000 {
+        use std::fmt::Write;
+        writeln!(&mut input, "{}", json!({
+            "id": format!("thread-{thread}"),
+            "thread_name": format!("Title {thread}"),
+        })).expect("writing to a String cannot fail");
+    }
+    fs::write(&path, input)?;
+    let metadata = fs::metadata(&path)?;
+    let stamp = (metadata.modified()?, metadata.len());
+    for _ in 0..3 {
+        let start = Instant::now();
+        for thread in 0..24 {
+            let title = read_conversation_titles(&path)?.remove(&format!("thread-{thread}"));
+            assert_eq!(title, Some(format!("Title {thread}")));
+        }
+        let separate = start.elapsed();
+        let start = Instant::now();
+        let mut indexes = ConversationTitleIndexes::default();
+        for thread in 0..24 {
+            let title = indexes.lookup(&path, stamp, &format!("thread-{thread}"))?;
+            assert_eq!(title, Some(format!("Title {thread}")));
+        }
+        println!("24 lookups, 10,000 titles: {separate:?} -> {:?}", start.elapsed());
+    }
+    Ok(())
+}
+
     #[test]
     fn relay_retries_upstream_when_the_first_connection_is_closed() -> io::Result<()> {
         let home = tempfile::tempdir()?;

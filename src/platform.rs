@@ -92,7 +92,7 @@ pub(crate) fn publish_directory(source: &Path, destination: &Path) -> io::Result
 
     let source: Vec<_> = source.as_os_str().encode_wide().chain([0]).collect();
     let destination: Vec<_> = destination.as_os_str().encode_wide().chain([0]).collect();
-    // The buffers are null-terminated and flags of zero refuse an existing destination.
+    // SAFETY: Both buffers are NUL terminated and live through the call.
     if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -155,13 +155,14 @@ fn desktop_mutex(name: &str) -> io::Result<Option<std::os::windows::io::OwnedHan
     };
 
     let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    // The name is NUL terminated and the default security attributes are used.
+    // SAFETY: The name is NUL terminated and null selects default security attributes.
     let raw = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if raw.is_null() {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: GetLastError takes no arguments and retrieves this thread's last error.
     let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
-    // This process owns its handle until the desktop event loop closes.
+    // SAFETY: The successful call transferred one owned handle to this process.
     let guard = unsafe { OwnedHandle::from_raw_handle(raw) };
     Ok((!existed).then_some(guard))
 }
@@ -210,16 +211,16 @@ pub(crate) fn attach_kill_on_close_job(
         SetInformationJobObject,
     };
 
-    // The unnamed job handle belongs to this Angelos process and isn't inherited.
+    // SAFETY: Null pointers select default security attributes and an unnamed job.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
     if job.is_null() {
         return Err(io::Error::last_os_error());
     }
-    // A non-null CreateJobObjectW result is an owned kernel handle.
+    // SAFETY: A non-null CreateJobObjectW result is an owned kernel handle.
     let job = unsafe { OwnedHandle::from_raw_handle(job) };
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    // The limit structure lives through the call and both handles remain owned here.
+    // SAFETY: The limit structure lives through the call and both handles remain owned here.
     unsafe {
         if SetInformationJobObject(
             job.as_raw_handle(),

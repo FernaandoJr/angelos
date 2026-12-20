@@ -161,3 +161,46 @@ Rust Skills applied: `perf-profile-first` for subprocess measurements, `async-sp
 - [x] Keep Git's authoritative status checks and explicit-discovery fallback.
 - [x] Measure the final guarded fast path against the 24-worktree baseline.
 - [x] Verify the locked app suites on Windows (160 passed, 14 ignored) and Linux under WSL (162 passed, 13 ignored). Separately exercise batch review and confirmation on Linux with `GIT_TRACE_SETUP=0` to force the explicit-discovery fallback.
+
+## Full Rust Skills audit follow-up
+
+Baseline: `4d00f6f`. Keep behavior changes and benchmarks reviewable in separate commits.
+
+- [x] Coordinate quota snapshot writes across processes, reject invalid cached data during writes, and retain the original error.
+- [x] Replace process-global PTY test environment mutation with an isolated command fixture.
+- [x] Queue and coalesce durable navigation saves while synchronizing critical binding writes.
+- [x] Wake idle usage polling immediately and process up to four independent profiles concurrently.
+- [x] Reuse a changed Codex title index across chats within each title polling batch.
+- [x] Bound and reuse the MCP input buffer and deserialize usage arguments at the protocol boundary.
+- [x] Replace the Git panel's position-dependent preview tuple with named state.
+- [x] Compare terminal span preparation on Windows (400 frames, 160 × 60 cells). The median moved from 428.6 ms to 463.9 ms with a proposed contrast cache, so the cache was removed.
+- [x] Add a Git parity fixture for clean and dirty worktrees across both preview paths.
+- [x] Serialize diagnostic records without a dynamic JSON envelope, retaining the consumer-facing format.
+- [x] Parse and validate delegation routing once, before resolving the destination.
+- [x] Compare navigation writes and staging time, shared title lookups, and diagnostic envelope encoding.
+- [x] Validate navigation through three graphical X11 runs that opened a terminal and immediately closed the window. Each run persisted valid workspace state and exited normally.
+- [x] Exercise the production polling scheduler with a pending provider and an independently completing provider. The healthy provider returns while the other is still pending. Publish Codex readings as a cohort to keep ranking inputs consistent.
+- [x] Compare startup and terminal repaint in an exploratory X11 trace. The samples do not establish a repaint gain.
+- [ ] Normalize style, add pull-request CI, and compare release compiler configurations.
+- [ ] Record Windows, Linux, and terminal regression results and update the draft PR.
+
+This pass applies `err-source-chain`, `unsafe-safety-comment`, `async-bounded-channel`, `async-watch-latest`, `async-spawn-blocking`, `perf-io-buffering`, and `api-parse-dont-validate`.
+
+Medians of three samples on Windows x64, Rust 1.100.1, Cargo test profile. Run each fixture with `cargo test --locked --bin angelos <test-name> -- --ignored --nocapture`.
+
+| Test fixture | Baseline | Current |
+| --- | ---: | ---: |
+| `benchmark_shared_title_index`, 24 lookups against one changed 10,000-title index | 3.035 s | 112.4 ms |
+| `benchmark_navigation_save_burst`, 64 pre-encoded snapshots, including durable write | 330.9 ms | 6.85 ms |
+| `benchmark_diagnostic_envelope`, encode 10,000 records | 384.6 ms | 210.7 ms |
+
+The title fixture measures a changed index shared by open chats. The navigation fixture stages 64 snapshots in one burst, then flushes once. Staging took a median of 118.7 µs for that burst. The navigation numbers exclude GPUI, the 35 ms coalescing interval and actual snapshot serialization. The diagnostic fixture excludes the log write and relay. Verify those end-to-end paths separately.
+
+| Exploratory X11 measurement, three paired debug runs under WSL | Baseline median | Current median |
+| --- | ---: | ---: |
+| Window visible | 537.2 ms | 508.5 ms |
+| First sampled frame | 658.8 ms | 668.9 ms |
+| First changed terminal sample after Enter | 54.6 ms | 89.7 ms |
+| Changed samples during the terminal stream | 38 | 37 |
+
+The X11 probe uses a local shell that emits 40 lines at 50 ms intervals, the same setup described in the first graphical trace. These samples are noisy and include process scheduling, focus, Xvfb and software rendering. They do not justify enabling the experimental terminal cache or making a faster repaint claim.

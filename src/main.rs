@@ -93,8 +93,10 @@ fn attach_agent_console() {
 
     // Keep redirected output intact. A GUI process launched from Explorer
     // has no parent console to attach to.
+    // SAFETY: STD_OUTPUT_HANDLE is a valid selector. The returned handle is borrowed.
     let stdout = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
     if stdout.is_null() || stdout == INVALID_HANDLE_VALUE {
+        // SAFETY: ATTACH_PARENT_PROCESS is the documented parent-process selector.
         unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
 }
@@ -153,6 +155,17 @@ fn run_desktop(
             if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Angelos");
                 let workspace = Workspace::new(homes, window, cx);
+                let navigation_writes = workspace.read(cx).navigation_writes();
+                cx.on_app_quit(move |cx| {
+                    let writes = navigation_writes.clone();
+                    cx.background_executor().spawn(async move {
+                        if let Err(error) = writes.flush() {
+                            diagnostics::event("workspace.navigation.quit_save_failed", serde_json::json!({
+                                "kind": format!("{:?}", error.kind()),
+                            }));
+                        }
+                    })
+                }).detach();
                 workspace.update(cx, |workspace, _| {
                     workspace.update_restart_args = launch_args
                 });

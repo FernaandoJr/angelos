@@ -478,17 +478,16 @@ impl LiveSession {
         let task = std::thread::Builder::new()
             .name("angelos-codex-relay".into())
             .spawn(move || {
-                run_relay(
-                    relay_listener,
-                    &relay,
-                    &home,
-                    &checkpoint,
-                    cwd.as_deref(),
-                    relocate_thread.as_deref(),
-                    &stop_signal,
-                    &relay_state,
+                run_relay(relay_listener, relay::RelayContext {
+                    endpoint: &relay,
+                    home: &home,
+                    checkpoint: &checkpoint,
+                    cwd: cwd.as_deref(),
+                    relocate_thread: relocate_thread.as_deref(),
+                    stopped: &stop_signal,
+                    state: &relay_state,
                     permissions,
-                )
+                })
             })?;
         live.relay = Some((stopped, task));
         diagnostics::event(
@@ -614,8 +613,41 @@ pub(crate) struct ConversationTitle {
     pub(crate) title: Option<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct ConversationTitleIndexes {
+    indexes: HashMap<PathBuf, TitleIndex>,
+}
+
+struct TitleIndex {
+    stamp: (SystemTime, u64),
+    titles: HashMap<String, String>,
+}
+
+impl ConversationTitleIndexes {
+    fn lookup(
+        &mut self,
+        path: &Path,
+        stamp: (SystemTime, u64),
+        thread: &str,
+    ) -> io::Result<Option<String>> {
+        if let Some(index) = self.indexes.get(path)
+            && index.stamp == stamp
+        {
+            return Ok(index.titles.get(thread).cloned());
+        }
+        let titles = read_conversation_titles(path)?;
+        let title = titles.get(thread).cloned();
+        self.indexes.insert(path.to_owned(), TitleIndex { stamp, titles });
+        Ok(title)
+    }
+}
+
 impl ConversationTitleSource {
-    pub(crate) fn refresh(&self, state: &mut ConversationTitle) -> io::Result<()> {
+    pub(crate) fn refresh(
+        &self,
+        state: &mut ConversationTitle,
+        indexes: &mut ConversationTitleIndexes,
+    ) -> io::Result<()> {
         let (thread, path) = match self {
             Self::Codex { binding, index } => {
                 let Some(thread) = read_thread_id(binding)? else {
@@ -637,7 +669,7 @@ impl ConversationTitleSource {
         let stamp = (thread, metadata.modified()?, metadata.len());
         if state.stamp.as_ref() != Some(&stamp) {
             let title = match self {
-                Self::Codex { .. } => read_conversation_titles(path)?.remove(&stamp.0),
+                Self::Codex { .. } => indexes.lookup(path, (stamp.1, stamp.2), &stamp.0)?,
                 Self::SessionMetadata { id, .. } => {
                     #[derive(Deserialize)]
                     #[serde(rename_all = "camelCase")]

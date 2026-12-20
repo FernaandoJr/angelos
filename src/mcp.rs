@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     env,
-    io::{self, BufRead, Write},
+    io::{self, BufRead, Read, Write},
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -9,15 +9,42 @@ use crate::{
     diagnostics,
     provider::{Capability, DelegationTarget},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
+
+const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
+
+fn read_request_line(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<usize> {
+    line.clear();
+    let length = (&mut *input)
+        .take((MAX_REQUEST_LINE_BYTES + 1) as u64)
+        .read_until(b'\n', line)?;
+    if length > MAX_REQUEST_LINE_BYTES && !line.ends_with(b"\n") {
+        input.skip_until(b'\n')?;
+    }
+    Ok(length)
+}
 
 pub fn serve() -> io::Result<()> {
     let mut jobs = HashMap::new();
     let stdin = io::stdin();
     let mut stdout = io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line = line?;
-        let Ok(request) = serde_json::from_str::<Value>(&line) else {
+    let mut input = stdin.lock();
+    let mut line = Vec::new();
+    loop {
+        let length = read_request_line(&mut input, &mut line)?;
+        if length == 0 {
+            break;
+        }
+        if length > MAX_REQUEST_LINE_BYTES {
+            writeln!(stdout, "{}", json!({
+                "jsonrpc": "2.0", "id": null,
+                "error": {"code": -32600, "message": "MCP request exceeds the 1 MiB line limit"}
+            }))?;
+            stdout.flush()?;
+            continue;
+        }
+        let Ok(request) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
         let Some(id) = request.get("id") else {
@@ -222,8 +249,10 @@ fn queue_delegation(
         }
     }
 
-    let body = argument(params, "message")?.to_owned();
-    let (source, agent, destination, route) = resolve_destination(params, false)?;
+    let request = DelegationRequest::parse(params, false)?;
+    let body = request.message.to_owned();
+    let ResolvedDestination { sender: source, agent, target: destination, route } =
+        resolve_destination(&request)?;
     let thread = destination.conversation().to_owned();
     let trace = uuid::Uuid::new_v4().to_string();
     let mut control = DelegationControl::new();
@@ -263,6 +292,21 @@ fn queue_delegation(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn oversized_request_is_discarded_without_losing_the_next_frame() -> std::io::Result<()> {
+        let mut payload = vec![b'x'; super::MAX_REQUEST_LINE_BYTES + 64];
+        payload.extend_from_slice(b"\n{}\n");
+        let mut reader = std::io::Cursor::new(payload);
+        let mut line = Vec::new();
+        assert_eq!(
+            super::read_request_line(&mut reader, &mut line)?,
+            super::MAX_REQUEST_LINE_BYTES + 1,
+        );
+        assert_eq!(super::read_request_line(&mut reader, &mut line)?, 3);
+        assert_eq!(line, b"{}\n");
+        Ok(())
+    }
+
     use super::{DelegationControl, State};
 
     #[test]
@@ -430,21 +474,61 @@ fn caller_chat(state: &crate::project_sessions::ProjectSessions, caller: &crate:
     }).map(Some).ok_or_else(|| io::Error::other("The caller project chat is no longer available."))
 }
 
-fn resolve_destination(
-    params: &Value,
+enum DestinationSelector<'a> {
+    Chat(uuid::Uuid),
+    Agent(&'a str),
+}
+
+struct DelegationRequest<'a> {
+    destination: DestinationSelector<'a>,
+    expected_thread: Option<&'a str>,
+    message: &'a str,
     open_if_closed: bool,
-) -> io::Result<(crate::accounts::Account, String, Box<dyn DelegationTarget>, Option<ProjectRoute>)> {
+}
+
+impl<'a> DelegationRequest<'a> {
+    fn parse(params: &'a Value, allow_open: bool) -> io::Result<Self> {
+        let message = argument(params, "message")?;
+        let args = &params["arguments"];
+        let chat = optional_uuid(params, "chat_id")?;
+        let name = args.get("agent").map(|_| argument(params, "agent")).transpose()?;
+        let destination = match (chat, name) {
+            (Some(chat), None) => DestinationSelector::Chat(chat),
+            (None, Some(name)) => DestinationSelector::Agent(name),
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Specify either chat_id or agent.")),
+        };
+        let open_if_closed = match args.get("open_if_closed").filter(|_| allow_open) {
+            Some(value) => value.as_bool().ok_or_else(|| io::Error::new(
+                io::ErrorKind::InvalidInput, "open_if_closed must be a boolean.",
+            ))?,
+            None => false,
+        };
+        if open_if_closed && matches!(destination, DestinationSelector::Agent(_)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "open_if_closed requires chat_id."));
+        }
+        let expected_thread = args.get("thread_id").map(|_| argument(params, "thread_id")).transpose()?;
+        Ok(Self { destination, expected_thread, message, open_if_closed })
+    }
+}
+
+struct ResolvedDestination {
+    sender: crate::accounts::Account,
+    agent: String,
+    target: Box<dyn DelegationTarget>,
+    route: Option<ProjectRoute>,
+}
+
+fn resolve_destination(request: &DelegationRequest<'_>) -> io::Result<ResolvedDestination> {
     let (sender, mut agents) = participants()?;
     agents.push(sender.clone());
     let data = crate::platform::data_dir()?;
     let state = crate::project_sessions::ProjectSessions::load(&data)?;
     let caller = caller_chat(&state, &sender)?;
-    let chat_id = optional_uuid(params, "chat_id")?;
-    let name = params["arguments"].get("agent").map(|_| argument(params, "agent")).transpose()?;
-    if chat_id.is_some() == name.is_some() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Specify either chat_id or agent."));
-    }
-    let expected = params["arguments"].get("thread_id").map(|_| argument(params, "thread_id")).transpose()?;
+    let (chat_id, name) = match request.destination {
+        DestinationSelector::Chat(id) => (Some(id), None),
+        DestinationSelector::Agent(name) => (None, Some(name)),
+    };
+    let expected = request.expected_thread;
     if chat_id.is_some() || caller.is_some() {
         let mut candidates = state.projects.iter()
             .filter(|(project, _)| chat_id.is_some() || caller.is_some_and(|(caller_project, _)| **project == caller_project))
@@ -478,7 +562,7 @@ fn resolve_destination(
                 capture_project_target(account, id).ok().map(|target| (worktree, path, target))
             }))
         };
-        let (worktree, path, target) = if open_if_closed {
+        let (worktree, path, target) = if request.open_if_closed {
             match capture()? {
                 Some(destination) => destination,
                 None => {
@@ -505,7 +589,7 @@ fn resolve_destination(
             checkout: crate::live::CheckoutIdentity::capture(&path)?,
             thread: target.conversation().to_owned(),
         };
-        return Ok((sender, account.name.clone(), target, Some(route)));
+        return Ok(ResolvedDestination { sender, agent: account.name.clone(), target, route: Some(route) });
     }
     let mut matches = agents.iter().filter(|agent| Some(agent.name.as_str()) == name && agent.id != sender.id);
     let account = matches.next().ok_or_else(|| io::Error::other("Destination not found."))?;
@@ -517,30 +601,41 @@ fn resolve_destination(
     }
     let target = capture_target(account)?;
     target.check_conversation(expected)?;
-    Ok((sender, account.name.clone(), target, None))
+    Ok(ResolvedDestination { sender, agent: account.name.clone(), target, route: None })
+}
+
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum UsageScope {
+    #[default]
+    All,
+    #[serde(rename = "self")]
+    SelfOnly,
+}
+
+#[derive(Deserialize)]
+#[serde(default)]
+struct UsageArguments {
+    scope: UsageScope,
+    refresh: bool,
+}
+
+impl Default for UsageArguments {
+    fn default() -> Self {
+        Self { scope: UsageScope::All, refresh: true }
+    }
 }
 
 fn get_usage(params: &Value) -> io::Result<String> {
     use crate::usage;
 
-    let args = &params["arguments"];
-    let own_only = match args.get("scope").and_then(Value::as_str) {
-        Some("self") => true,
-        Some("all") => false,
-        None if args.get("scope").is_none() => false,
-        _ => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "scope must be all or self",
-            ));
-        }
+    let arguments = match params.get("arguments") {
+        Some(value) if !value.is_null() => UsageArguments::deserialize(value)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
+        _ => UsageArguments::default(),
     };
-    let refresh = match args.get("refresh") {
-        Some(value) => value.as_bool().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "refresh must be a boolean")
-        })?,
-        None => true,
-    };
+    let own_only = arguments.scope == UsageScope::SelfOnly;
+    let refresh = arguments.refresh;
     let (sender, others) = participants()?;
     let sender_id = sender.id.clone();
     let data = crate::platform::data_dir()?;
@@ -624,6 +719,7 @@ fn get_usage(params: &Value) -> io::Result<String> {
                 "thread_id": thread,
                 "limits": snapshot.limits.as_ref().map(|limits| limits.report(usage::now())),
                 "refresh_failed": refresh_failed,
+                "snapshot_error": snapshot.error,
                 "conversation_tokens": snapshot.tokens,
             })
         })
@@ -759,21 +855,13 @@ fn invoke(params: &Value) -> io::Result<String> {
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Project chat not found."))
         }
         Some("send_to_agent") => {
-            let body = argument(params, "message")?;
-            let open = match params["arguments"].get("open_if_closed") {
-                Some(value) => value.as_bool().ok_or_else(|| io::Error::new(
-                    io::ErrorKind::InvalidInput, "open_if_closed must be a boolean.",
-                ))?,
-                None => false,
-            };
-            if open && optional_uuid(params, "chat_id")?.is_none() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "open_if_closed requires chat_id."));
-            }
-            let (sender, agent, destination, route) = resolve_destination(params, open)?;
+            let request = DelegationRequest::parse(params, true)?;
+            let ResolvedDestination { sender, agent, target: destination, route } =
+                resolve_destination(&request)?;
             let thread = destination.conversation().to_owned();
             let mut control = DelegationControl::new();
             control.1 = route;
-            let messages = destination.send(&sender.name, body, Some(&control))?;
+            let messages = destination.send(&sender.name, request.message, Some(&control))?;
             if messages.is_empty() {
                 return Err(io::Error::other("O agente terminou sem resposta."));
             }

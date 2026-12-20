@@ -1,5 +1,20 @@
 use super::*;
 
+pub(crate) struct GitPanelState {
+    pub(crate) preview: Option<GitPreview>,
+    pub(crate) mutating: bool,
+    pub(crate) open: bool,
+    pub(crate) diff_file: Option<PathBuf>,
+    pub(crate) commit_message: Entity<InputState>,
+}
+
+pub(crate) struct GitPreview {
+    pub(crate) request: Uuid,
+    pub(crate) project: crate::projects::Project,
+    pub(crate) path: PathBuf,
+    pub(crate) result: Option<Result<crate::git::Changes, UiError>>,
+}
+
 impl Workspace {
     pub(crate) fn inspect_checkout(
         &mut self,
@@ -8,18 +23,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.git_panel_open = true;
-        if self
-            .git_preview
+        self.git_panel.open = true;
+        if self.git_panel.preview
             .as_ref()
-            .is_none_or(|(_, _, previous, _)| *previous != path)
+            .is_none_or(|preview| preview.path != path)
         {
-            self.git_diff_file = None;
-            self.git_commit_message
+            self.git_panel.diff_file = None;
+            self.git_panel.commit_message
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.layout.selected_checkout = Some(path.clone());
-        self.persist(cx);
+        self.queue_navigation_save(window, cx);
         self.refresh_git_preview(project, path, None, window, cx);
     }
 
@@ -29,17 +43,17 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.git_mutating {
+        if self.git_panel.mutating {
             return;
         }
-        if let Some((_, project, path, Some(Ok(_)))) = &self.git_preview {
+        if let Some(GitPreview { project, path, result: Some(Ok(_)), .. }) = &self.git_panel.preview {
             self.refresh_git_preview(project.clone(), path.clone(), Some(action), window, cx);
         }
     }
 
     pub(crate) fn reload_git_preview(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.git_mutating
-            && let Some((_, project, path, _)) = &self.git_preview
+        if !self.git_panel.mutating
+            && let Some(GitPreview { project, path, .. }) = &self.git_panel.preview
         {
             self.refresh_git_preview(project.clone(), path.clone(), None, window, cx);
         }
@@ -51,8 +65,8 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.git_mutating {
-            self.git_diff_file = file;
+        if !self.git_panel.mutating {
+            self.git_panel.diff_file = file;
             self.reload_git_preview(window, cx);
         }
     }
@@ -68,13 +82,12 @@ impl Workspace {
         let request = Uuid::new_v4();
         let mutating = action.is_some();
         let committing = matches!(action, Some(crate::git::ChangeAction::Commit(_)));
-        let file = self.git_diff_file.clone();
-        let reviewed = self
-            .git_preview
+        let file = self.git_panel.diff_file.clone();
+        let reviewed = self.git_panel.preview
             .take()
-            .and_then(|(_, _, _, result)| result?.ok());
-        self.git_mutating |= mutating;
-        self.git_preview = Some((request, project.clone(), path.clone(), None));
+            .and_then(|preview| preview.result?.ok());
+        self.git_panel.mutating |= mutating;
+        self.git_panel.preview = Some(GitPreview { request, project: project.clone(), path: path.clone(), result: None });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -95,18 +108,18 @@ impl Workspace {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if mutating {
-                    this.git_mutating = false;
+                    this.git_panel.mutating = false;
                     diagnostics::event("projects.git.index", json!({"ok": result.is_ok()}));
                 }
-                if let Some((id, _, _, preview)) = &mut this.git_preview
-                    && *id == request
+                if let Some(preview) = &mut this.git_panel.preview
+                    && preview.request == request
                 {
                     diagnostics::event("projects.git.preview", json!({"ok": result.is_ok()}));
                     if committing && result.is_ok() {
-                        this.git_commit_message
+                        this.git_panel.commit_message
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
-                    *preview = Some(result.map_err(crate::i18n::UiError::from));
+                    preview.result = Some(result.map_err(crate::i18n::UiError::from));
                     cx.notify();
                 }
             });

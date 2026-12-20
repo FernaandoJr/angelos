@@ -1,6 +1,10 @@
 use std::collections::{HashMap, HashSet};
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
 use std::{io, path::PathBuf};
 
+use futures_util::{StreamExt, stream::{self, Stream}};
 use gpui_kit::{AppContext, Context, Task, Window};
 use serde_json::json;
 use uuid::Uuid;
@@ -119,10 +123,10 @@ impl Workspace {
 
     pub(super) fn watch_usage(window: &Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
-            let mut poll = UsagePoll::default();
+            let mut state = HashMap::<AccountId, ProfilePoll>::new();
             loop {
                 let now = usage::now();
-                let Ok((profiles, manual)) = this.update_in(cx, |this, _, _| {
+                let Ok((profiles, manual, wake)) = this.update_in(cx, |this, _, _| {
                     let live_accounts =
                         live_chat_accounts(this.project_sessions.as_ref(), &this.project_agents);
                     let profiles = this
@@ -148,38 +152,86 @@ impl Workspace {
                         })
                         .collect::<Vec<_>>();
                     this.usage_poll_running = true;
-                    (profiles, std::mem::take(&mut this.usage_manual))
+                    let (signal, wake) = futures_channel::oneshot::channel();
+                    this.usage_wake = Some(signal);
+                    (profiles, this.usage_manual.take(), wake)
                 }) else {
                     break;
                 };
                 let manual_refresh = manual.is_some();
-                let (next_poll, latest, window_history) = cx
-                    .background_spawn(async move {
-                        let (latest, window_history) = poll.refresh(profiles, manual.as_ref(), now);
-                        (poll, latest, window_history)
+                let executor = cx.background_executor().clone();
+                let mut codex_left = profiles.iter().filter(|profile| profile.provider == ProviderId::CODEX).count();
+                let mut work = bounded_usage_reads(profiles.into_iter().map(|profile| {
+                    let mut poll = state.remove(&profile.id).unwrap_or_default();
+                    let manual = match manual.as_ref() {
+                        Some(UsageRefresh::All) => true,
+                        Some(UsageRefresh::Provider(target)) => target == &profile.provider,
+                        Some(UsageRefresh::Profile(target)) => target == &profile.id,
+                        None => false,
+                    };
+                    executor.spawn(async move {
+                        let reading = poll.refresh(&profile, manual, !manual_refresh, now);
+                        CompletedProfile { profile, poll, reading }
                     })
-                    .await;
-                poll = next_poll;
-                if this
-                    .update_in(cx, |this, window, cx| {
-                        this.usage_poll_running = false;
-                        let minute_changed = this.usage_now / 60 != now / 60;
-                        let history_changed = !window_history.is_empty();
-                        this.usage_schedule_history.extend(window_history);
+                }));
+                let mut next_state = HashMap::new();
+                let mut codex = Vec::with_capacity(codex_left);
+                while let Some(completed) = work.next().await {
+                    let cohort = if completed.profile.provider == ProviderId::CODEX {
+                        codex.push(completed);
+                        codex_left -= 1;
+                        if codex_left != 0 {
+                            continue;
+                        }
+                        // Rotation compares profiles, so publish one coherent Codex reading set.
+                        std::mem::take(&mut codex)
+                    } else {
+                        vec![completed]
+                    };
+                    if this.update_in(cx, |this, window, cx| {
+                        let mut changed = false;
+                        let mut history_changed = false;
+                        for CompletedProfile { profile, poll, reading } in cohort {
+                            if !this.accepts_usage_reading(&profile) {
+                                continue;
+                            }
+                            let Some(reading) = reading else { continue };
+                            if let Some(history) = reading.history {
+                                this.usage_schedule_history.insert(profile.id.clone(), history);
+                                history_changed = true;
+                            }
+                            if this.usage.get(&profile.id) != Some(&reading.value) {
+                                this.usage.insert(profile.id.clone(), reading.value);
+                                changed = true;
+                            }
+                            next_state.insert(profile.id, poll);
+                        }
                         if history_changed {
                             window.refresh();
                         }
-                        if manual_refresh {
+                        if changed {
+                            this.usage_now = usage::now();
+                            this.evaluate_cached_rotation(window, cx);
+                            cx.notify();
+                        }
+                    }).is_err() {
+                        return;
+                    }
+                }
+                drop(work);
+                state = next_state;
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        this.usage_poll_running = false;
+                        let count = this.usage.len();
+                        this.usage.retain(|id, _| state.contains_key(id));
+                        let minute_changed = this.usage_now / 60 != now / 60;
+                        if manual_refresh && this.usage_manual.is_none() {
                             this.usage_refreshing = false;
                         }
-                        if this.usage != latest
-                            || minute_changed
-                            || manual_refresh
-                            || history_changed
-                        {
-                            this.usage = latest;
+                        if count != this.usage.len() || minute_changed || manual_refresh {
+                            this.usage_now = usage::now();
                             this.evaluate_cached_rotation(window, cx);
-                            this.usage_now = now;
                             cx.notify();
                         }
                     })
@@ -187,11 +239,21 @@ impl Workspace {
                 {
                     break;
                 }
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(2))
-                    .await;
+                wait_for_usage_poll(
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(2)),
+                    wake,
+                )
+                .await;
             }
         })
+    }
+
+    fn accepts_usage_reading(&self, profile: &UsageProfile) -> bool {
+        self.agent(&profile.id).is_some_and(|account| {
+            account.home == profile.home && account.provider == profile.provider
+        }) && !self.codex_sign_ins.contains_key(&profile.id)
+            && self.deleting_provider_account.as_ref() != Some(&profile.id)
     }
 
     pub(crate) fn request_usage_refresh(&mut self, cx: &mut Context<Self>) {
@@ -212,8 +274,31 @@ impl Workspace {
         );
         self.usage_refreshing = true;
         self.usage_manual = Some(provider.map_or(UsageRefresh::All, UsageRefresh::Provider));
+        self.wake_usage_poll();
         cx.notify();
     }
+
+    pub(super) fn wake_usage_poll(&mut self) {
+        if let Some(wake) = self.usage_wake.take() {
+            let _ = wake.send(());
+        }
+    }
+}
+
+async fn wait_for_usage_poll(
+    timer: impl Future<Output = ()>,
+    wake: futures_channel::oneshot::Receiver<()>,
+) {
+    let mut timer = pin!(timer);
+    let mut wake = pin!(wake);
+    poll_fn(|cx| {
+        if wake.as_mut().poll(cx).is_ready() {
+            Poll::Ready(())
+        } else {
+            timer.as_mut().poll(cx)
+        }
+    })
+    .await
 }
 
 fn live_chat_accounts<'a>(
@@ -243,88 +328,101 @@ struct UsageProfile {
     automatic_window: Option<u64>,
 }
 
-#[derive(Default)]
-struct UsagePoll {
-    attempted: HashMap<AccountId, u64>,
-    failures: HashMap<AccountId, String>,
-    identities: HashMap<AccountId, Option<AccountIdentity>>,
+const MAX_CONCURRENT_USAGE_PROFILES: usize = 4;
+
+fn bounded_usage_reads<F: Future>(
+    reads: impl Iterator<Item = F> + Unpin,
+) -> impl Stream<Item = F::Output> + Unpin {
+    stream::iter(reads).buffer_unordered(MAX_CONCURRENT_USAGE_PROFILES)
 }
 
-impl UsagePoll {
+struct CompletedProfile {
+    profile: UsageProfile,
+    poll: ProfilePoll,
+    reading: Option<UsageReading>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{future::pending, task::Waker};
+
+    #[test]
+    fn healthy_profile_can_finish_while_slow_profile_is_pending() {
+        let (slow, slow_read) = futures_channel::oneshot::channel::<u8>();
+        let (fast, fast_read) = futures_channel::oneshot::channel();
+        let mut work = bounded_usage_reads([slow_read, fast_read].into_iter());
+        let mut cx = std::task::Context::from_waker(Waker::noop());
+        assert!(std::pin::Pin::new(&mut work).poll_next(&mut cx).is_pending());
+        fast.send(2).unwrap();
+        assert!(matches!(std::pin::Pin::new(&mut work).poll_next(&mut cx), Poll::Ready(Some(Ok(2)))));
+        assert!(std::pin::Pin::new(&mut work).poll_next(&mut cx).is_pending());
+        slow.send(1).unwrap();
+        assert!(matches!(std::pin::Pin::new(&mut work).poll_next(&mut cx), Poll::Ready(Some(Ok(1)))));
+    }
+
+    #[test]
+    fn manual_usage_signal_wakes_an_idle_poll_without_the_timer() {
+        let (signal, wake) = futures_channel::oneshot::channel();
+        let mut waiting = pin!(wait_for_usage_poll(pending(), wake));
+        let mut cx = std::task::Context::from_waker(Waker::noop());
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        signal.send(()).unwrap();
+        assert!(waiting.as_mut().poll(&mut cx).is_ready());
+    }
+}
+
+#[derive(Default)]
+struct ProfilePoll {
+    attempted: Option<u64>,
+    failure: Option<String>,
+    identity: Option<AccountIdentity>,
+}
+
+struct UsageReading {
+    value: ProfileUsage,
+    history: Option<Vec<automatic_window::CheckRecord>>,
+}
+
+impl ProfilePoll {
     fn refresh(
         &mut self,
-        profiles: Vec<UsageProfile>,
-        refresh: Option<&UsageRefresh>,
+        profile: &UsageProfile,
+        manual: bool,
+        periodic: bool,
         now: u64,
-    ) -> (
-        HashMap<AccountId, ProfileUsage>,
-        Vec<(AccountId, Vec<automatic_window::CheckRecord>)>,
-    ) {
-        let mut latest = HashMap::new();
-        let mut window_history = Vec::new();
-        for UsageProfile {
-            id,
-            home,
-            provider,
-            ready,
-            automatic_window,
-        } in profiles
-        {
-            let manual = match refresh {
-                Some(UsageRefresh::All) => true,
-                Some(UsageRefresh::Provider(target)) => target == &provider,
-                Some(UsageRefresh::Profile(target)) => target == &id,
-                None => false,
-            };
-            let Ok(adapter) = provider::registry().resolve(&provider) else {
-                continue;
-            };
-            let source = adapter.usage();
-            let due = self
-                .attempted
-                .get(&id)
-                .is_none_or(|at: &u64| now.saturating_sub(*at) >= usage::REFRESH_SECONDS);
-            if manual || (refresh.is_none() && due) {
-                self.attempted.insert(id.clone(), now);
-                if let Ok(identity) = adapter.account_identity(&home) {
-                    self.identities.insert(id.clone(), identity);
-                }
-                if let Some(source) = source {
-                    let result = {
-                        if ready {
-                            source.refresh_open_session(&home, manual)
-                        } else {
-                            source.refresh_closed_profile(&home, manual)
-                        }
-                    };
-                    match result {
-                        Ok(()) => {
-                            self.failures.remove(&id);
-                        }
-                        Err(error) => {
-                            self.failures.insert(id.clone(), error.to_string());
-                        }
-                    }
-                    if let Some(enabled_at) = automatic_window
-                        && let Some(connector) = adapter.automatic_window()
-                        && let Some(records) =
-                            automatic_window::run_due(connector, &home, enabled_at)
-                    {
-                        window_history.push((id.clone(), records));
-                    }
+    ) -> Option<UsageReading> {
+        let adapter = provider::registry().resolve(&profile.provider).ok()?;
+        let source = adapter.usage();
+        let mut history = None;
+        let due = self
+            .attempted
+            .is_none_or(|at| now.saturating_sub(at) >= usage::REFRESH_SECONDS);
+        if manual || (periodic && due) {
+            self.attempted = Some(now);
+            if let Ok(identity) = adapter.account_identity(&profile.home) {
+                self.identity = identity;
+            }
+            if let Some(source) = source {
+                let result = if profile.ready {
+                    source.refresh_open_session(&profile.home, manual)
+                } else {
+                    source.refresh_closed_profile(&profile.home, manual)
+                };
+                self.failure = result.err().map(|error| error.to_string());
+                if let Some(enabled_at) = profile.automatic_window
+                    && let Some(connector) = adapter.automatic_window()
+                {
+                    history = automatic_window::run_due(connector, &profile.home, enabled_at);
                 }
             }
-            let thread = source
-                .filter(|_| ready)
-                .and_then(|source| source.usage_conversation(&home));
-            let mut value = usage::read(&home, thread.as_deref());
-            value.identity = self.identities.get(&id).cloned().flatten();
-            value.error = self.failures.get(&id).cloned();
-            latest.insert(id, value);
         }
-        self.identities.retain(|id, _| latest.contains_key(id));
-        self.attempted.retain(|id, _| latest.contains_key(id));
-        self.failures.retain(|id, _| latest.contains_key(id));
-        (latest, window_history)
+        let thread = source
+            .filter(|_| profile.ready)
+            .and_then(|source| source.usage_conversation(&profile.home));
+        let mut value = usage::read(&profile.home, thread.as_deref());
+        value.identity = self.identity.clone();
+        value.error = self.failure.clone().or(value.error);
+        Some(UsageReading { value, history })
     }
 }

@@ -138,7 +138,7 @@ impl Workspace {
             }
             self.selected_project = None;
             self.layout.selected_checkout = None;
-            self.git_preview = None;
+            self.git_panel.preview = None;
             self.edit_project_sessions(|sessions| sessions.selected_project = None);
             self.persist(cx);
         }
@@ -202,11 +202,11 @@ impl Workspace {
                 .and_then(|tab| self.tab_checkout(tab))
                 .map_or_else(|| project.primary_checkout.clone(), |(_, path)| project.current_checkout(path).to_owned());
             self.layout.selected_checkout = Some(checkout.clone());
-            self.git_preview = None;
-            if self.git_panel_open {
+            self.git_panel.preview = None;
+            if self.git_panel.open {
                 self.refresh_git_preview(project.clone(), checkout, None, window, cx);
             }
-            self.git_diff_file = None;
+            self.git_panel.diff_file = None;
             self.terminal_find_target = None;
             self.terminal_match = None;
         }

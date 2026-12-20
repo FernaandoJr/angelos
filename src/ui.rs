@@ -200,7 +200,7 @@ impl Render for Workspace {
                             .child(self.active_content(cx)),
                     ),
             )
-            .when(self.git_preview.is_some(), |root| {
+            .when(self.git_panel.preview.is_some(), |root| {
                 root.child(self.git_sidebar(compact, cx))
             });
         div()
@@ -236,9 +236,9 @@ impl Workspace {
     }
 
     fn close_git_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.git_preview = None;
-        self.git_diff_file = None;
-        self.git_panel_open = false;
+        self.git_panel.preview = None;
+        self.git_panel.diff_file = None;
+        self.git_panel.open = false;
         self.persist(cx);
     }
 
@@ -540,17 +540,17 @@ impl Workspace {
         let language = crate::i18n::Language::resolve(self.layout.language);
         icon_control(
             "toggle-git-panel",
-            if self.git_preview.is_some() { LucideIcon::PanelRightClose } else { LucideIcon::PanelRightOpen },
+            if self.git_panel.preview.is_some() { LucideIcon::PanelRightClose } else { LucideIcon::PanelRightOpen },
             message!(language, "sourceControl"),
         )
-                    .selected(self.git_preview.is_some())
+                    .selected(self.git_panel.preview.is_some())
                     .tooltip(if self.selected_project.is_some() {
                         crate::i18n::message!(language, "sourceControl")
                     } else {
                         crate::i18n::message!(language, "selectProjectForGit")
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if this.git_preview.is_some() {
+                        if this.git_panel.preview.is_some() {
                             this.close_git_sidebar(cx);
                         } else if let Some(project) = this.projects.iter()
                             .find(|project| Some(project.id) == this.selected_project)

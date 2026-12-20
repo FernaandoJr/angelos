@@ -1,30 +1,22 @@
 use super::*;
 
-pub(super) fn run_relay(
-    listener: TcpListener,
-    endpoint: &Endpoint,
-    home: &Path,
-    checkpoint: &Path,
-    cwd: Option<&Path>,
-    relocate_thread: Option<&str>,
-    stopped: &AtomicBool,
-    state: &RelayState,
-    permissions: CodexPermissions,
-) {
+pub(super) struct RelayContext<'a> {
+    pub(super) endpoint: &'a Endpoint,
+    pub(super) home: &'a Path,
+    pub(super) checkpoint: &'a Path,
+    pub(super) cwd: Option<&'a Path>,
+    pub(super) relocate_thread: Option<&'a str>,
+    pub(super) stopped: &'a AtomicBool,
+    pub(super) state: &'a RelayState,
+    pub(super) permissions: CodexPermissions,
+}
+
+pub(super) fn run_relay(listener: TcpListener, context: RelayContext<'_>) {
+    let RelayContext { endpoint, home, stopped, state, .. } = &context;
     while !stopped.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                if let Err(error) = relay_terminal(
-                    stream,
-                    endpoint,
-                    home,
-                    checkpoint,
-                    cwd,
-                    relocate_thread,
-                    stopped,
-                    state,
-                    permissions,
-                ) && !stopped.load(Ordering::Acquire)
+                if let Err(error) = relay_terminal(stream, &context) && !stopped.load(Ordering::Acquire)
                 {
                     diagnostics::event(
                         "codex.relay.error",
@@ -57,17 +49,10 @@ pub(super) fn run_relay(
     }
 }
 
-fn relay_terminal(
-    stream: TcpStream,
-    endpoint: &Endpoint,
-    home: &Path,
-    checkpoint_path: &Path,
-    cwd: Option<&Path>,
-    relocate_thread: Option<&str>,
-    stopped: &AtomicBool,
-    state: &RelayState,
-    permissions: CodexPermissions,
-) -> io::Result<()> {
+fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<()> {
+    let RelayContext {
+        endpoint, home, checkpoint: checkpoint_path, cwd, relocate_thread, stopped, state, permissions,
+    } = *context;
     let RelayState { approvals, completed_turn, turn_status, quota_fallback, selected_thread } = state;
     let bearer = format!(
         "Bearer {}",
@@ -163,7 +148,7 @@ fn relay_terminal(
                     checkpoint_id = None;
                     if let Some(thread) = selected.as_mut() {
                         thread.observe_rollout(&response["result"]["thread"]);
-                        thread.checkpoint(&checkpoint_path)?;
+                        thread.checkpoint(checkpoint_path)?;
                     }
                     continue;
                 }
@@ -204,7 +189,7 @@ fn relay_terminal(
                             checkpointed: false,
                         };
                         thread.observe_rollout(record);
-                        thread.checkpoint(&checkpoint_path)?;
+                        thread.checkpoint(checkpoint_path)?;
                         if selected.as_ref().is_none_or(|previous| previous.id != thread.id) {
                             let saved = TurnStatus::restore(home, &thread.id);
                             let status = record["turns"].as_array().and_then(|turns| turns.last())
@@ -275,7 +260,7 @@ fn relay_terminal(
                     if response["method"] == "turn/completed" {
                         crate::account_rotation::desktop::notify(home);
                     }
-                    thread.checkpoint(&checkpoint_path)?;
+                    thread.checkpoint(checkpoint_path)?;
                     if !thread.checkpointed {
                         next_checkpoint = Some(Instant::now());
                     }

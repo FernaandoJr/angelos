@@ -10,7 +10,9 @@ use crate::{theme::{colors, spacing}, workspace::Workspace};
 impl Workspace {
     pub(crate) fn git_panel_content(&self, cx: &Context<Self>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        div().children(self.git_preview.as_ref().map(|(_, _, path, result)| {
+        div().children(self.git_panel.preview.as_ref().map(|preview| {
+            let path = &preview.path;
+            let result = &preview.result;
             div()
                 .p(spacing::PANEL_INSET)
                 .child(
@@ -52,7 +54,7 @@ impl Workspace {
                                     crate::ui::action_button("refresh-worktree")
                                         .label(crate::i18n::message!(language, "refresh"))
                                         .small()
-                                        .disabled(self.git_mutating)
+                                        .disabled(self.git_panel.mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.reload_git_preview(window, cx);
                                         })),
@@ -69,7 +71,7 @@ impl Workspace {
                         .when(changes.branch.divergence.is_some_and(|(ahead, behind)| ahead > 0 && behind > 0), |row| {
                             row.child(div().pt_2().text_sm().child(crate::i18n::message!(language, "divergedHistory")))
                         })
-                        .child(div().pt_2().child(Input::new(&self.git_commit_message).aria_label(crate::i18n::message!(language, "gitCommitMessage"))))
+                        .child(div().pt_2().child(Input::new(&self.git_panel.commit_message).aria_label(crate::i18n::message!(language, "gitCommitMessage"))))
                         .child(
                             div()
                                 .flex()
@@ -82,7 +84,7 @@ impl Workspace {
                                         .label(crate::i18n::message!(language, "stageAll"))
                                         .small()
                                         .disabled(
-                                            self.git_mutating
+                                            self.git_panel.mutating
                                                 || !changes.files.iter().any(|file| file.unstaged),
                                         )
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -98,13 +100,13 @@ impl Workspace {
                                         .label(crate::i18n::message!(language, "commitChanges"))
                                         .small()
                                         .disabled(
-                                            self.git_mutating
+                                            self.git_panel.mutating
                                                 || !changes.files.iter().any(|file| file.staged)
                                                 || changes.files.iter().any(|file| file.conflicted),
                                         )
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             let message = this
-                                                .git_commit_message
+                                                .git_panel.commit_message
                                                 .read(cx)
                                                 .value()
                                                 .to_string();
@@ -119,7 +121,7 @@ impl Workspace {
                                     crate::ui::action_button("fetch-worktree")
                                         .label(crate::i18n::message!(language, "gitFetch"))
                                         .small()
-                                        .disabled(self.git_mutating)
+                                        .disabled(self.git_panel.mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.change_git_index(
                                                 crate::git::ChangeAction::Fetch,
@@ -133,7 +135,7 @@ impl Workspace {
                                         .label(crate::i18n::message!(language, "gitPush"))
                                         .small()
                                         .disabled(
-                                            self.git_mutating || changes.branch.upstream.is_none(),
+                                            self.git_panel.mutating || changes.branch.upstream.is_none(),
                                         )
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.change_git_index(
@@ -164,7 +166,7 @@ impl Workspace {
                                 .child(Icon::default().path(LucideIcon::FileText.asset_path()).size(px(13.)))
                                 .child(div().id(("diff-file", index)).flex_1().min_w_0().flex().items_center().gap_1()
                                     .text_xs().cursor_pointer().rounded_md().p(spacing::CONTROL_INSET)
-                                    .when(self.git_diff_file.as_ref() == Some(&file.path), |row| row.bg(rgb(colors(cx).surface)))
+                                    .when(self.git_panel.diff_file.as_ref() == Some(&file.path), |row| row.bg(rgb(colors(cx).surface)))
                                     .hover(|row| row.bg(rgb(colors(cx).surface)))
                                     .child(div().truncate().child(file.path.file_name().unwrap_or_default().to_string_lossy().into_owned()))
                                     .when_some(file.previous.as_deref().or_else(|| file.path.parent()).filter(|path| !path.as_os_str().is_empty()), |row, path| {
@@ -192,7 +194,7 @@ impl Workspace {
                                     row.child(
                                         crate::ui::icon_control(("stage-file", index), LucideIcon::Plus, crate::i18n::message!(language, "stageFile")).tooltip(crate::i18n::message!(language, "stageFile"))
                                             .small()
-                                            .disabled(self.git_mutating)
+                                            .disabled(self.git_panel.mutating)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.change_git_index(
                                                     crate::git::ChangeAction::Stage(stage.clone()),
@@ -206,7 +208,7 @@ impl Workspace {
                                     row.child(
                                         crate::ui::icon_control(("unstage-file", index), LucideIcon::Minus, crate::i18n::message!(language, "unstageFile")).tooltip(crate::i18n::message!(language, "unstageFile"))
                                             .small()
-                                            .disabled(self.git_mutating)
+                                            .disabled(self.git_panel.mutating)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.change_git_index(
                                                     crate::git::ChangeAction::Unstage(
@@ -219,7 +221,7 @@ impl Workspace {
                                     )
                                 })
                         }))
-                        .children(self.git_diff_file.iter().map(|path| {
+                        .children(self.git_panel.diff_file.iter().map(|path| {
                             div()
                                 .flex()
                                 .items_center()
@@ -236,7 +238,7 @@ impl Workspace {
                                     crate::ui::action_button("show-all-git-diffs")
                                         .label(crate::i18n::message!(language, "allFiles"))
                                         .small()
-                                        .disabled(self.git_mutating)
+                                        .disabled(self.git_panel.mutating)
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.filter_git_diff(None, window, cx)
                                         })),

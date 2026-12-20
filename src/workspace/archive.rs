@@ -85,7 +85,7 @@ impl Workspace {
                             })
                         }) {
                             this.layout.selected_checkout = None;
-                            this.git_preview = None;
+                            this.git_panel.preview = None;
                             this.persist(cx);
                         }
                         let archived = rows

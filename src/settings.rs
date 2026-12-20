@@ -181,7 +181,7 @@ impl Workspace {
             (&self.local_profile_name, translate(language, "profileName", None)),
             (&self.local_profile_email, translate(language, "profileEmail", None)),
             (&self.rename_account_name, translate(language, "accountName", None)),
-            (&self.git_commit_message, translate(language, "gitCommitMessage", None)),
+            (&self.git_panel.commit_message, translate(language, "gitCommitMessage", None)),
             (&self.clone_inputs[0], translate(language, "repositoryUrl", None)),
             (&self.clone_inputs[1], translate(language, "folderName", None)),
             (&self.project_preferences_inputs[0], translate(language, "projectName", None)),
@@ -1451,6 +1451,29 @@ fn choice(language: Language, id: &'static str, enabled: bool) -> Button {
         .selected(enabled)
 }
 
+fn navigation_button(cx: &App, id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
+    let label = label.into();
+    crate::ui::action_button(id)
+        .ghost()
+        .small()
+        .w_full()
+        .accessibility_label(label.clone())
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    gpui_icons::lucide(icon)
+                        .size(px(14.))
+                        .flex_shrink_0()
+                        .text_color(rgb(colors(cx).muted)),
+                )
+                .child(div().min_w_0().truncate().child(label)),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{GROUPS, SettingsPage, fold, matches_settings_search};
@@ -1491,27 +1514,4 @@ mod tests {
             assert_eq!(super::fold(original), expected);
         }
     }
-}
-
-fn navigation_button(cx: &App, id: &'static str, icon: LucideIcon, label: impl Into<SharedString>) -> Button {
-    let label = label.into();
-    crate::ui::action_button(id)
-        .ghost()
-        .small()
-        .w_full()
-        .accessibility_label(label.clone())
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    gpui_icons::lucide(icon)
-                        .size(px(14.))
-                        .flex_shrink_0()
-                        .text_color(rgb(colors(cx).muted)),
-                )
-                .child(div().min_w_0().truncate().child(label)),
-        )
 }

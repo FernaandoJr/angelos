@@ -24,27 +24,22 @@ fn shell(builder: TerminalBuilder) -> Terminal<PtyTransport> {
 
 #[test]
 fn strip_host_terminal_env_removes_host_identity_vars() {
-    // SAFETY: no other test in this process reads these keys, and each is
-    // removed again before the test returns.
-    unsafe {
-        std::env::set_var("WARP_TEST_SESSION_UUID", "test-session");
-        std::env::set_var("TERM_PROGRAM", "WarpTerminal");
-        std::env::set_var("PLAIN_TEST_VAR", "kept");
+    let entries = [
+        ("WARP_TEST_SESSION_UUID", "test-session"),
+        ("TERM_PROGRAM", "WarpTerminal"),
+        ("PLAIN_TEST_VAR", "kept"),
+    ];
+    let mut command = CommandBuilder::new("/bin/sh");
+    for (key, value) in entries {
+        command.env(key, value);
     }
-
-    let command = PtyCommand::new("/bin/sh").to_builder();
+    strip_host_terminal_env(&mut command, entries.map(|(key, _)| OsString::from(key)));
 
     assert_eq!(command.get_env("WARP_TEST_SESSION_UUID"), None);
     assert_eq!(command.get_env("TERM_PROGRAM"), None);
     assert_eq!(command.get_env("PLAIN_TEST_VAR"),
                Some(std::ffi::OsStr::new("kept")));
 
-    // SAFETY: as above.
-    unsafe {
-        std::env::remove_var("WARP_TEST_SESSION_UUID");
-        std::env::remove_var("TERM_PROGRAM");
-        std::env::remove_var("PLAIN_TEST_VAR");
-    }
 }
 
 #[test]

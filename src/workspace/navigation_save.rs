@@ -1,0 +1,208 @@
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use super::{Workspace, WorkspaceState};
+use crate::{accounts, diagnostics, i18n::UiError, platform, project_sessions::ProjectSessions};
+use gpui_kit::{AppContext, Context, Window};
+use serde_json::json;
+
+struct SaveQueue<T> {
+    pending: Mutex<Option<T>>,
+    writer: Mutex<()>,
+}
+
+impl<T> Default for SaveQueue<T> {
+    fn default() -> Self {
+        Self {
+            pending: Mutex::new(None),
+            writer: Mutex::new(()),
+        }
+    }
+}
+
+impl<T> SaveQueue<T> {
+    fn stage(&self, value: T) {
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(value);
+    }
+
+    fn flush(&self, save: impl FnOnce(&T) -> io::Result<()>) -> io::Result<()> {
+        let _writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(value) = pending
+            && let Err(error) = save(&value)
+        {
+            self.pending
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get_or_insert(value);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn commit(&self, value: &T, save: impl FnOnce(&T) -> io::Result<()>) -> io::Result<()> {
+        let _writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        save(value)?;
+        self.pending
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct NavigationWrites {
+    layout: SaveQueue<WorkspaceState>,
+    sessions: SaveQueue<ProjectSessions>,
+}
+
+impl NavigationWrites {
+    fn save_sessions(value: &ProjectSessions) -> io::Result<()> {
+        value.save(&platform::data_dir()?)
+    }
+
+    pub(super) fn commit_sessions(&self, sessions: &ProjectSessions) -> io::Result<()> {
+        self.sessions.commit(sessions, Self::save_sessions)
+    }
+
+    pub(super) fn commit_layout(&self, layout: &WorkspaceState) -> io::Result<()> {
+        self.layout.commit(layout, accounts::save_workspace)
+    }
+
+    pub(crate) fn flush(&self) -> io::Result<()> {
+        let sessions = self.sessions.flush(Self::save_sessions);
+        let layout = self.layout.flush(accounts::save_workspace);
+        sessions.and(layout)
+    }
+}
+
+impl Workspace {
+    pub(crate) fn navigation_writes(&self) -> Arc<NavigationWrites> {
+        Arc::clone(&self.navigation_writes)
+    }
+
+    pub(crate) fn save_workspace_layout(&self) -> io::Result<()> {
+        self.navigation_writes.commit_layout(&self.layout)
+    }
+
+    pub(super) fn queue_navigation_save(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.layout.git_panel_open = Some(self.git_panel.open);
+        self.layout.selected_project = self.selected_project;
+        if let Some(sessions) = self.project_sessions.as_mut() {
+            sessions.selected_project = self.selected_project;
+            self.navigation_writes.sessions.stage(sessions.clone());
+        }
+        self.navigation_writes.layout.stage(self.layout.clone());
+        let writes = self.navigation_writes();
+        self.navigation_save_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(35))
+                .await;
+            let result = cx.background_spawn(async move { writes.flush() }).await;
+            if let Err(error) = result {
+                diagnostics::event(
+                    "workspace.navigation.save_failed",
+                    json!({"kind": format!("{:?}", error.kind())}),
+                );
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.error = Some(UiError::context("workspaceSaveFailed", error));
+                    cx.notify();
+                });
+            }
+        }));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_navigation_coalesces_and_cannot_overwrite_a_confirmed_write() -> io::Result<()> {
+        let queue = SaveQueue::default();
+        let mut written = Vec::new();
+        queue.stage(1);
+        queue.stage(2);
+        queue.flush(|value| {
+            written.push(*value);
+            Ok(())
+        })?;
+        queue.stage(3);
+        queue.commit(&4, |value| {
+            written.push(*value);
+            Ok(())
+        })?;
+        queue.flush(|value| {
+            written.push(*value);
+            Ok(())
+        })?;
+        assert_eq!(written, [2, 4]);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_navigation_flush_leaves_the_newest_snapshot_pending() -> io::Result<()> {
+        let queue = SaveQueue::default();
+        queue.stage(1);
+        assert!(
+            queue
+                .flush(|_| Err(io::Error::other("simulated write failure")))
+                .is_err()
+        );
+        queue.flush(|value| {
+            assert_eq!(*value, 1);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "timing comparison for durable navigation snapshot bursts"]
+    fn benchmark_navigation_save_burst() -> io::Result<()> {
+        use std::time::Instant;
+
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("navigation.json");
+        let snapshots: Vec<_> = (0..64)
+            .map(|selected| serde_json::to_vec(&json!({
+                "selected": selected,
+                "conversations": (0..250).map(|id| format!("conversation-{id}")).collect::<Vec<_>>(),
+            })))
+            .collect::<Result<_, _>>()?;
+        for _ in 0..3 {
+            let start = Instant::now();
+            for snapshot in &snapshots {
+                accounts::write_atomic(&path, snapshot)?;
+            }
+            let synchronous = start.elapsed();
+            let queue = SaveQueue::default();
+            let start = Instant::now();
+            for snapshot in &snapshots {
+                queue.stage(snapshot.clone());
+            }
+            let foreground = start.elapsed();
+            queue.flush(|snapshot| accounts::write_atomic(&path, snapshot))?;
+            assert_eq!(&std::fs::read(&path)?, snapshots.last().unwrap());
+            println!("64 durable saves: {synchronous:?} -> {:?} total, {foreground:?} staging", start.elapsed());
+        }
+        Ok(())
+    }
+}
