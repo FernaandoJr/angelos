@@ -18,9 +18,13 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(crate::i18n::message!(
-                crate::i18n::Language::resolve(self.layout.language), "selectCloneParent"
-            ).into()),
+            prompt: Some(
+                crate::i18n::message!(
+                    crate::i18n::Language::resolve(self.layout.language),
+                    "selectCloneParent"
+                )
+                .into(),
+            ),
         });
         let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         self.clone_in_progress = Some(cancelled.clone());
@@ -42,7 +46,11 @@ impl Workspace {
                     None => None,
                 },
                 Ok(Ok(None)) | Err(_) => None,
-                Ok(Err(error)) => Some(Err(UiError::with_arg("folderPickerFailed", "detail", error.to_string()))),
+                Ok(Err(error)) => Some(Err(UiError::with_arg(
+                    "folderPickerFailed",
+                    "detail",
+                    error.to_string(),
+                ))),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.clone_in_progress = None;
@@ -77,7 +85,13 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "selectGitRepository").into()),
+            prompt: Some(
+                crate::i18n::message!(
+                    crate::i18n::Language::resolve(self.layout.language),
+                    "selectGitRepository"
+                )
+                .into(),
+            ),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
@@ -94,7 +108,11 @@ impl Workspace {
                     .map_err(crate::i18n::UiError::from)
                 }
                 Ok(Ok(None)) | Err(_) => return,
-                Ok(Err(error)) => Err(UiError::with_arg("folderPickerFailed", "detail", error.to_string())),
+                Ok(Err(error)) => Err(UiError::with_arg(
+                    "folderPickerFailed",
+                    "detail",
+                    error.to_string(),
+                )),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
@@ -132,7 +150,9 @@ impl Workspace {
         let became_visible = projects.iter().any(|project| project.id == id)
             && !self.projects.iter().any(|project| project.id == id);
         self.projects = projects;
-        if self.selected_project == Some(id) && !self.projects.iter().any(|project| project.id == id) {
+        if self.selected_project == Some(id)
+            && !self.projects.iter().any(|project| project.id == id)
+        {
             if let Some(active) = self.active.take() {
                 self.active_project_tabs.insert(Some(id), active);
             }
@@ -143,11 +163,18 @@ impl Workspace {
             self.persist(cx);
         }
         if removed {
-            let project_tabs: Vec<_> = self.tabs.iter().filter(|tab| match tab {
-                Tab::ProjectChat { project, .. } => *project == id,
-                Tab::Terminal(terminal) => self.terminal_checkout_guards.get(terminal)
-                    .is_some_and(|terminal| terminal.project == id),
-            }).cloned().collect();
+            let project_tabs: Vec<_> = self
+                .tabs
+                .iter()
+                .filter(|tab| match tab {
+                    Tab::ProjectChat { project, .. } => *project == id,
+                    Tab::Terminal(terminal) => self
+                        .terminal_checkout_guards
+                        .get(terminal)
+                        .is_some_and(|terminal| terminal.project == id),
+                })
+                .cloned()
+                .collect();
             for tab in &project_tabs {
                 match tab {
                     Tab::ProjectChat { chat, .. } => self.stop_project_chat(*chat, cx),
@@ -158,7 +185,8 @@ impl Workspace {
                 }
             }
             self.tabs.retain(|tab| !project_tabs.contains(tab));
-            self.split_terminals.retain(|split| !project_tabs.contains(&split.owner));
+            self.split_terminals
+                .retain(|split| !project_tabs.contains(&split.owner));
             self.active_project_tabs.remove(&Some(id));
         }
         if became_visible {
@@ -183,7 +211,8 @@ impl Workspace {
         self.expanded_projects.insert(project.id);
         if self.selected_project != Some(project.id) {
             if let Some(active) = self.active.take() {
-                self.active_project_tabs.insert(self.selected_project, active);
+                self.active_project_tabs
+                    .insert(self.selected_project, active);
             }
             self.selected_project = Some(project.id);
             let remembered = self.active_project_tabs.get(&self.selected_project);
@@ -198,9 +227,14 @@ impl Workspace {
             {
                 self.start_project_chat(project, chat, window, cx);
             }
-            let checkout = self.active.as_ref()
+            let checkout = self
+                .active
+                .as_ref()
                 .and_then(|tab| self.tab_checkout(tab))
-                .map_or_else(|| project.primary_checkout.clone(), |(_, path)| project.current_checkout(path).to_owned());
+                .map_or_else(
+                    || project.primary_checkout.clone(),
+                    |(_, path)| project.current_checkout(path).to_owned(),
+                );
             self.layout.selected_checkout = Some(checkout.clone());
             self.git_panel.preview = None;
             if self.git_panel.open {

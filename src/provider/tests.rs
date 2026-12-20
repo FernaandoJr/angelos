@@ -14,7 +14,12 @@ fn provider_capabilities_and_reasons_resolve_in_each_locale() {
                 if let Support::Unsupported(reason) = adapter.support(capability) {
                     let explanation = translate(language, reason, None);
                     assert_ne!(explanation, reason);
-                    assert!(adapter.unsupported(capability).localized(language).contains(&explanation));
+                    assert!(
+                        adapter
+                            .unsupported(capability)
+                            .localized(language)
+                            .contains(&explanation)
+                    );
                 }
             }
         }
@@ -72,7 +77,9 @@ pub(super) fn assert_capabilities_are_honest(adapter: &dyn ProviderAdapter) {
                 .as_ref()
                 .map_or_else(|error| unavailable_in(error).is_none(), |_| true),
             // These capabilities are observed through a running agent session.
-            Capability::ResumeConversation | Capability::McpTools | Capability::Activity => continue,
+            Capability::ResumeConversation | Capability::McpTools | Capability::Activity => {
+                continue;
+            }
             Capability::Usage => adapter.usage().is_some(),
             Capability::AutomaticUsageWindow => adapter.automatic_window().is_some(),
             Capability::Delegation => adapter.delegation().is_some(),

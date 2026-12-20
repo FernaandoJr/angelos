@@ -21,10 +21,10 @@ use windows_sys::Win32::{
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LoadImageW, SM_CXICON,
-            SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_SHOW, SendMessageW, ShowWindowAsync,
-            HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IDC_HAND, LoadCursorW,
-            SetCursor, WM_NCDESTROY, WM_SETCURSOR, WM_SETICON,
+            DestroyIcon, HICON, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, ICON_BIG, ICON_SMALL, IDC_HAND,
+            IMAGE_ICON, LoadCursorW, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+            SW_HIDE, SW_SHOW, SendMessageW, SetCursor, ShowWindowAsync, WM_NCDESTROY, WM_SETCURSOR,
+            WM_SETICON,
         },
     },
 };

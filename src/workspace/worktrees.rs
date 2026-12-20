@@ -16,8 +16,7 @@ impl Workspace {
         let base = self.worktree_base.read(cx).value().trim().to_owned();
         let base = (!self.use_existing_branch).then_some(base);
         if branch.is_empty() || base.as_ref().is_some_and(String::is_empty) {
-            self.error =
-                Some(UiError::message("missingWorktreeBranch"));
+            self.error = Some(UiError::message("missingWorktreeBranch"));
             cx.notify();
             return;
         }
@@ -102,7 +101,13 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some(crate::i18n::message!(crate::i18n::Language::resolve(self.layout.language), "selectExistingWorktree").into()),
+            prompt: Some(
+                crate::i18n::message!(
+                    crate::i18n::Language::resolve(self.layout.language),
+                    "selectExistingWorktree"
+                )
+                .into(),
+            ),
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = match picker.await {
@@ -172,7 +177,8 @@ impl Workspace {
                         crate::platform::data_dir()
                             .and_then(|data| project.visible_checkouts(&data)),
                         archived,
-                        crate::platform::data_dir().and_then(|data| project.managed_checkouts(&data)),
+                        crate::platform::data_dir()
+                            .and_then(|data| project.managed_checkouts(&data)),
                     )
                 })
                 .await;
@@ -182,10 +188,15 @@ impl Workspace {
                 }
                 this.project_refreshes.remove(&id);
                 match result.2 {
-                    Ok(worktrees) => { this.project_worktrees.insert(id, worktrees); }
+                    Ok(worktrees) => {
+                        this.project_worktrees.insert(id, worktrees);
+                    }
                     Err(error) => {
                         this.project_worktrees.remove(&id);
-                        diagnostics::event("projects.worktree_catalog_failed", json!({"project": id, "error": error.to_string()}));
+                        diagnostics::event(
+                            "projects.worktree_catalog_failed",
+                            json!({"project": id, "error": error.to_string()}),
+                        );
                     }
                 }
                 match result.0 {

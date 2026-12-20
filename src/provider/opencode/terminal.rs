@@ -46,8 +46,9 @@ impl Terminal {
             .tempdir_in(home)?;
         let plugin = runtime.path().join("terminal.mjs");
         fs::write(&plugin, include_bytes!("terminal.mjs"))?;
-        let plugin = Url::from_file_path(plugin)
-            .map_err(|_| crate::i18n::io_message(io::ErrorKind::Other, "opencodeInvalidPluginPath"))?;
+        let plugin = Url::from_file_path(plugin).map_err(|_| {
+            crate::i18n::io_message(io::ErrorKind::Other, "opencodeInvalidPluginPath")
+        })?;
         let config = runtime.path().join("tui.json");
         fs::write(
             &config,
@@ -57,7 +58,9 @@ impl Terminal {
             port_file: runtime.path().join("port"),
             token: uuid::Uuid::new_v4().simple().to_string(),
             workspace_session: checkout.map(|(chat, _)| chat),
-            checkout: checkout.map(|(_, path)| crate::live::CheckoutIdentity::capture(path)).transpose()?,
+            checkout: checkout
+                .map(|(_, path)| crate::live::CheckoutIdentity::capture(path))
+                .transpose()?,
         };
         let terminal = terminal
             .env("HOME", runtime.path())
@@ -138,7 +141,10 @@ impl Target {
             checkout.validate()?;
         }
         if read_address(&self.active)? != self.address {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeTerminalReopened"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::Other,
+                "opencodeTerminalReopened",
+            ));
         }
         let url = format!("http://127.0.0.1:{}{path}", self.port);
         let request = match body {
@@ -190,14 +196,19 @@ impl DelegationTarget for Target {
 
     fn context(&self) -> io::Result<Value> {
         self.check_conversation(None)?;
-        Ok(json!({"thread_id": self.conversation, "workspace_session": self.address.workspace_session}))
+        Ok(
+            json!({"thread_id": self.conversation, "workspace_session": self.address.workspace_session}),
+        )
     }
 
     fn check_workspace(&self, chat: uuid::Uuid, path: &Path) -> io::Result<()> {
         if self.address.workspace_session != Some(chat)
-            || self.address.checkout.as_ref() != Some(&crate::live::CheckoutIdentity::capture(path)?)
+            || self.address.checkout.as_ref()
+                != Some(&crate::live::CheckoutIdentity::capture(path)?)
         {
-            return Err(io::Error::other("The live OpenCode conversation belongs to a different checkout or chat."));
+            return Err(io::Error::other(
+                "The live OpenCode conversation belongs to a different checkout or chat.",
+            ));
         }
         Ok(())
     }
@@ -233,10 +244,16 @@ impl DelegationTarget for Target {
             })),
         )?;
         if response.status() == StatusCode::CONFLICT {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeConversationBusy"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::Other,
+                "opencodeConversationBusy",
+            ));
         }
         if response.status() != StatusCode::ACCEPTED {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeDelegationNotAccepted"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::Other,
+                "opencodeDelegationNotAccepted",
+            ));
         }
         if let Some(control) = control {
             control.mark_running(&message);
@@ -245,16 +262,25 @@ impl DelegationTarget for Target {
         let deadline = Instant::now() + REPLY_TIMEOUT;
         while Instant::now() < deadline {
             match self.request(&reply, None) {
-                Ok(response) if matches!(response.status(), StatusCode::NO_CONTENT | StatusCode::GATEWAY_TIMEOUT) => {}
+                Ok(response)
+                    if matches!(
+                        response.status(),
+                        StatusCode::NO_CONTENT | StatusCode::GATEWAY_TIMEOUT
+                    ) => {}
                 Ok(response) => return decode(response),
-                Err(error) if error.get_ref()
-                    .and_then(|source| source.downcast_ref::<gpui_pre_reqwest::Error>())
-                    .is_some_and(|error| error.is_timeout()) => {}
+                Err(error)
+                    if error
+                        .get_ref()
+                        .and_then(|source| source.downcast_ref::<gpui_pre_reqwest::Error>())
+                        .is_some_and(|error| error.is_timeout()) => {}
                 Err(error) => return Err(error),
             }
             thread::sleep(Duration::from_millis(350));
         }
-        Err(crate::i18n::io_message(io::ErrorKind::TimedOut, "opencodeDelegationTimeout"))
+        Err(crate::i18n::io_message(
+            io::ErrorKind::TimedOut,
+            "opencodeDelegationTimeout",
+        ))
     }
 }
 
@@ -263,7 +289,10 @@ impl UsageSource for super::OpenCode {
         let target = Target::connect(home)?;
         let observation = target.read_usage()?;
         if !server::valid_session(&observation.conversation) {
-            return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "opencodeInvalidConversationData"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::InvalidData,
+                "opencodeInvalidConversationData",
+            ));
         }
         if let Some(total) = observation.total {
             let tokens = TokenUsage {
@@ -348,7 +377,10 @@ fn check_open(home: &Path) -> io::Result<()> {
     match lock.try_lock() {
         Err(fs::TryLockError::WouldBlock) => Ok(()),
         Err(error) => Err(error.into()),
-        Ok(()) => Err(crate::i18n::io_message(io::ErrorKind::Other, "opencodeTerminalClosed")),
+        Ok(()) => Err(crate::i18n::io_message(
+            io::ErrorKind::Other,
+            "opencodeTerminalClosed",
+        )),
     }
 }
 
@@ -382,7 +414,11 @@ fn usage_retries_only_the_read_after_a_gateway_timeout() -> io::Result<()> {
     with_test_relay(
         &[
             ("GET /usage", "504 Gateway Timeout", ""),
-            ("GET /usage", "200 OK", r#"{"conversation":"ses_fixture","total":{"input":5,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}"#),
+            (
+                "GET /usage",
+                "200 OK",
+                r#"{"conversation":"ses_fixture","total":{"input":5,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}"#,
+            ),
         ],
         |target| {
             let observation = target.read_usage()?;
@@ -398,13 +434,20 @@ fn usage_retries_only_the_read_after_a_gateway_timeout() -> io::Result<()> {
 fn delegation_retries_reply_read_without_resubmitting() -> io::Result<()> {
     with_test_relay(
         &[
-            ("GET /conversation", "200 OK", r#"{"conversation":"ses_fixture"}"#),
+            (
+                "GET /conversation",
+                "200 OK",
+                r#"{"conversation":"ses_fixture"}"#,
+            ),
             ("POST /submit", "202 Accepted", ""),
             ("GET /reply?", "504 Gateway Timeout", ""),
             ("GET /reply?", "200 OK", r#"["fixture response"]"#),
         ],
         |target| {
-            assert_eq!(Box::new(target).send("sender", "test message", None)?, ["fixture response"]);
+            assert_eq!(
+                Box::new(target).send("sender", "test message", None)?,
+                ["fixture response"]
+            );
             Ok(())
         },
     )

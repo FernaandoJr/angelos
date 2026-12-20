@@ -22,7 +22,11 @@ impl LiveSession {
 
     fn idle_binding(&self) -> io::Result<Option<fs::File>> {
         let binding = self.endpoint.binding_lock()?;
-        let busy = self.relay_state.quota_fallback.turn_pending.load(Ordering::Acquire)
+        let busy = self
+            .relay_state
+            .quota_fallback
+            .turn_pending
+            .load(Ordering::Acquire)
             || self.turn_status() == TurnStatus::Working
             || has_delegation(&self.endpoint)?;
         Ok((!busy).then_some(binding))

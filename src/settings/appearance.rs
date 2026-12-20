@@ -5,17 +5,38 @@ impl Workspace {
         let language = Language::resolve(self.layout.language);
         section(crate::i18n::message!(language, "profile"))
             .child(
-                setting_row(cx, crate::i18n::message!(language, "profileName"), crate::i18n::message!(language, "profileNameHelp")).child(
-                    div().w(rems(12.)).child(Input::new(&self.local_profile_name).aria_label(crate::i18n::message!(language, "profileName"))),
+                setting_row(
+                    cx,
+                    crate::i18n::message!(language, "profileName"),
+                    crate::i18n::message!(language, "profileNameHelp"),
+                )
+                .child(
+                    div().w(rems(12.)).child(
+                        Input::new(&self.local_profile_name)
+                            .aria_label(crate::i18n::message!(language, "profileName")),
+                    ),
                 ),
             )
             .child(
-                setting_row(cx, crate::i18n::message!(language, "profileEmail"), crate::i18n::message!(language, "profileEmailHelp")).child(
-                    div().w(rems(12.)).child(Input::new(&self.local_profile_email).aria_label(crate::i18n::message!(language, "profileEmail"))),
+                setting_row(
+                    cx,
+                    crate::i18n::message!(language, "profileEmail"),
+                    crate::i18n::message!(language, "profileEmailHelp"),
+                )
+                .child(
+                    div().w(rems(12.)).child(
+                        Input::new(&self.local_profile_email)
+                            .aria_label(crate::i18n::message!(language, "profileEmail")),
+                    ),
                 ),
             )
             .child(
-                setting_row(cx, crate::i18n::message!(language, "profilePhoto"), crate::i18n::message!(language, "profilePhotoHelp")).child(
+                setting_row(
+                    cx,
+                    crate::i18n::message!(language, "profilePhoto"),
+                    crate::i18n::message!(language, "profilePhotoHelp"),
+                )
+                .child(
                     div()
                         .flex()
                         .items_center()
@@ -44,7 +65,10 @@ impl Workspace {
                                                 this.local_profile_error = None;
                                             }
                                             Err(error) => {
-                                                this.local_profile_error = Some(crate::local_profile::ProfileError::Photo(error.into()))
+                                                this.local_profile_error =
+                                                    Some(crate::local_profile::ProfileError::Photo(
+                                                        error.into(),
+                                                    ))
                                             }
                                         }
                                         cx.notify();
@@ -54,7 +78,12 @@ impl Workspace {
                 ),
             )
             .when_some(self.local_profile_error.as_ref(), |section, error| {
-                section.child(div().text_sm().text_color(rgb(colors(cx).error)).child(error.localized(language)))
+                section.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(colors(cx).error))
+                        .child(error.localized(language)),
+                )
             })
     }
 
@@ -63,7 +92,9 @@ impl Workspace {
         let email = self.local_profile_email.read(cx).value().trim().to_owned();
         if !email.is_empty()
             && !email.split_once('@').is_some_and(|(user, domain)| {
-                !user.is_empty() && !domain.is_empty() && !domain.contains('@')
+                !user.is_empty()
+                    && !domain.is_empty()
+                    && !domain.contains('@')
                     && !email.chars().any(char::is_whitespace)
             })
         {
@@ -72,7 +103,10 @@ impl Workspace {
             return;
         }
         if name == self.layout.local_profile_name && email == self.layout.local_profile_email {
-            if matches!(self.local_profile_error, Some(crate::local_profile::ProfileError::InvalidEmail)) {
+            if matches!(
+                self.local_profile_error,
+                Some(crate::local_profile::ProfileError::InvalidEmail)
+            ) {
                 self.local_profile_error = None;
                 cx.notify();
             }
@@ -110,8 +144,7 @@ impl Workspace {
                 Ok(Ok(Some(paths))) => match paths.into_iter().next() {
                     Some(path) => {
                         cx.background_spawn(async move {
-                            crate::local_profile::import_photo(&path)
-                                .map(Some)
+                            crate::local_profile::import_photo(&path).map(Some)
                         })
                         .await
                     }
@@ -126,7 +159,10 @@ impl Workspace {
                 match result {
                     Ok(Some(photo)) => this.local_profile_photo = Some(photo),
                     Ok(None) => {}
-                    Err(error) => this.local_profile_error = Some(crate::local_profile::ProfileError::Photo(error)),
+                    Err(error) => {
+                        this.local_profile_error =
+                            Some(crate::local_profile::ProfileError::Photo(error))
+                    }
                 }
                 cx.notify();
             });
@@ -134,7 +170,12 @@ impl Workspace {
         .detach();
     }
 
-    pub(crate) fn set_appearance(&mut self, appearance: Appearance, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_appearance(
+        &mut self,
+        appearance: Appearance,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         self.layout.appearance = appearance;
         self.apply_theme_choice(window, cx);
     }
@@ -143,7 +184,11 @@ impl Workspace {
         if self.layout.app_icon != id {
             self.layout.app_icon = id;
             #[cfg(windows)]
-            crate::tray::apply_app_icon(crate::app_icon::selected(self.layout.app_icon), _window, cx);
+            crate::tray::apply_app_icon(
+                crate::app_icon::selected(self.layout.app_icon),
+                _window,
+                cx,
+            );
             self.persist(cx);
         }
     }
@@ -154,11 +199,18 @@ impl Workspace {
             .flat_map(|(style, icons)| icons.iter().map(move |&(id, color)| (id, color, style)))
             .collect();
         let active_icon = crate::app_icon::selected(self.layout.app_icon);
-        let current = choices.iter().position(|&(id, _, _)| id == active_icon).unwrap_or(0);
+        let current = choices
+            .iter()
+            .position(|&(id, _, _)| id == active_icon)
+            .unwrap_or(0);
         let previous = (current + choices.len() - 1) % choices.len();
         let next = (current + 1) % choices.len();
         let (_, color, style) = choices[current];
-        let caption = format!("{} · {}", translate(language, color, None), translate(language, style, None));
+        let caption = format!(
+            "{} · {}",
+            translate(language, color, None),
+            translate(language, style, None)
+        );
         let arrow = |id, icon: LucideIcon, key, choice| {
             let label = translate(language, key, None);
             crate::ui::icon_control(id, icon, label)
@@ -171,22 +223,48 @@ impl Workspace {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appIcon", None)))
-            .child(div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap_2()
-                .p_3()
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(colors(cx).border))
-                .bg(rgb(colors(cx).surface))
-                .child(div().flex().items_center().gap_3()
-                    .child(arrow("app-icon-previous", LucideIcon::ChevronLeft, "appIconPrevious", choices[previous].0))
-                    .child(crate::app_icon::preview(active_icon, rems(3.75)))
-                    .child(arrow("app-icon-next", LucideIcon::ChevronRight, "appIconNext", choices[next].0)))
-                .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(caption)))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(translate(language, "appIcon", None)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(colors(cx).border))
+                    .bg(rgb(colors(cx).surface))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(arrow(
+                                "app-icon-previous",
+                                LucideIcon::ChevronLeft,
+                                "appIconPrevious",
+                                choices[previous].0,
+                            ))
+                            .child(crate::app_icon::preview(active_icon, rems(3.75)))
+                            .child(arrow(
+                                "app-icon-next",
+                                LucideIcon::ChevronRight,
+                                "appIconNext",
+                                choices[next].0,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(colors(cx).muted))
+                            .child(caption),
+                    ),
+            )
     }
 
     pub(super) fn appearance_picker(&self, cx: &Context<Self>, language: Language) -> Div {
@@ -195,15 +273,26 @@ impl Workspace {
             .items_center()
             .justify_between()
             .gap_2()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(translate(language, "appTheme", None)))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(translate(language, "appTheme", None)),
+            )
             .child(
                 TabBar::new("appearance-mode")
                     .segmented()
                     .last_empty_space(div())
                     .children(Appearance::MODES.map(|mode| {
-                        Tab::new().label(translate(language, mode.label(), None)).cursor_pointer()
+                        Tab::new()
+                            .label(translate(language, mode.label(), None))
+                            .cursor_pointer()
                     }))
-                    .selected_index(Appearance::MODES.iter().position(|mode| *mode == self.layout.appearance).unwrap_or(1))
+                    .selected_index(
+                        Appearance::MODES
+                            .iter()
+                            .position(|mode| *mode == self.layout.appearance)
+                            .unwrap_or(1),
+                    )
                     .on_click(cx.listener(|this, index: &usize, window, cx| {
                         if let Some(mode) = Appearance::MODES.get(*index) {
                             this.set_appearance(*mode, window, cx);

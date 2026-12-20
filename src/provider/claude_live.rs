@@ -16,10 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{
-    accounts,
-    live::TurnStatus,
-};
+use crate::{accounts, live::TurnStatus};
 
 pub(super) const LIVE_ENV: &str = "ANGELOS_CLAUDE_LIVE";
 const REGISTRATION: &str = "angelos-claude-active.json";
@@ -173,8 +170,6 @@ impl Activity {
         }
         Ok(true)
     }
-
-
 }
 
 fn trimmed(mut text: String) -> String {
@@ -341,7 +336,10 @@ fn active_dir(home: &Path) -> io::Result<PathBuf> {
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("angelos-claude-"))
     {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeActivityFolderInvalid"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "claudeActivityFolderInvalid",
+        ));
     }
     Ok(dir)
 }

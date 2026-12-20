@@ -12,11 +12,18 @@ pub(super) struct RelayContext<'a> {
 }
 
 pub(super) fn run_relay(listener: TcpListener, context: RelayContext<'_>) {
-    let RelayContext { endpoint, home, stopped, state, .. } = &context;
+    let RelayContext {
+        endpoint,
+        home,
+        stopped,
+        state,
+        ..
+    } = &context;
     while !stopped.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                if let Err(error) = relay_terminal(stream, &context) && !stopped.load(Ordering::Acquire)
+                if let Err(error) = relay_terminal(stream, &context)
+                    && !stopped.load(Ordering::Acquire)
                 {
                     diagnostics::event(
                         "codex.relay.error",
@@ -28,12 +35,21 @@ pub(super) fn run_relay(listener: TcpListener, context: RelayContext<'_>) {
                         }),
                     );
                 }
-                state.approvals
+                state
+                    .approvals
                     .lock()
                     .unwrap_or_else(|error| error.into_inner())
                     .clear();
-                state.quota_fallback.turn_pending.store(false, Ordering::Release);
-                state.quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
+                state
+                    .quota_fallback
+                    .turn_pending
+                    .store(false, Ordering::Release);
+                state
+                    .quota_fallback
+                    .failure
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
                 if let Err(error) = endpoint.clear_binding() {
                     eprintln!("Vínculo da conversa Codex: {error}");
                 }
@@ -51,9 +67,22 @@ pub(super) fn run_relay(listener: TcpListener, context: RelayContext<'_>) {
 
 fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<()> {
     let RelayContext {
-        endpoint, home, checkpoint: checkpoint_path, cwd, relocate_thread, stopped, state, permissions,
+        endpoint,
+        home,
+        checkpoint: checkpoint_path,
+        cwd,
+        relocate_thread,
+        stopped,
+        state,
+        permissions,
     } = *context;
-    let RelayState { approvals, completed_turn, turn_status, quota_fallback, selected_thread } = state;
+    let RelayState {
+        approvals,
+        completed_turn,
+        turn_status,
+        quota_fallback,
+        selected_thread,
+    } = state;
     let bearer = format!(
         "Bearer {}",
         fs::read_to_string(&endpoint.token_file)?.trim()
@@ -103,12 +132,20 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                         turn_binding = Some(endpoint.binding_lock()?);
                         pending_turn = request.get("id").cloned();
                         quota_fallback.turn_pending.store(true, Ordering::Release);
-                        quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
+                        quota_fallback
+                            .failure
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .take();
                     }
-                    Some("thread/start" | "thread/resume" | "thread/fork") if request.get("id").is_some() => {
+                    Some("thread/start" | "thread/resume" | "thread/fork")
+                        if request.get("id").is_some() =>
+                    {
                         let _guard = endpoint.binding_lock()?;
                         endpoint.clear_binding()?;
-                        *selected_thread.lock().unwrap_or_else(|error| error.into_inner()) = None;
+                        *selected_thread
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = None;
                         selection_requests.push(request["id"].clone());
                         if apply_launch_permissions {
                             permissions.configure_thread(&mut request["params"]);
@@ -117,7 +154,8 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                             && request["method"] == "thread/resume"
                             && request["params"]["threadId"] == thread
                         {
-                            request["params"]["cwd"] = json!(crate::platform::terminal_directory(cwd));
+                            request["params"]["cwd"] =
+                                json!(crate::platform::terminal_directory(cwd));
                         }
                         message = Message::Text(request.to_string().into());
                     }
@@ -164,13 +202,16 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                         if apply_launch_permissions {
                             apply_launch_permissions = false;
                             let result = &response["result"];
-                            diagnostics::event("codex.permissions.applied", json!({
-                                "profile": diagnostics::profile(home), "thread": id,
-                                "requested_approval_policy": permissions.approval_policy,
-                                "requested_sandbox": permissions.sandbox,
-                                "approval_policy": result["approvalPolicy"].as_str(),
-                                "sandbox": result["sandbox"]["type"].as_str(),
-                            }));
+                            diagnostics::event(
+                                "codex.permissions.applied",
+                                json!({
+                                    "profile": diagnostics::profile(home), "thread": id,
+                                    "requested_approval_policy": permissions.approval_policy,
+                                    "requested_sandbox": permissions.sandbox,
+                                    "approval_policy": result["approvalPolicy"].as_str(),
+                                    "sandbox": result["sandbox"]["type"].as_str(),
+                                }),
+                            );
                         }
                         if let Some(path) = record["path"]
                             .as_str()
@@ -190,9 +231,14 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                         };
                         thread.observe_rollout(record);
                         thread.checkpoint(checkpoint_path)?;
-                        if selected.as_ref().is_none_or(|previous| previous.id != thread.id) {
+                        if selected
+                            .as_ref()
+                            .is_none_or(|previous| previous.id != thread.id)
+                        {
                             let saved = TurnStatus::restore(home, &thread.id);
-                            let status = record["turns"].as_array().and_then(|turns| turns.last())
+                            let status = record["turns"]
+                                .as_array()
+                                .and_then(|turns| turns.last())
                                 .map(TurnStatus::from_turn)
                                 .or(saved)
                                 .unwrap_or_default();
@@ -217,16 +263,23 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                             &endpoint.active_thread_path(),
                             thread.id.as_bytes(),
                         )?;
-                        *selected_thread.lock().unwrap_or_else(|error| error.into_inner()) = Some(thread.id.clone());
+                        *selected_thread
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner()) = Some(thread.id.clone());
                         record_activity(endpoint, &json!({"threadId":thread.id}));
-                        if thread.checkpointed && turn_status.load(Ordering::Relaxed) != TurnStatus::Working as u8
-                            && usage::read(home, None).limits.is_some_and(|limits| limits.exhausted(usage::now()))
+                        if thread.checkpointed
+                            && turn_status.load(Ordering::Relaxed) != TurnStatus::Working as u8
+                            && usage::read(home, None)
+                                .limits
+                                .is_some_and(|limits| limits.exhausted(usage::now()))
                         {
-                            *quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()) =
-                                Some(QuotaFailure {
-                                    thread: thread.id.clone(),
-                                    completed_turn: completed_turn.load(Ordering::Acquire),
-                                });
+                            *quota_fallback
+                                .failure
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner()) = Some(QuotaFailure {
+                                thread: thread.id.clone(),
+                                completed_turn: completed_turn.load(Ordering::Acquire),
+                            });
                         }
                     }
                 }
@@ -244,14 +297,25 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                         // Codex can finish the turn that uses the last of the quota.
                         // Switch at that boundary without requiring another failed prompt.
                         let exhausted = turn["status"] == "completed"
-                            && usage::read(home, None).limits.is_some_and(|limits| limits.exhausted(usage::now()));
+                            && usage::read(home, None)
+                                .limits
+                                .is_some_and(|limits| limits.exhausted(usage::now()));
                         if is_quota_failure(turn) || exhausted {
-                            *quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()) =
-                                Some(QuotaFailure { thread: thread.id.clone(), completed_turn: sequence });
+                            *quota_fallback
+                                .failure
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner()) = Some(QuotaFailure {
+                                thread: thread.id.clone(),
+                                completed_turn: sequence,
+                            });
                         }
                         TurnStatus::from_turn(&response["params"]["turn"])
                     } else {
-                        quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take();
+                        quota_fallback
+                            .failure
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .take();
                         TurnStatus::Working
                     };
                     status.save(home, &thread.id);

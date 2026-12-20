@@ -201,7 +201,10 @@ mod tests {
             let foreground = start.elapsed();
             queue.flush(|snapshot| accounts::write_atomic(&path, snapshot))?;
             assert_eq!(&std::fs::read(&path)?, snapshots.last().unwrap());
-            println!("64 durable saves: {synchronous:?} -> {:?} total, {foreground:?} staging", start.elapsed());
+            println!(
+                "64 durable saves: {synchronous:?} -> {:?} total, {foreground:?} staging",
+                start.elapsed()
+            );
         }
         Ok(())
     }

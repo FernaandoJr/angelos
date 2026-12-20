@@ -4,7 +4,10 @@ use std::pin::pin;
 use std::task::Poll;
 use std::{io, path::PathBuf};
 
-use futures_util::{StreamExt, stream::{self, Stream}};
+use futures_util::{
+    StreamExt,
+    stream::{self, Stream},
+};
 use gpui_kit::{AppContext, Context, Task, Window};
 use serde_json::json;
 use uuid::Uuid;
@@ -160,7 +163,10 @@ impl Workspace {
                 };
                 let manual_refresh = manual.is_some();
                 let executor = cx.background_executor().clone();
-                let mut codex_left = profiles.iter().filter(|profile| profile.provider == ProviderId::CODEX).count();
+                let mut codex_left = profiles
+                    .iter()
+                    .filter(|profile| profile.provider == ProviderId::CODEX)
+                    .count();
                 let mut work = bounded_usage_reads(profiles.into_iter().map(|profile| {
                     let mut poll = state.remove(&profile.id).unwrap_or_default();
                     let manual = match manual.as_ref() {
@@ -171,7 +177,11 @@ impl Workspace {
                     };
                     executor.spawn(async move {
                         let reading = poll.refresh(&profile, manual, !manual_refresh, now);
-                        CompletedProfile { profile, poll, reading }
+                        CompletedProfile {
+                            profile,
+                            poll,
+                            reading,
+                        }
                     })
                 }));
                 let mut next_state = HashMap::new();
@@ -188,33 +198,42 @@ impl Workspace {
                     } else {
                         vec![completed]
                     };
-                    if this.update_in(cx, |this, window, cx| {
-                        let mut changed = false;
-                        let mut history_changed = false;
-                        for CompletedProfile { profile, poll, reading } in cohort {
-                            if !this.accepts_usage_reading(&profile) {
-                                continue;
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            let mut changed = false;
+                            let mut history_changed = false;
+                            for CompletedProfile {
+                                profile,
+                                poll,
+                                reading,
+                            } in cohort
+                            {
+                                if !this.accepts_usage_reading(&profile) {
+                                    continue;
+                                }
+                                let Some(reading) = reading else { continue };
+                                if let Some(history) = reading.history {
+                                    this.usage_schedule_history
+                                        .insert(profile.id.clone(), history);
+                                    history_changed = true;
+                                }
+                                if this.usage.get(&profile.id) != Some(&reading.value) {
+                                    this.usage.insert(profile.id.clone(), reading.value);
+                                    changed = true;
+                                }
+                                next_state.insert(profile.id, poll);
                             }
-                            let Some(reading) = reading else { continue };
-                            if let Some(history) = reading.history {
-                                this.usage_schedule_history.insert(profile.id.clone(), history);
-                                history_changed = true;
+                            if history_changed {
+                                window.refresh();
                             }
-                            if this.usage.get(&profile.id) != Some(&reading.value) {
-                                this.usage.insert(profile.id.clone(), reading.value);
-                                changed = true;
+                            if changed {
+                                this.usage_now = usage::now();
+                                this.evaluate_cached_rotation(window, cx);
+                                cx.notify();
                             }
-                            next_state.insert(profile.id, poll);
-                        }
-                        if history_changed {
-                            window.refresh();
-                        }
-                        if changed {
-                            this.usage_now = usage::now();
-                            this.evaluate_cached_rotation(window, cx);
-                            cx.notify();
-                        }
-                    }).is_err() {
+                        })
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -353,12 +372,26 @@ mod tests {
         let (fast, fast_read) = futures_channel::oneshot::channel();
         let mut work = bounded_usage_reads([slow_read, fast_read].into_iter());
         let mut cx = std::task::Context::from_waker(Waker::noop());
-        assert!(std::pin::Pin::new(&mut work).poll_next(&mut cx).is_pending());
+        assert!(
+            std::pin::Pin::new(&mut work)
+                .poll_next(&mut cx)
+                .is_pending()
+        );
         fast.send(2).unwrap();
-        assert!(matches!(std::pin::Pin::new(&mut work).poll_next(&mut cx), Poll::Ready(Some(Ok(2)))));
-        assert!(std::pin::Pin::new(&mut work).poll_next(&mut cx).is_pending());
+        assert!(matches!(
+            std::pin::Pin::new(&mut work).poll_next(&mut cx),
+            Poll::Ready(Some(Ok(2)))
+        ));
+        assert!(
+            std::pin::Pin::new(&mut work)
+                .poll_next(&mut cx)
+                .is_pending()
+        );
         slow.send(1).unwrap();
-        assert!(matches!(std::pin::Pin::new(&mut work).poll_next(&mut cx), Poll::Ready(Some(Ok(1)))));
+        assert!(matches!(
+            std::pin::Pin::new(&mut work).poll_next(&mut cx),
+            Poll::Ready(Some(Ok(1)))
+        ));
     }
 
     #[test]

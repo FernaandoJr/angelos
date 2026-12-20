@@ -1,8 +1,8 @@
 use gpui_icons::LucideIcon;
 use gpui_kit::{component::Icon, prelude::FluentBuilder, *};
 
-use crate::{diagnostics, workspace::Workspace};
 use crate::i18n::{Language, translate};
+use crate::{diagnostics, workspace::Workspace};
 
 use crate::theme::colors;
 
@@ -194,9 +194,21 @@ impl Workspace {
                             .flex()
                             .flex_col()
                             .gap(crate::theme::ui_rem(8.))
-                            .child(shortcut(cx, translate(language, "createWorkspace", None), None))
-                            .child(shortcut(cx, translate(language, "previousWorkspace", None), Some(LucideIcon::ArrowUp)))
-                            .child(shortcut(cx, translate(language, "nextWorkspace", None), Some(LucideIcon::ArrowDown))),
+                            .child(shortcut(
+                                cx,
+                                translate(language, "createWorkspace", None),
+                                None,
+                            ))
+                            .child(shortcut(
+                                cx,
+                                translate(language, "previousWorkspace", None),
+                                Some(LucideIcon::ArrowUp),
+                            ))
+                            .child(shortcut(
+                                cx,
+                                translate(language, "nextWorkspace", None),
+                                Some(LucideIcon::ArrowDown),
+                            )),
                     ),
             )
     }
@@ -225,7 +237,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current = self.projects.iter().position(|project| Some(project.id) == self.selected_project);
+        let current = self
+            .projects
+            .iter()
+            .position(|project| Some(project.id) == self.selected_project);
         let Some(index) = adjacent(self.projects.len(), current, forward) else {
             return;
         };

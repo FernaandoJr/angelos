@@ -49,9 +49,7 @@ impl ProviderAdapter for OpenCode {
                 Support::Supported
             }
             Capability::SignIn => Support::Unsupported("opencodeConnect"),
-            Capability::AutomaticUsageWindow => {
-                Support::Unsupported("opencodeNoUsage")
-            }
+            Capability::AutomaticUsageWindow => Support::Unsupported("opencodeNoUsage"),
             Capability::Delegation => Support::Supported,
             Capability::Activity | Capability::ListConversations => {
                 Support::Unsupported("opencodeHistoryInCli")
@@ -117,7 +115,13 @@ fn start_managed_session(
             .arg("--session")
             .arg(&id)
             .cwd(cwd);
-        let (terminal, session) = terminal::Terminal::attach(home, server, terminal, &directory, project_chat.map(|chat| (chat, cwd)))?;
+        let (terminal, session) = terminal::Terminal::attach(
+            home,
+            server,
+            terminal,
+            &directory,
+            project_chat.map(|chat| (chat, cwd)),
+        )?;
         Ok((id, terminal, session))
     })
 }
@@ -385,7 +389,13 @@ mod tests {
         }
         let checkout = fixture.path().join("workspace");
         fs::create_dir(&checkout)?;
-        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&checkout).status()?.success());
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(&checkout)
+                .status()?
+                .success()
+        );
         let profile = crate::accounts::create_account(
             &Registry::builtin(),
             &data.join("accounts"),
@@ -570,7 +580,13 @@ mod tests {
             })?);
         let checkout = fixture.path().join("workspace with spaces");
         fs::create_dir(&checkout)?;
-        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&checkout).status()?.success());
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(&checkout)
+                .status()?
+                .success()
+        );
         let checkout_id = uuid::Uuid::new_v4();
         let registry = Registry::builtin();
         let first = crate::accounts::create_account(&registry, fixture.path(), &ID, "OpenCode A")?;

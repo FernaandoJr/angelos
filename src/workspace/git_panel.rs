@@ -24,12 +24,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.git_panel.open = true;
-        if self.git_panel.preview
+        if self
+            .git_panel
+            .preview
             .as_ref()
             .is_none_or(|preview| preview.path != path)
         {
             self.git_panel.diff_file = None;
-            self.git_panel.commit_message
+            self.git_panel
+                .commit_message
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.layout.selected_checkout = Some(path.clone());
@@ -46,7 +49,13 @@ impl Workspace {
         if self.git_panel.mutating {
             return;
         }
-        if let Some(GitPreview { project, path, result: Some(Ok(_)), .. }) = &self.git_panel.preview {
+        if let Some(GitPreview {
+            project,
+            path,
+            result: Some(Ok(_)),
+            ..
+        }) = &self.git_panel.preview
+        {
             self.refresh_git_preview(project.clone(), path.clone(), Some(action), window, cx);
         }
     }
@@ -83,18 +92,26 @@ impl Workspace {
         let mutating = action.is_some();
         let committing = matches!(action, Some(crate::git::ChangeAction::Commit(_)));
         let file = self.git_panel.diff_file.clone();
-        let reviewed = self.git_panel.preview
+        let reviewed = self
+            .git_panel
+            .preview
             .take()
             .and_then(|preview| preview.result?.ok());
         self.git_panel.mutating |= mutating;
-        self.git_panel.preview = Some(GitPreview { request, project: project.clone(), path: path.clone(), result: None });
+        self.git_panel.preview = Some(GitPreview {
+            request,
+            project: project.clone(),
+            path: path.clone(),
+            result: None,
+        });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     if let Some(action) = action {
-                        let expected =
-                            reviewed.ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "refreshGitPanel"))?;
+                        let expected = reviewed.ok_or_else(|| {
+                            crate::i18n::io_message(io::ErrorKind::Other, "refreshGitPanel")
+                        })?;
                         project.apply_reviewed_change(
                             &crate::platform::data_dir()?,
                             &path,
@@ -116,7 +133,8 @@ impl Workspace {
                 {
                     diagnostics::event("projects.git.preview", json!({"ok": result.is_ok()}));
                     if committing && result.is_ok() {
-                        this.git_panel.commit_message
+                        this.git_panel
+                            .commit_message
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
                     preview.result = Some(result.map_err(crate::i18n::UiError::from));

@@ -27,7 +27,8 @@ impl Workspace {
                     let percent = this.entered_zoom_percent(surface, cx);
                     this.set_zoom_percent(surface, percent, window, cx);
                 }
-            }).detach();
+            })
+            .detach();
             cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
                 let step = match event {
                     NumberInputEvent::Step(StepAction::Decrement) => -1,
@@ -35,7 +36,8 @@ impl Workspace {
                 };
                 let percent = adjusted_zoom(this.entered_zoom_percent(surface, cx), step);
                 this.set_zoom_percent(surface, percent, window, cx);
-            }).detach();
+            })
+            .detach();
         }
         let zoom_owner = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
@@ -326,7 +328,12 @@ impl Workspace {
         }
     }
 
-    fn zoom_focused_surface(&mut self, step: i8, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn zoom_focused_surface(
+        &mut self,
+        step: i8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.settings_page.is_none()
             && !self.project_dialog_open
             && let Some(tab) = self.active.as_ref()
@@ -345,7 +352,12 @@ impl Workspace {
                 return true;
             }
         }
-        self.set_zoom_percent(ZoomSurface::Interface, adjusted_zoom(self.ui_zoom(), step), window, cx);
+        self.set_zoom_percent(
+            ZoomSurface::Interface,
+            adjusted_zoom(self.ui_zoom(), step),
+            window,
+            cx,
+        );
         true
     }
 
@@ -366,8 +378,10 @@ impl Workspace {
         style.link_modifier_hint = crate::i18n::message!(language, "terminalLinkCtrlClick").into();
         style.link_copy_label = crate::i18n::message!(language, "terminalLinkCopy").into();
         style.link_settings_label = crate::i18n::message!(language, "terminalLinkSettings").into();
-        style.paste_requires_protection = crate::i18n::message!(language, "terminalProtectedPasteRequired").into();
-        style.file_path_rejected = crate::i18n::message!(language, "terminalFilePathRejected").into();
+        style.paste_requires_protection =
+            crate::i18n::message!(language, "terminalProtectedPasteRequired").into();
+        style.file_path_rejected =
+            crate::i18n::message!(language, "terminalFilePathRejected").into();
         style.image_limit = crate::i18n::message!(language, "terminalImageLimit").into();
         style.preparing_image = crate::i18n::message!(language, "terminalPreparingImage").into();
         style.image_failed = crate::i18n::message!(language, "terminalImageFailed").into();
@@ -378,12 +392,17 @@ impl Workspace {
     }
 
     pub(crate) fn terminal_zoom(&self, cx: &App) -> u16 {
-        self.layout.terminal_zoom_percent.unwrap_or_else(|| {
-            self.layout.terminal_font_size.map_or(100, |size| {
-                let base = gpui_kit::component::Theme::global(cx).mono_font_size.as_f32();
-                (100. * f32::from(size.clamp(10, 24)) / base).round() as u16
+        self.layout
+            .terminal_zoom_percent
+            .unwrap_or_else(|| {
+                self.layout.terminal_font_size.map_or(100, |size| {
+                    let base = gpui_kit::component::Theme::global(cx)
+                        .mono_font_size
+                        .as_f32();
+                    (100. * f32::from(size.clamp(10, 24)) / base).round() as u16
+                })
             })
-        }).clamp(75, 160)
+            .clamp(75, 160)
     }
 
     pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
@@ -413,12 +432,26 @@ impl Workspace {
     }
 
     pub(crate) fn terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.projects.iter().find(|p| Some(p.id) == self.selected_project).cloned() {
-            let path = self.layout.selected_checkout.clone().unwrap_or_else(|| project.primary_checkout.clone());
+        if let Some(project) = self
+            .projects
+            .iter()
+            .find(|p| Some(p.id) == self.selected_project)
+            .cloned()
+        {
+            let path = self
+                .layout
+                .selected_checkout
+                .clone()
+                .unwrap_or_else(|| project.primary_checkout.clone());
             self.launch_checkout_terminal(project, path, false, window, cx);
         } else {
             let (key, command) = self.shell_command();
-            self.open_terminal(TerminalTitle::Shell { key, folder: None }, command, window, cx);
+            self.open_terminal(
+                TerminalTitle::Shell { key, folder: None },
+                command,
+                window,
+                cx,
+            );
         }
     }
 

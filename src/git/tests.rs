@@ -118,9 +118,17 @@ fn preview_discovery_preserves_newlines_in_checkout_paths() -> io::Result<()> {
     let linked = fixture.path().join("linked\ncheckout");
     run(
         &project.primary_checkout,
-        &[OsStr::new("worktree"), OsStr::new("add"), OsStr::new("--detach"), linked.as_os_str()],
+        &[
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("--detach"),
+            linked.as_os_str(),
+        ],
     )?;
-    assert_eq!(Repository::discover_for_preview(&linked)?, Repository::discover(&linked)?);
+    assert_eq!(
+        Repository::discover_for_preview(&linked)?,
+        Repository::discover(&linked)?
+    );
     Ok(())
 }
 
@@ -164,19 +172,39 @@ fn archive_preview_matches_explicit_discovery_for_clean_and_dirty_worktrees() ->
     std::fs::create_dir(&dependency)?;
     let dependency = fixture_project(&dependency)?.primary_checkout;
     let dependency = git_argument_path(&dependency);
-    run(path, &[
-        OsStr::new("-c"), OsStr::new("protocol.file.allow=always"),
-        OsStr::new("submodule"), OsStr::new("add"), OsStr::new("--"),
-        dependency.as_os_str(), OsStr::new("dependency"),
-    ])?;
-    run(path, &[
-        "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-        "-c", "commit.gpgSign=false", "commit", "-qm", "Add submodule",
-    ])?;
+    run(
+        path,
+        &[
+            OsStr::new("-c"),
+            OsStr::new("protocol.file.allow=always"),
+            OsStr::new("submodule"),
+            OsStr::new("add"),
+            OsStr::new("--"),
+            dependency.as_os_str(),
+            OsStr::new("dependency"),
+        ],
+    )?;
+    run(
+        path,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "Add submodule",
+        ],
+    )?;
     check(true)?;
     check(false)?;
     std::fs::write(path.join("dependency/new.txt"), "submodule change")?;
-    assert_eq!(check(true).unwrap_err().to_string(), check(false).unwrap_err().to_string());
+    assert_eq!(
+        check(true).unwrap_err().to_string(),
+        check(false).unwrap_err().to_string()
+    );
     Ok(())
 }
 
@@ -218,11 +246,20 @@ fn project_chat_checkouts_are_private_and_reused_on_retry() -> io::Result<()> {
     assert_ne!(first.branch, second.branch);
     assert!(first.path.starts_with(data.canonicalize()?));
     let name = first.name.as_deref().unwrap();
-    assert_eq!(first.path.file_name().and_then(|file| file.to_str()), Some(name));
+    assert_eq!(
+        first.path.file_name().and_then(|file| file.to_str()),
+        Some(name)
+    );
     assert_eq!(name.split('-').count(), 2);
     assert_eq!(first.branch, format!("refs/heads/angelos/{name}"));
-    assert_eq!(first.path.parent().unwrap().file_name(), project.primary_checkout.file_name());
-    assert_eq!(project.managed_checkout_at(&data, &first.path)?.unwrap().id, chat);
+    assert_eq!(
+        first.path.parent().unwrap().file_name(),
+        project.primary_checkout.file_name()
+    );
+    assert_eq!(
+        project.managed_checkout_at(&data, &first.path)?.unwrap().id,
+        chat
+    );
     std::fs::write(first.path.join("draft.txt"), "private edit")?;
     assert!(!second.path.join("draft.txt").exists());
     assert!(!project.primary_checkout.join("draft.txt").exists());
@@ -242,12 +279,19 @@ fn concurrent_chat_creation_and_same_named_projects_keep_separate_paths() -> io:
         let first = scope.spawn(|| project.ensure_chat_checkout(&data, chat));
         let retried = scope.spawn(|| project.ensure_chat_checkout(&data, chat));
         let concurrent = scope.spawn(|| other.ensure_chat_checkout(&data, uuid::Uuid::new_v4()));
-        (first.join().unwrap(), retried.join().unwrap(), concurrent.join().unwrap())
+        (
+            first.join().unwrap(),
+            retried.join().unwrap(),
+            concurrent.join().unwrap(),
+        )
     });
     let first = first?;
     assert_eq!(first.path, retried?.path);
     let concurrent = concurrent?;
-    let roots = [first.path.parent().unwrap().file_name().unwrap(), concurrent.path.parent().unwrap().file_name().unwrap()];
+    let roots = [
+        first.path.parent().unwrap().file_name().unwrap(),
+        concurrent.path.parent().unwrap().file_name().unwrap(),
+    ];
     assert!(roots.contains(&std::ffi::OsStr::new("repository")));
     assert!(roots.contains(&std::ffi::OsStr::new("repository-2")));
     Ok(())
@@ -265,7 +309,8 @@ fn shared_chat_worktree_exposes_the_same_edits_and_blocks_archive() -> io::Resul
     let first = session.new_chat("first".into(), Some(shared.id));
     let second = session.new_chat("second".into(), Some(shared.id));
     let path_for = |chat| {
-        project.managed_checkout(&data, session.chats[&chat].worktree.unwrap())
+        project
+            .managed_checkout(&data, session.chats[&chat].worktree.unwrap())
             .and_then(|checkout| project.resolve_checkout(&checkout.path))
     };
     let writer = project.session_guard(&data)?;
@@ -276,7 +321,10 @@ fn shared_chat_worktree_exposes_the_same_edits_and_blocks_archive() -> io::Resul
     assert!(project.archive_checkout(&data, &preview).is_err());
 
     std::fs::write(writer_path.join("shared.txt"), "visible to both chats")?;
-    assert_eq!(std::fs::read_to_string(reader_path.join("shared.txt"))?, "visible to both chats");
+    assert_eq!(
+        std::fs::read_to_string(reader_path.join("shared.txt"))?,
+        "visible to both chats"
+    );
     assert!(!project.primary_checkout.join("shared.txt").exists());
     drop((writer, reader));
     assert!(project.archive_checkout(&data, &preview).is_err());
@@ -318,19 +366,18 @@ fn discovery_reports_live_branch_without_exposing_local_paths() -> io::Result<()
     let fixture = tempfile::tempdir()?;
     let root = fixture.path();
     let project = fixture_project(root)?;
-    let rows = project.create_checkout_in(
-        &root.join("data"),
-        "feature/context",
-        Some("HEAD"),
-        None,
-    )?;
+    let rows =
+        project.create_checkout_in(&root.join("data"), "feature/context", Some("HEAD"), None)?;
     let link = Repository::discover(&rows[1].path)?;
     let session = uuid::Uuid::new_v4();
     let endpoint = serde_json::json!({
         "address": "ws://127.0.0.1:1", "token_file": root.join("private"),
         "workspace_session":session, "checkout":{"root":link.root,"git_dir":link.git_dir}
     });
-    std::fs::write(root.join(format!("angelos-live-{session}.json")), endpoint.to_string())?;
+    std::fs::write(
+        root.join(format!("angelos-live-{session}.json")),
+        endpoint.to_string(),
+    )?;
     std::fs::write(root.join("active-thread"), "open")?;
     let dest = crate::live::Destination::capture(root, Some(session))?;
     let context = dest.context()?;
@@ -591,23 +638,44 @@ fn batch_archive_revalidates_each_workspace_after_review() -> io::Result<()> {
     project.create_checkout_in(&data, "keep", Some("HEAD"), Some("keep"))?;
     project.create_checkout_in(&data, "archive", Some("HEAD"), Some("archive"))?;
     let ignored = project.create_checkout_in(&data, "ignored", Some("HEAD"), Some("ignored"))?;
-    let ignored = ignored.iter().find(|row| row.name.as_deref() == Some("ignored")).unwrap();
+    let ignored = ignored
+        .iter()
+        .find(|row| row.name.as_deref() == Some("ignored"))
+        .unwrap();
     std::fs::write(ignored.path.join(".gitignore"), "local-only\n")?;
     run(&ignored.path, &["add", ".gitignore"])?;
-    run(&ignored.path, &[
-        "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
-        "-c", "commit.gpgSign=false", "commit", "-qm", "Ignore local file",
-    ])?;
+    run(
+        &ignored.path,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "-qm",
+            "Ignore local file",
+        ],
+    )?;
     std::fs::write(ignored.path.join("local-only"), "preserve")?;
     let external = root.join("external");
     run(
         &repo,
-        &[OsStr::new("worktree"), OsStr::new("add"), OsStr::new("--detach"), external.as_os_str()],
+        &[
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            OsStr::new("--detach"),
+            external.as_os_str(),
+        ],
     )?;
     let mut rows = project.archive_candidates(&data)?;
     assert_eq!(rows.len(), 5);
     assert!(matches!(rows[0].status, ArchiveStatus::Blocked(_)));
-    assert!(rows.iter().any(|row| row.title == "ignored" && matches!(row.status, ArchiveStatus::Blocked(_))));
+    assert!(
+        rows.iter()
+            .any(|row| row.title == "ignored" && matches!(row.status, ArchiveStatus::Blocked(_)))
+    );
     let external = external.canonicalize()?;
     assert!(rows.iter().any(|row| {
         row.path.canonicalize().is_ok_and(|path| path == external)
@@ -639,7 +707,10 @@ fn batch_archive_revalidates_each_workspace_after_review() -> io::Result<()> {
     );
     assert_eq!(std::fs::read_to_string(keep.join("late.txt"))?, "keep");
     assert!(external.is_dir());
-    assert_eq!(std::fs::read_to_string(ignored.path.join("local-only"))?, "preserve");
+    assert_eq!(
+        std::fs::read_to_string(ignored.path.join("local-only"))?,
+        "preserve"
+    );
     assert_eq!(project.recovery_list(&data)?.len(), 1);
     Ok(())
 }
@@ -790,8 +861,7 @@ fn shows_renamed_paths_and_unstages_both_sides() -> io::Result<()> {
 
 #[test]
 fn classifies_unmerged_status_rows() -> io::Result<()> {
-    let rows =
-        parse_changed_files(b"UU both.txt\0AA added.txt\0DD deleted.txt\0M  staged.txt\0")?;
+    let rows = parse_changed_files(b"UU both.txt\0AA added.txt\0DD deleted.txt\0M  staged.txt\0")?;
     assert!(rows[..3].iter().all(|row| row.conflicted && !row.staged));
     assert!(rows[3].staged && !rows[3].conflicted);
     Ok(())
@@ -940,9 +1010,7 @@ fn linked_worktree_and_subdirectory_share_repository_identity() -> io::Result<()
         preview
             .files
             .iter()
-            .any(|file| file.path == Path::new("untracked.txt")
-                && !file.staged
-                && file.unstaged)
+            .any(|file| file.path == Path::new("untracked.txt") && !file.staged && file.unstaged)
     );
     assert!(
         preview
@@ -1139,9 +1207,7 @@ fn linked_worktree_and_subdirectory_share_repository_identity() -> io::Result<()
         changes(&managed.path, None)?
             .files
             .iter()
-            .any(|file| file.path == Path::new("literal1.txt")
-                && !file.staged
-                && file.unstaged)
+            .any(|file| file.path == Path::new("literal1.txt") && !file.staged && file.unstaged)
     );
     let clone = crate::projects::clone_project_in(
         &data,

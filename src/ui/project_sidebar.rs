@@ -6,43 +6,51 @@ impl Workspace {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let workspace = cx.weak_entity();
         let projects = self.projects.clone();
-        let add_project = icon_control("add-project", LucideIcon::Plus, crate::i18n::message!(language, "addProject"))
-            .tooltip(crate::i18n::message!(language, "addProject"))
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, _| {
-                let add_target = workspace.clone();
-                let clone_target = workspace.clone();
-                let popup = popup
-                    .item(PopupMenuItem::new(crate::i18n::message!(language, "addLocalRepository")).on_click(
-                        move |_, window, cx| {
+        let add_project = icon_control(
+            "add-project",
+            LucideIcon::Plus,
+            crate::i18n::message!(language, "addProject"),
+        )
+        .tooltip(crate::i18n::message!(language, "addProject"))
+        .dropdown_menu_with_anchor(Anchor::TopLeft, move |popup, _, _| {
+            let add_target = workspace.clone();
+            let clone_target = workspace.clone();
+            let popup = popup
+                .item(
+                    PopupMenuItem::new(crate::i18n::message!(language, "addLocalRepository"))
+                        .on_click(move |_, window, cx| {
                             let _ =
                                 add_target.update(cx, |this, cx| this.register_project(window, cx));
-                        },
-                    ))
-                    .item(
-                        PopupMenuItem::new(crate::i18n::message!(language, "cloneByUrl")).on_click(move |_, _, cx| {
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(crate::i18n::message!(language, "cloneByUrl")).on_click(
+                        move |_, _, cx| {
                             let _ = clone_target.update(cx, |this, cx| {
                                 this.clone_open = true;
                                 this.error = None;
                                 cx.notify();
                             });
-                        }),
-                    );
-                projects.iter().fold(popup, |popup, project| {
-                    let workspace = workspace.clone();
-                    let project = project.clone();
-                    popup.item(
-                        PopupMenuItem::new(crate::i18n::message!(
-                            language, "newWorkspaceForProject", project = project.name.as_str(),
-                        )).on_click(
-                            move |_, window, cx| {
-                                let _ = workspace.update(cx, |this, cx| {
-                                    this.begin_project_worktree(project.clone(), window, cx)
-                                });
-                            },
-                        ),
-                    )
-                })
-            });
+                        },
+                    ),
+                );
+            projects.iter().fold(popup, |popup, project| {
+                let workspace = workspace.clone();
+                let project = project.clone();
+                popup.item(
+                    PopupMenuItem::new(crate::i18n::message!(
+                        language,
+                        "newWorkspaceForProject",
+                        project = project.name.as_str(),
+                    ))
+                    .on_click(move |_, window, cx| {
+                        let _ = workspace.update(cx, |this, cx| {
+                            this.begin_project_worktree(project.clone(), window, cx)
+                        });
+                    }),
+                )
+            })
+        });
         div()
             .w(crate::theme::ui_rem(
                 self.layout.sidebar_width.unwrap_or(248.),
@@ -53,7 +61,12 @@ impl Workspace {
             .bg(rgb(colors(cx).chrome))
             .border_r_1()
             .border_color(rgb(colors(cx).border))
-            .child(div().p(spacing::SIDEBAR_INSET).child(Input::new(&self.search).aria_label(crate::i18n::message!(language, "searchAgents"))))
+            .child(
+                div().p(spacing::SIDEBAR_INSET).child(
+                    Input::new(&self.search)
+                        .aria_label(crate::i18n::message!(language, "searchAgents")),
+                ),
+            )
             .child(
                 div()
                     .id("agent-list")
@@ -67,7 +80,12 @@ impl Workspace {
                             .items_center()
                             .justify_between()
                             .p(spacing::SIDEBAR_INSET)
-                            .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(crate::i18n::message!(language, "projects")))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(colors(cx).muted))
+                                    .child(crate::i18n::message!(language, "projects")),
+                            )
                             .child(add_project),
                     )
                     .children(
@@ -75,10 +93,18 @@ impl Workspace {
                             .iter()
                             .filter(|project| {
                                 project.name.to_lowercase().contains(&query)
-                                    || self.project_sessions.as_ref().and_then(|state| state.projects.get(&project.id))
-                                        .is_some_and(|session| session.chats.keys().any(|chat| {
-                                            self.project_chat_account(project.id, *chat).is_some_and(|account| account.name.to_lowercase().contains(&query))
-                                        }))
+                                    || self
+                                        .project_sessions
+                                        .as_ref()
+                                        .and_then(|state| state.projects.get(&project.id))
+                                        .is_some_and(|session| {
+                                            session.chats.keys().any(|chat| {
+                                                self.project_chat_account(project.id, *chat)
+                                                    .is_some_and(|account| {
+                                                        account.name.to_lowercase().contains(&query)
+                                                    })
+                                            })
+                                        })
                             })
                             .map(|project| self.project_sidebar_row(project, window, cx)),
                     ),
@@ -139,9 +165,12 @@ impl Workspace {
             .p(card_inset)
             .rounded(rems(0.625))
             .hover(move |style| style.bg(rgb(palette.hover)))
-            .when(expanded || self.selected_project == Some(id), |card| card.bg(rgb(palette.hover)))
+            .when(expanded || self.selected_project == Some(id), |card| {
+                card.bg(rgb(palette.hover))
+            })
             .child(
-                div().id(SharedString::from(format!("project-{id}")))
+                div()
+                    .id(SharedString::from(format!("project-{id}")))
                     .flex()
                     .items_center()
                     .gap_1()
@@ -417,7 +446,12 @@ impl Workspace {
                                 .disabled(no_accounts)
                                 .on_click(move |_, window, cx| {
                                     let _ = membership_target.update(cx, |this, cx| {
-                                        this.open_project_accounts_dialog(id, project_name.clone(), window, cx);
+                                        this.open_project_accounts_dialog(
+                                            id,
+                                            project_name.clone(),
+                                            window,
+                                            cx,
+                                        );
                                     });
                                 }),
                             )
@@ -446,12 +480,22 @@ impl Workspace {
                                 .pl_3()
                                 .py_0p5()
                                 .child(
-                                    div().absolute().top_0().left_0().w(px(1.)).bg(guide)
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .w(px(1.))
+                                        .bg(guide)
                                         .h(relative(if last { 0.5 } else { 1. })),
                                 )
                                 .child(
-                                    div().absolute().left_0().top(relative(0.5))
-                                        .w_3().h(px(1.)).bg(guide),
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(relative(0.5))
+                                        .w_3()
+                                        .h(px(1.))
+                                        .bg(guide),
                                 )
                                 .child(self.project_chat_row(id, *chat, account, cx))
                         })),
@@ -467,23 +511,37 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        let binding = self.project_sessions.as_ref()
+        let binding = self
+            .project_sessions
+            .as_ref()
             .and_then(|state| state.projects.get(&project))
             .and_then(|session| session.chats.get(&chat));
         let bound = binding.and_then(|binding| binding.worktree);
         let reserve = binding.and_then(|binding| binding.fallback_account.clone());
         let rotation_disabled = binding.is_some_and(|binding| binding.rotation_disabled);
         let codex = account.provider == ProviderId::CODEX;
-        let backups: Vec<_> = self.accounts.iter()
-            .filter(|candidate| account.provider == crate::provider::ProviderId::CODEX
-                && candidate.provider == account.provider && candidate.id != account.id)
+        let backups: Vec<_> = self
+            .accounts
+            .iter()
+            .filter(|candidate| {
+                account.provider == crate::provider::ProviderId::CODEX
+                    && candidate.provider == account.provider
+                    && candidate.id != account.id
+            })
             .map(|candidate| (candidate.id.clone(), candidate.name.clone()))
             .collect();
-        let mut worktrees: Vec<_> = self.project_worktrees.get(&project).into_iter().flatten()
+        let mut worktrees: Vec<_> = self
+            .project_worktrees
+            .get(&project)
+            .into_iter()
+            .flatten()
             .filter(|worktree| worktree.phase == crate::projects::CheckoutPhase::Ready)
             .map(|worktree| {
                 let branch = worktree.branch.trim_start_matches("refs/heads/");
-                (worktree.id, worktree.name.clone().unwrap_or_else(|| branch.to_owned()))
+                (
+                    worktree.id,
+                    worktree.name.clone().unwrap_or_else(|| branch.to_owned()),
+                )
             })
             .collect();
         worktrees.sort_by(|(_, left), (_, right)| left.cmp(right));
@@ -501,98 +559,211 @@ impl Workspace {
                 self.project_chat_turn_status(chat),
                 div().min_w_0().truncate().child(account.name.clone()),
             ))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_project_chat(project, chat, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_project_chat(project, chat, window, cx)
+            }))
             .suffix(move |_, cx| {
                 let worktrees = worktrees.clone();
                 let backups = backups.clone();
                 let reserve = reserve.clone();
                 let target = target.clone();
-                div().id(SharedString::from(format!("project-chat-worktree-menu-{chat}")))
+                div()
+                    .id(SharedString::from(format!(
+                        "project-chat-worktree-menu-{chat}"
+                    )))
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(icon_control(
-                        SharedString::from(format!("project-chat-worktrees-{chat}")),
-                        LucideIcon::Ellipsis,
-                        crate::i18n::message!(language, "workspaceActions"),
-                    ).custom(ButtonCustomVariant::new(cx)).xsmall()
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                            let private = target.clone();
-                            let move_to = target.clone();
-                            let new_chat = target.clone();
-                            let destinations = worktrees.clone();
-                            let menu = menu.item(PopupMenuItem::new(crate::i18n::message!(language, "projectChatPrivateWorktree"))
-                                .checked(bound.is_none() || bound == Some(chat))
-                                .on_click(move |_, window, cx| {
-                                    let _ = private.update(cx, |this, cx| this.move_project_chat(project, chat, chat, window, cx));
-                                }));
-                            let menu = if worktrees.is_empty() {
-                                menu
-                            } else {
-                                menu.submenu(crate::i18n::message!(language, "projectChatMoveWorktree"), window, cx, move |menu, _, _| {
-                                    destinations.iter().fold(menu, |menu, (id, label)| {
-                                        let id = *id;
-                                        let target = move_to.clone();
-                                        menu.item(PopupMenuItem::new(label.clone()).checked(bound == Some(id))
-                                            .on_click(move |_, window, cx| {
-                                                let _ = target.update(cx, |this, cx| this.move_project_chat(project, chat, id, window, cx));
-                                            }))
-                                    })
-                                }).submenu(crate::i18n::message!(language, "projectChatNewInWorktree"), window, cx, {
-                                    let worktrees = worktrees.clone();
-                                    move |menu, _, _| {
-                                        worktrees.iter().fold(menu, |menu, (id, label)| {
-                                            let id = *id;
-                                            let target = new_chat.clone();
-                                            menu.item(PopupMenuItem::new(label.clone()).on_click(move |_, window, cx| {
-                                                let _ = target.update(cx, |this, cx| this.new_chat_in_worktree(project, chat, id, window, cx));
-                                            }))
-                                        })
-                                    }
-                                })
-                            };
-                            let menu = if !codex {
-                                menu
-                            } else {
-                                let backups = backups.clone();
-                                let reserve = reserve.clone();
-                                let fallback = target.clone();
-                                menu.submenu(message!(language, "projectChatFallbackMenu"), window, cx, move |menu, _, _| {
-                                    let disable = fallback.clone();
-                                    let inherit = fallback.clone();
-                                    let menu = menu.item(PopupMenuItem::new(message!(language, "rotationInherit"))
-                                        .checked(reserve.is_none() && !rotation_disabled)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = inherit.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, None, false, cx));
-                                        })).item(PopupMenuItem::new(message!(language, "projectChatFallbackOff"))
-                                        .checked(rotation_disabled)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = disable.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, None, true, cx));
-                                        }));
-                                    backups.iter().fold(menu, |menu, (id, name)| {
-                                        let fallback = fallback.clone();
-                                        let checked = reserve.as_ref() == Some(id);
-                                        let id = id.clone();
-                                        menu.item(PopupMenuItem::new(name.clone()).checked(checked)
-                                            .on_click(move |_, _, cx| {
+                    .child(
+                        icon_control(
+                            SharedString::from(format!("project-chat-worktrees-{chat}")),
+                            LucideIcon::Ellipsis,
+                            crate::i18n::message!(language, "workspaceActions"),
+                        )
+                        .custom(ButtonCustomVariant::new(cx))
+                        .xsmall()
+                        .dropdown_menu_with_anchor(
+                            Anchor::TopRight,
+                            move |menu, window, cx| {
+                                let private = target.clone();
+                                let move_to = target.clone();
+                                let new_chat = target.clone();
+                                let destinations = worktrees.clone();
+                                let menu = menu.item(
+                                    PopupMenuItem::new(crate::i18n::message!(
+                                        language,
+                                        "projectChatPrivateWorktree"
+                                    ))
+                                    .checked(bound.is_none() || bound == Some(chat))
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            let _ = private.update(cx, |this, cx| {
+                                                this.move_project_chat(
+                                                    project, chat, chat, window, cx,
+                                                )
+                                            });
+                                        },
+                                    ),
+                                );
+                                let menu = if worktrees.is_empty() {
+                                    menu
+                                } else {
+                                    menu.submenu(
+                                        crate::i18n::message!(language, "projectChatMoveWorktree"),
+                                        window,
+                                        cx,
+                                        move |menu, _, _| {
+                                            destinations.iter().fold(menu, |menu, (id, label)| {
+                                                let id = *id;
+                                                let target = move_to.clone();
+                                                menu.item(
+                                                    PopupMenuItem::new(label.clone())
+                                                        .checked(bound == Some(id))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                target.update(cx, |this, cx| {
+                                                                    this.move_project_chat(
+                                                                        project, chat, id, window,
+                                                                        cx,
+                                                                    )
+                                                                });
+                                                        }),
+                                                )
+                                            })
+                                        },
+                                    )
+                                    .submenu(
+                                        crate::i18n::message!(language, "projectChatNewInWorktree"),
+                                        window,
+                                        cx,
+                                        {
+                                            let worktrees = worktrees.clone();
+                                            move |menu, _, _| {
+                                                worktrees.iter().fold(menu, |menu, (id, label)| {
+                                                    let id = *id;
+                                                    let target = new_chat.clone();
+                                                    menu.item(
+                                                        PopupMenuItem::new(label.clone()).on_click(
+                                                            move |_, window, cx| {
+                                                                let _ = target.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.new_chat_in_worktree(
+                                                                            project, chat, id,
+                                                                            window, cx,
+                                                                        )
+                                                                    },
+                                                                );
+                                                            },
+                                                        ),
+                                                    )
+                                                })
+                                            }
+                                        },
+                                    )
+                                };
+                                let menu = if !codex {
+                                    menu
+                                } else {
+                                    let backups = backups.clone();
+                                    let reserve = reserve.clone();
+                                    let fallback = target.clone();
+                                    menu.submenu(
+                                        message!(language, "projectChatFallbackMenu"),
+                                        window,
+                                        cx,
+                                        move |menu, _, _| {
+                                            let disable = fallback.clone();
+                                            let inherit = fallback.clone();
+                                            let menu = menu
+                                                .item(
+                                                    PopupMenuItem::new(message!(
+                                                        language,
+                                                        "rotationInherit"
+                                                    ))
+                                                    .checked(
+                                                        reserve.is_none() && !rotation_disabled,
+                                                    )
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = inherit.update(cx, |this, cx| {
+                                                            this.set_project_chat_fallback(
+                                                                project, chat, None, false, cx,
+                                                            )
+                                                        });
+                                                    }),
+                                                )
+                                                .item(
+                                                    PopupMenuItem::new(message!(
+                                                        language,
+                                                        "projectChatFallbackOff"
+                                                    ))
+                                                    .checked(rotation_disabled)
+                                                    .on_click(move |_, _, cx| {
+                                                        let _ = disable.update(cx, |this, cx| {
+                                                            this.set_project_chat_fallback(
+                                                                project, chat, None, true, cx,
+                                                            )
+                                                        });
+                                                    }),
+                                                );
+                                            backups.iter().fold(menu, |menu, (id, name)| {
+                                                let fallback = fallback.clone();
+                                                let checked = reserve.as_ref() == Some(id);
                                                 let id = id.clone();
-                                                let _ = fallback.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, Some(id), false, cx));
-                                            }))
-                                    })
-                                })
-                            };
-                            let hide = target.clone();
-                            let remove = target.clone();
-                            menu.separator()
-                                .item(PopupMenuItem::new(message!(language, "hideFromSidebar"))
-                                    .icon(Icon::default().path(LucideIcon::EyeOff.asset_path()))
-                                    .on_click(move |_, window, cx| {
-                                        let _ = hide.update(cx, |this, cx| this.hide_project_chat(project, chat, window, cx));
-                                    }))
-                                .item(PopupMenuItem::new(message!(language, "delete")).danger()
-                                    .icon(Icon::default().path(LucideIcon::Trash2.asset_path()))
-                                    .on_click(move |_, window, cx| {
-                                        let _ = remove.update(cx, |this, cx| this.confirm_remove_project_chat(project, chat, window, cx));
-                                    }))
-                        }))
+                                                menu.item(
+                                                    PopupMenuItem::new(name.clone())
+                                                        .checked(checked)
+                                                        .on_click(move |_, _, cx| {
+                                                            let id = id.clone();
+                                                            let _ =
+                                                                fallback.update(cx, |this, cx| {
+                                                                    this.set_project_chat_fallback(
+                                                                        project,
+                                                                        chat,
+                                                                        Some(id),
+                                                                        false,
+                                                                        cx,
+                                                                    )
+                                                                });
+                                                        }),
+                                                )
+                                            })
+                                        },
+                                    )
+                                };
+                                let hide = target.clone();
+                                let remove = target.clone();
+                                menu.separator()
+                                    .item(
+                                        PopupMenuItem::new(message!(language, "hideFromSidebar"))
+                                            .icon(
+                                                Icon::default()
+                                                    .path(LucideIcon::EyeOff.asset_path()),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                let _ = hide.update(cx, |this, cx| {
+                                                    this.hide_project_chat(
+                                                        project, chat, window, cx,
+                                                    )
+                                                });
+                                            }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(message!(language, "delete"))
+                                            .danger()
+                                            .icon(
+                                                Icon::default()
+                                                    .path(LucideIcon::Trash2.asset_path()),
+                                            )
+                                            .on_click(move |_, window, cx| {
+                                                let _ = remove.update(cx, |this, cx| {
+                                                    this.confirm_remove_project_chat(
+                                                        project, chat, window, cx,
+                                                    )
+                                                });
+                                            }),
+                                    )
+                            },
+                        ),
+                    )
             })
     }
 

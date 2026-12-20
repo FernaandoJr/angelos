@@ -118,7 +118,11 @@ impl ProviderAdapter for ClaudeAdapter {
             .truncate(false)
             .open(home.join(LOCK))?;
         lock.try_lock().map_err(|error| {
-            io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
+            io::Error::other(crate::i18n::UiError::with_arg(
+                "profileSessionLocked",
+                "detail",
+                error.to_string(),
+            ))
         })?;
         let binding = binding_path(home, request.checkout.as_ref().map(|checkout| checkout.id));
         // Claude keys transcripts by working directory, so the directory must be
@@ -140,7 +144,13 @@ impl ProviderAdapter for ClaudeAdapter {
                 .as_ref()
                 .map_or(&[], |checkout| checkout.previous),
         )?;
-        let host = LiveHost::start(home, request.executable, conversation, binding.clone(), &cwd)?;
+        let host = LiveHost::start(
+            home,
+            request.executable,
+            conversation,
+            binding.clone(),
+            &cwd,
+        )?;
         let command = terminal_command(
             program,
             home,
@@ -163,7 +173,6 @@ impl ProviderAdapter for ClaudeAdapter {
         }))
     }
 
-
     fn handle_hook(&self, input: &mut dyn io::Read) -> io::Result<()> {
         claude_live::run_hook(input)
     }
@@ -180,7 +189,8 @@ impl ProviderAdapter for ClaudeAdapter {
 
     fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
         let status: serde_json::Value = serde_json::from_slice(&self.auth_status(home)?)?;
-        Ok(status["email"].as_str()
+        Ok(status["email"]
+            .as_str()
             .filter(|email| status["loggedIn"] == true && !email.trim().is_empty())
             .map(|email| AccountIdentity {
                 email: email.to_owned(),
@@ -214,7 +224,10 @@ fn parse_login_state(stdout: &[u8]) -> io::Result<LoginState> {
     match status["loggedIn"].as_bool() {
         Some(true) => Ok(LoginState::LoggedIn),
         Some(false) => Ok(LoginState::LoggedOut),
-        None => Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeLoginStatusMissing")),
+        None => Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "claudeLoginStatusMissing",
+        )),
     }
 }
 
@@ -233,7 +246,9 @@ impl AgentSession for ClaudeSession {
     }
 
     fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
-        Some(crate::live::ConversationIdentity::Recorded(self.binding.clone()))
+        Some(crate::live::ConversationIdentity::Recorded(
+            self.binding.clone(),
+        ))
     }
 
     fn turn_status(&self) -> crate::live::TurnStatus {
@@ -268,7 +283,10 @@ fn select_conversation(
     if let Some(requested) = requested {
         let id = parse(requested)?;
         if !transcript_exists(home, id, cwd, previous)? {
-            return Err(crate::i18n::io_message(io::ErrorKind::NotFound, "claudeConversationUnavailable"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::NotFound,
+                "claudeConversationUnavailable",
+            ));
         }
         return Ok((id, true));
     }
@@ -326,7 +344,10 @@ fn transcript_exists(
             }
             break;
         }
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeConversationFolderUnverified"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "claudeConversationFolderUnverified",
+        ));
     }
     Ok(false)
 }

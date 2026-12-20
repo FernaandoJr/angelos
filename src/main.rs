@@ -1,33 +1,33 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
-mod accounts;
 mod account_rotation;
+mod accounts;
 mod app_icon;
-mod automatic_window;
-mod local_profile;
 mod assets;
+mod automatic_window;
+mod custom_themes;
 mod delegations;
 mod diagnostics;
 mod git;
-mod live;
 mod i18n;
+mod live;
+mod local_profile;
 mod mcp;
 mod platform;
-mod provider;
 mod project_dialog;
 mod project_identity;
 mod project_sessions;
 mod projects;
+mod provider;
 mod settings;
 mod theme;
-mod custom_themes;
-mod theme_editor;
 mod theme_ai;
 mod theme_ai_ui;
-mod ui;
-mod updates;
+mod theme_editor;
 #[cfg(windows)]
 mod tray;
+mod ui;
+mod updates;
 mod usage;
 mod usage_ui;
 mod welcome;
@@ -160,12 +160,16 @@ fn run_desktop(
                     let writes = navigation_writes.clone();
                     cx.background_executor().spawn(async move {
                         if let Err(error) = writes.flush() {
-                            diagnostics::event("workspace.navigation.quit_save_failed", serde_json::json!({
-                                "kind": format!("{:?}", error.kind()),
-                            }));
+                            diagnostics::event(
+                                "workspace.navigation.quit_save_failed",
+                                serde_json::json!({
+                                    "kind": format!("{:?}", error.kind()),
+                                }),
+                            );
                         }
                     })
-                }).detach();
+                })
+                .detach();
                 workspace.update(cx, |workspace, _| {
                     workspace.update_restart_args = launch_args
                 });

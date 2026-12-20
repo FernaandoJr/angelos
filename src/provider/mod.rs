@@ -28,13 +28,13 @@ use crate::{
 mod acp;
 mod antigravity;
 pub(crate) mod catalog;
-pub(crate) mod install;
 pub(crate) mod claude;
 mod claude_live;
 mod cli_output;
 pub(crate) mod codex;
 mod copilot;
 mod grok;
+pub(crate) mod install;
 mod isolated_home;
 mod mcp_config;
 mod opencode;
@@ -130,8 +130,6 @@ impl Capability {
             Self::Delegation => "receiveDelegations",
         }
     }
-
-
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -165,12 +163,22 @@ impl Unavailable {
     pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
         use crate::i18n::{message, translate};
         match self {
-            Self::UnknownProvider(id) => message!(language, "unknownProvider", provider = id.to_string()),
+            Self::UnknownProvider(id) => {
+                message!(language, "unknownProvider", provider = id.to_string())
+            }
             Self::CliMissing { provider, program } => message!(
-                language, "providerCliMissing", provider = provider.to_string(), program = program.as_str()
+                language,
+                "providerCliMissing",
+                provider = provider.to_string(),
+                program = program.as_str()
             ),
-            Self::Unsupported { provider, capability, reason } => message!(
-                language, "unsupportedProviderAction",
+            Self::Unsupported {
+                provider,
+                capability,
+                reason,
+            } => message!(
+                language,
+                "unsupportedProviderAction",
                 provider = provider.to_string(),
                 capability = translate(language, capability.label_key(), None),
                 reason = translate(language, reason, None)
@@ -249,7 +257,12 @@ pub trait AgentSession: Send {
         None
     }
 
-    fn prepare_account_fallback(&mut self, _destination: &Path, _failure: &crate::live::QuotaFailure, _policy: Option<&crate::account_rotation::Policy>) -> io::Result<String> {
+    fn prepare_account_fallback(
+        &mut self,
+        _destination: &Path,
+        _failure: &crate::live::QuotaFailure,
+        _policy: Option<&crate::account_rotation::Policy>,
+    ) -> io::Result<String> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
@@ -294,7 +307,10 @@ pub trait AgentSession: Send {
 
     /// Confirms that this provider resumed the selected conversation in its new checkout.
     fn confirm_checkout_move(&self) -> io::Result<()> {
-        Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "projectChatResumeUnsupported"))
+        Err(crate::i18n::io_message(
+            io::ErrorKind::Unsupported,
+            "projectChatResumeUnsupported",
+        ))
     }
 
     /// Holds the checkout lock for as long as the session lives.
@@ -320,7 +336,10 @@ pub trait DelegationTarget: Send {
     fn context(&self) -> io::Result<serde_json::Value>;
     fn check_conversation(&self, expected: Option<&str>) -> io::Result<()>;
     fn check_workspace(&self, _chat: uuid::Uuid, _directory: &Path) -> io::Result<()> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "Provider cannot verify the project session."))
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Provider cannot verify the project session.",
+        ))
     }
     fn send(
         self: Box<Self>,
@@ -333,7 +352,11 @@ pub trait DelegationTarget: Send {
 pub trait DelegationEndpoint: Send + Sync {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>>;
 
-    fn capture_project(&self, home: &Path, _chat: uuid::Uuid) -> io::Result<Box<dyn DelegationTarget>> {
+    fn capture_project(
+        &self,
+        home: &Path,
+        _chat: uuid::Uuid,
+    ) -> io::Result<Box<dyn DelegationTarget>> {
         self.capture(home)
     }
 }
@@ -382,7 +405,8 @@ pub trait ProviderAdapter: Send + Sync {
     }
 
     fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
-        self.usage().map_or(Ok(None), |source| source.identity(home))
+        self.usage()
+            .map_or(Ok(None), |source| source.identity(home))
     }
 
     fn usage(&self) -> Option<&dyn UsageSource> {
@@ -396,7 +420,6 @@ pub trait ProviderAdapter: Send + Sync {
     fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
         None
     }
-
 
     /// Handles a CLI hook invocation (`angelos agent hook <provider>`).
     fn handle_hook(&self, _input: &mut dyn io::Read) -> io::Result<()> {

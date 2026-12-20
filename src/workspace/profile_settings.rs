@@ -9,7 +9,8 @@ impl Workspace {
     ) {
         self.error = None;
         self.adding_provider = Some(provider);
-        self.account_name.update(cx, |input, cx| input.set_value("", window, cx));
+        self.account_name
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.open_add_account_dialog(window, cx);
         cx.notify();
     }
@@ -45,11 +46,14 @@ impl Workspace {
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                diagnostics::event("provider.cli.install.finished", json!({
-                    "provider": id,
-                    "ok": result.is_ok(),
-                    "error": result.as_ref().err().map(ToString::to_string),
-                }));
+                diagnostics::event(
+                    "provider.cli.install.finished",
+                    json!({
+                        "provider": id,
+                        "ok": result.is_ok(),
+                        "error": result.as_ref().err().map(ToString::to_string),
+                    }),
+                );
                 this.installing_cli.remove(&id);
                 this.error = result.as_ref().err().cloned();
                 this.provider_cli.insert(id, result);
@@ -75,7 +79,9 @@ impl Workspace {
                     .await;
                 let _ = this.update_in(cx, |this, _, cx| {
                     let id = adapter.id();
-                    if !this.installing_cli.contains(&id) && this.provider_cli.get(&id) != Some(&found) {
+                    if !this.installing_cli.contains(&id)
+                        && this.provider_cli.get(&id) != Some(&found)
+                    {
                         this.provider_cli.insert(id, found);
                         cx.notify();
                     }
@@ -108,16 +114,29 @@ impl Workspace {
         });
     }
 
-    pub(crate) fn delete_provider_account(&mut self, id: AccountId, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn delete_provider_account(
+        &mut self,
+        id: AccountId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         use gpui_kit::component::WindowExt;
         if self.deleting_provider_account.is_some() || self.codex_sign_ins.contains_key(&id) {
             return;
         }
-        let Some(account) = self.agent(&id).cloned() else { return };
-        let chats: Vec<_> = self.project_sessions.iter().flat_map(|state| &state.projects)
-            .flat_map(|(project, session)| session.chats.iter().filter_map(|(chat, binding)| {
-                (binding.account == id).then_some((*project, *chat))
-            })).collect();
+        let Some(account) = self.agent(&id).cloned() else {
+            return;
+        };
+        let chats: Vec<_> = self
+            .project_sessions
+            .iter()
+            .flat_map(|state| &state.projects)
+            .flat_map(|(project, session)| {
+                session.chats.iter().filter_map(|(chat, binding)| {
+                    (binding.account == id).then_some((*project, *chat))
+                })
+            })
+            .collect();
         self.deleting_provider_account = Some(id.clone());
         self.error = None;
         cx.notify();
@@ -125,7 +144,12 @@ impl Workspace {
             let live = loop {
                 let Ok(ready) = this.update_in(cx, |this, _, _| {
                     if this.usage_poll_running
-                        || chats.iter().any(|(_, chat)| matches!(this.project_agents.get(chat), Some(AgentState::Starting { .. })))
+                        || chats.iter().any(|(_, chat)| {
+                            matches!(
+                                this.project_agents.get(chat),
+                                Some(AgentState::Starting { .. })
+                            )
+                        })
                         || this.browser_logins.get(&id) == Some(&None)
                         || this.profile_checks.get(&id).is_some_and(Option::is_none)
                         || this.usage_schedule_running.contains(&id)
@@ -134,25 +158,37 @@ impl Workspace {
                     }
                     let mut sessions = Vec::new();
                     for (_, chat) in &chats {
-                        if let Some(AgentState::Ready { live, .. }) = this.project_agents.remove(chat) {
+                        if let Some(AgentState::Ready { live, .. }) =
+                            this.project_agents.remove(chat)
+                        {
                             sessions.push(live);
                         }
                     }
                     Some(sessions)
-                }) else { return };
+                }) else {
+                    return;
+                };
                 if let Some(live) = ready {
                     break live;
                 }
-                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(100))
+                    .await;
             };
-            let result = cx.background_spawn(async move {
-                drop(live);
-                accounts::delete_account(&account)
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    drop(live);
+                    accounts::delete_account(&account)
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.deleting_provider_account = None;
                 if let Err(error) = result {
-                    this.error = Some(UiError::with_arg("accountDeletionFailed", "detail", error.to_string()));
+                    this.error = Some(UiError::with_arg(
+                        "accountDeletionFailed",
+                        "detail",
+                        error.to_string(),
+                    ));
                     cx.notify();
                     return;
                 }
@@ -164,18 +200,27 @@ impl Workspace {
                     policy.queue.retain(|account| account != &id);
                     policy.paused.retain(|account| account != &id);
                 }
-                if !chats.is_empty() || this.project_sessions.as_ref().is_some_and(|state| {
-                    state.projects.values().any(|session| {
-                        session.chats.values().any(|binding| binding.fallback_account.as_ref() == Some(&id))
+                if !chats.is_empty()
+                    || this.project_sessions.as_ref().is_some_and(|state| {
+                        state.projects.values().any(|session| {
+                            session
+                                .chats
+                                .values()
+                                .any(|binding| binding.fallback_account.as_ref() == Some(&id))
+                        })
                     })
-                }) {
+                {
                     this.edit_project_sessions(|state| {
                         for (project, chat) in chats {
                             if let Some(session) = state.projects.get_mut(&project) {
                                 session.remove_chat(chat);
                             }
                         }
-                        for binding in state.projects.values_mut().flat_map(|session| session.chats.values_mut()) {
+                        for binding in state
+                            .projects
+                            .values_mut()
+                            .flat_map(|session| session.chats.values_mut())
+                        {
                             if binding.fallback_account.as_ref() == Some(&id) {
                                 binding.fallback_account = None;
                             }
@@ -185,7 +230,9 @@ impl Workspace {
                 this.layout.automatic_usage_windows.remove(&id);
                 this.layout.usage_window_targets.remove(&id);
                 this.layout.active_checkouts.remove(&id);
-                this.layout.checkout_sessions.retain(|session| session.account != id);
+                this.layout
+                    .checkout_sessions
+                    .retain(|session| session.account != id);
                 this.usage_schedule_history.remove(&id);
                 this.browser_logins.remove(&id);
                 this.profile_checks.remove(&id);
@@ -199,10 +246,16 @@ impl Workspace {
                     window.close_dialog(cx);
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 
-    pub(crate) fn save_account_name(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_account_name(
+        &mut self,
+        id: &AccountId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.expanded_provider_account.as_ref() != Some(id) {
             return;
         }
@@ -210,13 +263,17 @@ impl Workspace {
             return;
         };
         let name = self.rename_account_name.read(cx).value();
-        diagnostics::event("workspace.save_account", json!({"renaming": true, "profile": id}));
+        diagnostics::event(
+            "workspace.save_account",
+            json!({"renaming": true, "profile": id}),
+        );
         match accounts::rename_account(account, name.as_str()) {
             Ok(updated) => {
                 let name = updated.name.clone();
                 *account = updated;
                 self.error = None;
-                self.rename_account_name.update(cx, |input, cx| input.set_value(name, window, cx));
+                self.rename_account_name
+                    .update(cx, |input, cx| input.set_value(name, window, cx));
             }
             Err(error) => self.set_io_error(error),
         }
@@ -225,14 +282,13 @@ impl Workspace {
 
     pub(crate) fn save_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
-        let Some(provider) = self.adding_provider.as_ref() else { return };
-        diagnostics::event(
-            "workspace.save_account",
-            json!({"renaming": false}),
-        );
+        let Some(provider) = self.adding_provider.as_ref() else {
+            return;
+        };
+        diagnostics::event("workspace.save_account", json!({"renaming": false}));
         let name = self.account_name.read(cx).value().to_string();
         let result = accounts::new_account(provider, &name)
-        .and_then(|account| Ok((account, accounts::accounts()?)));
+            .and_then(|account| Ok((account, accounts::accounts()?)));
         match result {
             Ok((account, list)) => {
                 self.accounts = list;

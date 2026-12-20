@@ -2,7 +2,11 @@
 //!
 //! Provider credentials and live processes belong to their existing stores.
 
-use std::{collections::BTreeMap, fs, io, path::{Path, PathBuf}};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -43,7 +47,9 @@ pub(crate) struct ProjectTab {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum ProjectTabContent {
-    Chat { chat: Uuid },
+    Chat {
+        chat: Uuid,
+    },
     Terminal {
         worktree: Option<Uuid>,
         #[serde(default)]
@@ -92,7 +98,14 @@ impl ProjectSession {
         let id = Uuid::new_v4();
         self.chats.insert(
             id,
-            ProjectChat { account, fallback_account: None, rotation_disabled: false, enabled: true, worktree, thread: None },
+            ProjectChat {
+                account,
+                fallback_account: None,
+                rotation_disabled: false,
+                enabled: true,
+                worktree,
+                thread: None,
+            },
         );
         id
     }
@@ -232,11 +245,17 @@ mod tests {
         let restored = ProjectSessions::load(data.path())?;
         let session = &restored.projects[&project];
         assert_eq!(session.active_tab, Some(first));
-        assert_eq!(session.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(), [first, second]);
-        assert_eq!(session.tabs[0].content, ProjectTabContent::Terminal {
-            worktree: None,
-            checkout: Some(checkout),
-        });
+        assert_eq!(
+            session.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+            [first, second]
+        );
+        assert_eq!(
+            session.tabs[0].content,
+            ProjectTabContent::Terminal {
+                worktree: None,
+                checkout: Some(checkout),
+            }
+        );
         Ok(())
     }
 

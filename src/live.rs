@@ -1,12 +1,12 @@
 mod relay;
-use relay::run_relay;
 #[cfg(test)]
 use relay::observe_approval;
+use relay::run_relay;
 mod account_handoff;
 
 use crate::usage;
-use account_handoff::is_quota_failure;
 pub(crate) use account_handoff::browser_sign_in;
+use account_handoff::is_quota_failure;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -17,7 +17,7 @@ use std::{
     process::{Child, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime},
@@ -155,7 +155,10 @@ pub(crate) enum TurnStatus {
 impl TurnStatus {
     fn storage_path(home: &Path, thread: &str) -> Option<PathBuf> {
         let thread = Uuid::parse_str(thread).ok()?;
-        Some(home.join("angelos-turn-status").join(format!("{thread}.json")))
+        Some(
+            home.join("angelos-turn-status")
+                .join(format!("{thread}.json")),
+        )
     }
 
     pub(crate) fn restore(home: &Path, thread: &str) -> Option<Self> {
@@ -167,10 +170,15 @@ impl TurnStatus {
         let Some(path) = Self::storage_path(home, thread) else {
             return;
         };
-        let result = path.parent().map_or(Ok(()), crate::platform::create_data_dir)
+        let result = path
+            .parent()
+            .map_or(Ok(()), crate::platform::create_data_dir)
             .and_then(|()| accounts::write_atomic(&path, &serde_json::to_vec(&self)?));
         if let Err(error) = result {
-            diagnostics::event("agent.turn_status.save_failed", json!({"thread": thread, "error_kind": format!("{:?}", error.kind())}));
+            diagnostics::event(
+                "agent.turn_status.save_failed",
+                json!({"thread": thread, "error_kind": format!("{:?}", error.kind())}),
+            );
         }
     }
 
@@ -223,7 +231,12 @@ pub struct LiveSession {
 
 impl LiveSession {
     pub(crate) fn take_quota_failure(&self) -> Option<QuotaFailure> {
-        self.relay_state.quota_fallback.failure.lock().unwrap_or_else(|error| error.into_inner()).take()
+        self.relay_state
+            .quota_fallback
+            .failure
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
     }
 
     pub(crate) fn quota_witness(&self) -> Option<QuotaFailure> {
@@ -245,7 +258,10 @@ impl LiveSession {
     pub(crate) fn conversation_identity(&self) -> Option<ConversationIdentity> {
         Some(ConversationIdentity::Bound {
             active: self.endpoint.active_thread_path(),
-            checkpoint: checkpoint_path(self.registration.parent()?, self.endpoint.workspace_session),
+            checkpoint: checkpoint_path(
+                self.registration.parent()?,
+                self.endpoint.workspace_session,
+            ),
         })
     }
 
@@ -288,14 +304,21 @@ impl LiveSession {
             .truncate(false)
             .open(session_lock_path(home, chat))?;
         profile_lock.try_lock().map_err(|error| {
-            io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
+            io::Error::other(crate::i18n::UiError::with_arg(
+                "profileSessionLocked",
+                "detail",
+                error.to_string(),
+            ))
         })?;
         let registration = registration_path(home, chat);
         if let Ok(previous) = read_endpoint(&registration)
             && !previous.tracked
             && Rpc::connect(&previous).is_ok()
         {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "profileSessionAlreadyOpen"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::Other,
+                "profileSessionAlreadyOpen",
+            ));
         }
         let directory = tempfile::Builder::new()
             .prefix("angelos-")
@@ -416,7 +439,8 @@ impl LiveSession {
         };
         live.resume_thread = match saved {
             Some(id) => {
-                let response = rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
+                let response = rpc
+                    .call("thread/read", json!({"threadId":id,"includeTurns":false}))
                     .map_err(|error| {
                         io::Error::other(crate::i18n::UiError::context_with_args(
                             "codexConversationUnavailable",
@@ -434,7 +458,10 @@ impl LiveSession {
                         {
                             relocate_thread = Some(id.clone());
                         } else {
-                            return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexConversationCheckoutUnavailable"));
+                            return Err(crate::i18n::io_message(
+                                io::ErrorKind::Other,
+                                "codexConversationCheckoutUnavailable",
+                            ));
                         }
                     }
                 }
@@ -459,14 +486,19 @@ impl LiveSession {
                     (Some(id), None) if latest["nextCursor"].is_null() => Some(id.to_owned()),
                     (None, None) if latest["nextCursor"].is_null() => None,
                     _ => {
-                        return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexChooseConversation"));
+                        return Err(crate::i18n::io_message(
+                            io::ErrorKind::Other,
+                            "codexChooseConversation",
+                        ));
                     }
                 }
             }
         };
         if let Some(thread) = &live.resume_thread {
             let status = TurnStatus::restore(home, thread).unwrap_or_default();
-            live.relay_state.turn_status.store(status as u8, Ordering::Relaxed);
+            live.relay_state
+                .turn_status
+                .store(status as u8, Ordering::Relaxed);
         }
         accounts::write_atomic(&live.registration, &serde_json::to_vec(&live.endpoint)?)?;
         let relay: Endpoint = live.endpoint.clone();
@@ -478,16 +510,19 @@ impl LiveSession {
         let task = std::thread::Builder::new()
             .name("angelos-codex-relay".into())
             .spawn(move || {
-                run_relay(relay_listener, relay::RelayContext {
-                    endpoint: &relay,
-                    home: &home,
-                    checkpoint: &checkpoint,
-                    cwd: cwd.as_deref(),
-                    relocate_thread: relocate_thread.as_deref(),
-                    stopped: &stop_signal,
-                    state: &relay_state,
-                    permissions,
-                })
+                run_relay(
+                    relay_listener,
+                    relay::RelayContext {
+                        endpoint: &relay,
+                        home: &home,
+                        checkpoint: &checkpoint,
+                        cwd: cwd.as_deref(),
+                        relocate_thread: relocate_thread.as_deref(),
+                        stopped: &stop_signal,
+                        state: &relay_state,
+                        permissions,
+                    },
+                )
             })?;
         live.relay = Some((stopped, task));
         diagnostics::event(
@@ -498,16 +533,22 @@ impl LiveSession {
     }
 
     pub(crate) fn confirm_checkout_move(&self) -> io::Result<()> {
-        let Some(thread) = &self.resume_thread else { return Ok(()) };
+        let Some(thread) = &self.resume_thread else {
+            return Ok(());
+        };
         let Some(cwd) = &self.cwd else {
-            return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationFolderChanged"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::InvalidInput,
+                "conversationFolderChanged",
+            ));
         };
         let mut rpc = Rpc::connect(&self.endpoint)?;
         Self::verify_resume(&mut rpc, thread, cwd)
     }
 
     pub(crate) fn take_new_approvals(&self) -> Vec<&'static str> {
-        self.relay_state.approvals
+        self.relay_state
+            .approvals
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .values_mut()
@@ -583,7 +624,10 @@ pub struct Conversation {
 
 pub(crate) enum ConversationIdentity {
     Recorded(PathBuf),
-    Bound { active: PathBuf, checkpoint: PathBuf },
+    Bound {
+        active: PathBuf,
+        checkpoint: PathBuf,
+    },
     Known(String),
 }
 
@@ -637,7 +681,8 @@ impl ConversationTitleIndexes {
         }
         let titles = read_conversation_titles(path)?;
         let title = titles.get(thread).cloned();
-        self.indexes.insert(path.to_owned(), TitleIndex { stamp, titles });
+        self.indexes
+            .insert(path.to_owned(), TitleIndex { stamp, titles });
         Ok(title)
     }
 }
@@ -678,7 +723,9 @@ impl ConversationTitleSource {
                         title: Option<String>,
                     }
                     let metadata: Metadata = serde_json::from_reader(fs::File::open(path)?)?;
-                    (metadata.session_id == *id).then_some(metadata.title).flatten()
+                    (metadata.session_id == *id)
+                        .then_some(metadata.title)
+                        .flatten()
                 }
             };
             state.title = title.filter(|title| !title.trim().is_empty());
@@ -919,7 +966,10 @@ fn read_endpoint(path: &Path) -> io::Result<Endpoint> {
 fn session_endpoint(home: &Path, chat: Option<Uuid>) -> io::Result<Endpoint> {
     let endpoint = read_endpoint(&registration_path(home, chat))?;
     if endpoint.workspace_session != chat {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "profileSessionAlreadyOpen"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "profileSessionAlreadyOpen",
+        ));
     }
     if endpoint.tracked {
         let owner = fs::OpenOptions::new()
@@ -937,23 +987,30 @@ fn session_endpoint(home: &Path, chat: Option<Uuid>) -> io::Result<Endpoint> {
 fn account_endpoints(home: &Path) -> impl Iterator<Item = Endpoint> + '_ {
     let project_sessions = fs::read_dir(home).into_iter().flatten().filter_map(|item| {
         let name = item.ok()?.file_name();
-        let id = name.to_str()?.strip_prefix("angelos-live-")?.strip_suffix(".json")?;
+        let id = name
+            .to_str()?
+            .strip_prefix("angelos-live-")?
+            .strip_suffix(".json")?;
         Uuid::parse_str(id).ok().map(Some)
     });
-    std::iter::once(None).chain(project_sessions).filter_map(|chat| session_endpoint(home, chat).ok())
+    std::iter::once(None)
+        .chain(project_sessions)
+        .filter_map(|chat| session_endpoint(home, chat).ok())
 }
 
 fn account_endpoint(home: &Path) -> io::Result<Endpoint> {
-    account_endpoints(home).next().ok_or_else(|| {
-        io::Error::other("Abra a conversa do agente no Angelos.")
-    })
+    account_endpoints(home)
+        .next()
+        .ok_or_else(|| io::Error::other("Abra a conversa do agente no Angelos."))
 }
 
 pub(crate) fn account_session_open(home: &Path) -> bool {
     account_endpoints(home).next().is_some()
 }
 
-pub(crate) fn read_account_identity(home: &Path) -> io::Result<Option<crate::usage::AccountIdentity>> {
+pub(crate) fn read_account_identity(
+    home: &Path,
+) -> io::Result<Option<crate::usage::AccountIdentity>> {
     if let Ok(endpoint) = account_endpoint(home)
         && let Ok(mut rpc) = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(2))
         && let Ok(identity) = account_identity(&mut rpc)
@@ -969,7 +1026,9 @@ fn account_identity(rpc: &mut Rpc<'_>) -> io::Result<Option<crate::usage::Accoun
     if account["type"] != "chatgpt" {
         return Ok(None);
     }
-    serde_json::from_value(account.clone()).map(Some).map_err(io::Error::other)
+    serde_json::from_value(account.clone())
+        .map(Some)
+        .map_err(io::Error::other)
 }
 
 pub(crate) fn read_rate_limits(home: &Path) -> io::Result<Value> {
@@ -1039,7 +1098,11 @@ fn with_cancellable_profile_server<T: Send + 'static>(
             if remaining.is_zero() {
                 break Err(io::ErrorKind::TimedOut.into());
             }
-            let wait = if cancelled.is_some() { remaining.min(Duration::from_millis(100)) } else { remaining };
+            let wait = if cancelled.is_some() {
+                remaining.min(Duration::from_millis(100))
+            } else {
+                remaining
+            };
             match receiver.recv_timeout(wait) {
                 Ok(result) => break result,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -1205,7 +1268,10 @@ pub(crate) fn usage_thread(home: &Path) -> Option<String> {
 }
 
 pub(crate) fn project_usage_thread(home: &Path, chat: Uuid) -> Option<String> {
-    session_endpoint(home, Some(chat)).ok()?.active_thread().ok()
+    session_endpoint(home, Some(chat))
+        .ok()?
+        .active_thread()
+        .ok()
 }
 
 fn record_activity(endpoint: &Endpoint, event: &Value) {
@@ -1223,7 +1289,9 @@ fn record_activity(endpoint: &Endpoint, event: &Value) {
 
 const QUEUE_WAIT: Duration = Duration::from_secs(40);
 const REPLY_WAIT: Duration = Duration::from_secs(114);
-const QUEUE_TICKET_TTL: Duration = QUEUE_WAIT.saturating_add(REPLY_WAIT).saturating_add(Duration::from_secs(5));
+const QUEUE_TICKET_TTL: Duration = QUEUE_WAIT
+    .saturating_add(REPLY_WAIT)
+    .saturating_add(Duration::from_secs(5));
 
 struct QueueTicket(PathBuf);
 
@@ -1247,10 +1315,7 @@ fn queue_head(directory: &Path) -> io::Result<Option<PathBuf>> {
             Err(error) => return Err(error),
         };
         let modified = metadata.modified()?;
-        if modified
-            .elapsed()
-            .is_ok_and(|age| age > QUEUE_TICKET_TTL)
-        {
+        if modified.elapsed().is_ok_and(|age| age > QUEUE_TICKET_TTL) {
             let _ = fs::remove_file(entry.path());
             continue;
         }
@@ -1364,7 +1429,9 @@ impl Destination {
         if self.endpoint.workspace_session != Some(chat)
             || self.endpoint.checkout.as_ref() != Some(&CheckoutIdentity::capture(path)?)
         {
-            return Err(io::Error::other("The live Codex conversation belongs to a different checkout or chat."));
+            return Err(io::Error::other(
+                "The live Codex conversation belongs to a different checkout or chat.",
+            ));
         }
         Ok(())
     }
@@ -1528,7 +1595,10 @@ struct Rpc<'a> {
     deadline: Instant,
 }
 
-fn connect_relay_upstream(endpoint: &Endpoint, stopped: &AtomicBool) -> io::Result<WebSocket<TcpStream>> {
+fn connect_relay_upstream(
+    endpoint: &Endpoint,
+    stopped: &AtomicBool,
+) -> io::Result<WebSocket<TcpStream>> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match connect_socket(endpoint) {
@@ -1536,7 +1606,12 @@ fn connect_relay_upstream(endpoint: &Endpoint, stopped: &AtomicBool) -> io::Resu
             Err(_) if !stopped.load(Ordering::Acquire) && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(60));
             }
-            Err(error) => return Err(io::Error::new(error.kind(), format!("Codex upstream WebSocket handshake: {error}"))),
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("Codex upstream WebSocket handshake: {error}"),
+                ));
+            }
         }
     }
 }
@@ -1686,7 +1761,10 @@ impl<'a> Rpc<'a> {
             match socket.read() {
                 Ok(Message::Text(text)) => return Ok(serde_json::from_str(&text)?),
                 Ok(Message::Close(_)) => {
-                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexSessionClosed"));
+                    return Err(crate::i18n::io_message(
+                        io::ErrorKind::Other,
+                        "codexSessionClosed",
+                    ));
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(error))

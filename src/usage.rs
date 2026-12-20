@@ -28,7 +28,11 @@ pub(crate) struct LimitWindow {
 
 impl LimitWindow {
     pub(crate) fn remaining_percent(&self) -> f64 {
-        100.0 - self.precise_used_percent.unwrap_or(f64::from(self.used_percent)).clamp(0.0, 100.0)
+        100.0
+            - self
+                .precise_used_percent
+                .unwrap_or(f64::from(self.used_percent))
+                .clamp(0.0, 100.0)
     }
     pub(crate) fn is_idle_estimate(&self, observed_at: u64) -> bool {
         self.used_percent == 0
@@ -130,10 +134,15 @@ impl Limits {
     }
 
     pub(crate) fn exhausted(&self, now: u64) -> bool {
-        self.observed_at > 0 && !self.stale(now) && self.windows().any(|window| {
-            window.resets_at.is_some_and(|reset| reset > now)
-                && window.precise_used_percent.unwrap_or(f64::from(window.used_percent)) >= 100.0
-        })
+        self.observed_at > 0
+            && !self.stale(now)
+            && self.windows().any(|window| {
+                window.resets_at.is_some_and(|reset| reset > now)
+                    && window
+                        .precise_used_percent
+                        .unwrap_or(f64::from(window.used_percent))
+                        >= 100.0
+            })
     }
 }
 
@@ -231,14 +240,23 @@ pub(crate) fn invalidate_limits(home: &Path) -> io::Result<()> {
     }
 }
 
-pub(crate) fn refresh_for_rotation(home: &Path, refresh: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn refresh_for_rotation(
+    home: &Path,
+    refresh: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let snapshot = home.join(LIMIT_FILE);
-    let modified = || fs::metadata(&snapshot).and_then(|metadata| metadata.modified()).ok();
+    let modified = || {
+        fs::metadata(&snapshot)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    };
     let before = modified();
     // If both locks are needed, acquire the refresh lock before the snapshot lock.
     let _guard = lock_snapshot(home, "angelos-rotation-refresh.lock")?;
     if modified().is_some_and(|after| Some(after) != before)
-        && read(home, None).limits.is_some_and(|limits| !limits.stale(now()))
+        && read(home, None)
+            .limits
+            .is_some_and(|limits| !limits.stale(now()))
     {
         return Ok(());
     }
@@ -247,7 +265,9 @@ pub(crate) fn refresh_for_rotation(home: &Path, refresh: impl FnOnce() -> io::Re
 
 fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> io::Result<Option<T>> {
     match fs::read(home.join(file)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(io::Error::from),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(io::Error::from),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
@@ -269,10 +289,9 @@ pub(crate) fn refresh_with(
     read_limits: impl FnOnce(&Path) -> io::Result<LimitObservation>,
 ) -> io::Result<()> {
     if !manual
-        && read_file::<Limits>(home, LIMIT_FILE)
-            .is_ok_and(|value| value.is_some_and(|value| {
-                now().saturating_sub(value.observed_at) < REFRESH_SECONDS
-            }))
+        && read_file::<Limits>(home, LIMIT_FILE).is_ok_and(|value| {
+            value.is_some_and(|value| now().saturating_sub(value.observed_at) < REFRESH_SECONDS)
+        })
     {
         return Ok(());
     }
@@ -394,7 +413,8 @@ pub(super) fn observe_codex(home: &Path, packet: &Value) {
 
 pub(crate) fn save_tokens(home: &Path, id: &str, tokens: TokenUsage) -> io::Result<()> {
     let _guard = lock_snapshot(home, "angelos-token-usage.lock")?;
-    let mut entries: BTreeMap<String, TokenUsage> = read_file(home, TOKEN_FILE)?.unwrap_or_default();
+    let mut entries: BTreeMap<String, TokenUsage> =
+        read_file(home, TOKEN_FILE)?.unwrap_or_default();
     entries.insert(id.to_owned(), tokens);
     accounts::write_atomic(&home.join(TOKEN_FILE), &serde_json::to_vec(&entries)?)
 }
@@ -445,7 +465,8 @@ mod tests {
 
     #[test]
     fn quota_writer_child() -> io::Result<()> {
-        let Some(home) = std::env::var_os("ANGELOS_QUOTA_LOCK_TEST_HOME").map(std::path::PathBuf::from)
+        let Some(home) =
+            std::env::var_os("ANGELOS_QUOTA_LOCK_TEST_HOME").map(std::path::PathBuf::from)
         else {
             return Ok(());
         };
@@ -474,16 +495,22 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(writer.try_wait()?.is_none(), "the writer must wait for the snapshot lock");
+        assert!(
+            writer.try_wait()?.is_none(),
+            "the writer must wait for the snapshot lock"
+        );
         let observation = crate::provider::codex::decode_sparse_usage(&json!({
             "primary": {"usedPercent": 12, "windowDurationMins": 300},
         }))?;
         let sample = now();
-        accounts::write_atomic(&home.path().join(LIMIT_FILE), &serde_json::to_vec(&Limits {
-            pair: observation.pair,
-            observed_at: sample,
-            ..Limits::default()
-        })?)?;
+        accounts::write_atomic(
+            &home.path().join(LIMIT_FILE),
+            &serde_json::to_vec(&Limits {
+                pair: observation.pair,
+                observed_at: sample,
+                ..Limits::default()
+            })?,
+        )?;
         drop(guard);
         assert!(writer.wait()?.success());
         let snapshot = read(home.path(), None).limits.unwrap();
@@ -501,21 +528,32 @@ mod tests {
         fs::write(&path, corrupt)?;
         let snapshot = read(home.path(), Some("new"));
         assert!(snapshot.tokens.is_none());
-        assert!(snapshot.error.is_some_and(|error| error.contains(TOKEN_FILE)));
-        assert!(save_tokens(
-            home.path(), "new",
-            TokenUsage {
-                total: TokenCounts::default(),
-                last: TokenCounts::default(),
-                model_context_window: None,
-            }
-        ).is_err());
+        assert!(
+            snapshot
+                .error
+                .is_some_and(|error| error.contains(TOKEN_FILE))
+        );
+        assert!(
+            save_tokens(
+                home.path(),
+                "new",
+                TokenUsage {
+                    total: TokenCounts::default(),
+                    last: TokenCounts::default(),
+                    model_context_window: None,
+                }
+            )
+            .is_err()
+        );
         assert_eq!(fs::read(path)?, corrupt);
         Ok(())
     }
 
     fn token_event(total_tokens: u64) -> String {
-        let counts = TokenCounts { total_tokens, ..TokenCounts::default() };
+        let counts = TokenCounts {
+            total_tokens,
+            ..TokenCounts::default()
+        };
         json!({
             "type": "event_msg",
             "payload": {
@@ -526,7 +564,8 @@ mod tests {
                     model_context_window: None,
                 },
             },
-        }).to_string()
+        })
+        .to_string()
     }
 
     #[test]
@@ -535,15 +574,32 @@ mod tests {
         let rollout = fixture.path().join("rollout.jsonl");
         let old = token_event(1);
         let latest = token_event(23);
-        fs::write(&rollout, format!(
-            "{old}\n{latest}\r\n{{\"type\":\"other\",\"payload\":\"token_count\"}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":"
-        ))?;
+        fs::write(
+            &rollout,
+            format!(
+                "{old}\n{latest}\r\n{{\"type\":\"other\",\"payload\":\"token_count\"}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":"
+            ),
+        )?;
         seed_tokens(fixture.path(), "thread", &rollout)?;
-        assert_eq!(read(fixture.path(), Some("thread")).tokens.unwrap().total.total_tokens, 23);
+        assert_eq!(
+            read(fixture.path(), Some("thread"))
+                .tokens
+                .unwrap()
+                .total
+                .total_tokens,
+            23
+        );
 
         fs::write(&rollout, format!("{old}\n{}", "x".repeat(512 * 1024)))?;
         seed_tokens(fixture.path(), "thread", &rollout)?;
-        assert_eq!(read(fixture.path(), Some("thread")).tokens.unwrap().total.total_tokens, 23);
+        assert_eq!(
+            read(fixture.path(), Some("thread"))
+                .tokens
+                .unwrap()
+                .total
+                .total_tokens,
+            23
+        );
         Ok(())
     }
 
@@ -558,7 +614,8 @@ mod tests {
         let tool_event = json!({
             "type": "response_item",
             "payload": { "type": "function_call_output", "output": output },
-        }).to_string();
+        })
+        .to_string();
         let tail = format!("{tool_event}\n").repeat(22);
         let recent = token_event(23);
         let original = |bytes: &[u8]| {
@@ -583,13 +640,14 @@ mod tests {
                 }
                 start.elapsed()
             };
-            let read_and_scan = |read_tokens: &dyn Fn(&[u8]) -> Option<TokenUsage>| -> io::Result<_> {
-                let start = Instant::now();
-                for _ in 0..400 {
-                    black_box(read_tokens(black_box(&read_rollout_tail(&path)?)));
-                }
-                Ok(start.elapsed())
-            };
+            let read_and_scan =
+                |read_tokens: &dyn Fn(&[u8]) -> Option<TokenUsage>| -> io::Result<_> {
+                    let start = Instant::now();
+                    for _ in 0..400 {
+                        black_box(read_tokens(black_box(&read_rollout_tail(&path)?)));
+                    }
+                    Ok(start.elapsed())
+                };
             for _ in 0..3 {
                 let before = scan(&original);
                 let after = scan(&latest_rollout_tokens);

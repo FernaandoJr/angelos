@@ -30,7 +30,9 @@ impl ProfileError {
 
         match self {
             Self::InvalidEmail => message!(language, "invalidEmail"),
-            Self::Save(error) => message!(language, "profileSaveFailed", detail = error.to_string()),
+            Self::Save(error) => {
+                message!(language, "profileSaveFailed", detail = error.to_string())
+            }
             Self::Photo(error) => error.localized(language),
         }
     }
@@ -55,7 +57,9 @@ impl PhotoError {
         match self {
             Self::TooLarge => message!(language, "photoTooLarge"),
             Self::UnsupportedFormat => message!(language, "invalidPhotoFormat"),
-            Self::Other(detail) => message!(language, "profilePhotoFailed", detail = detail.as_str()),
+            Self::Other(detail) => {
+                message!(language, "profilePhotoFailed", detail = detail.as_str())
+            }
         }
     }
 }

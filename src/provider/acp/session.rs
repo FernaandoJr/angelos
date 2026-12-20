@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use super::{Client, Initialization};
 use crate::{
-    accounts, live::ConversationTitleSource, platform,
+    accounts,
+    live::ConversationTitleSource,
+    platform,
     projects::ActivityGuard,
     provider::{AgentSession, SessionRequest},
 };
@@ -43,7 +45,12 @@ pub(in crate::provider) fn open(
             None => create_session(&mut client, cwd),
         }?;
         let source = title_source.and_then(|source| source(home, &id));
-        Ok((id.clone(), terminal.cwd(cwd).arg(resume_arg).arg(id), (), source))
+        Ok((
+            id.clone(),
+            terminal.cwd(cwd).arg(resume_arg).arg(id),
+            (),
+            source,
+        ))
     })
 }
 
@@ -71,7 +78,15 @@ pub(in crate::provider) fn open_bound<Resource: Send + 'static>(
 
 fn open_bound_with_title<Resource: Send + 'static>(
     request: SessionRequest<'_>,
-    launch: impl FnOnce(&Path, Option<&str>) -> io::Result<(String, PtyCommand, Resource, Option<ConversationTitleSource>)>,
+    launch: impl FnOnce(
+        &Path,
+        Option<&str>,
+    ) -> io::Result<(
+        String,
+        PtyCommand,
+        Resource,
+        Option<ConversationTitleSource>,
+    )>,
 ) -> io::Result<Box<dyn AgentSession>> {
     let home = &request.account.home;
     let lock = fs::OpenOptions::new()
@@ -80,7 +95,11 @@ fn open_bound_with_title<Resource: Send + 'static>(
         .truncate(false)
         .open(home.join("angelos-session.lock"))?;
     lock.try_lock().map_err(|error| {
-        io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
+        io::Error::other(crate::i18n::UiError::with_arg(
+            "profileSessionLocked",
+            "detail",
+            error.to_string(),
+        ))
     })?;
     let lock = ProfileLock(lock);
     let checkout = request.checkout.as_ref();
@@ -100,16 +119,26 @@ fn open_bound_with_title<Resource: Send + 'static>(
     if let Some(requested) = request.conversation
         && !saved.as_ref().is_some_and(|saved| requested == saved.id)
     {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationOutsideProfile"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidInput,
+            "conversationOutsideProfile",
+        ));
     }
     if let Some(saved) = &saved
         && saved.cwd.canonicalize()? != canonical
     {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "conversationFolderChanged"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidInput,
+            "conversationFolderChanged",
+        ));
     }
-    let (id, terminal, resource, title_source) = launch(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
+    let (id, terminal, resource, title_source) =
+        launch(cwd, saved.as_ref().map(|saved| saved.id.as_str()))?;
     if id.is_empty() || id.starts_with('-') {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidCliSession"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "invalidCliSession",
+        ));
     }
     if saved.is_none() {
         let saved = Binding {
@@ -195,7 +224,10 @@ fn dropping_profile_guard_unlocks_while_a_shared_descriptor_is_open() -> io::Res
     let shared_descriptor = file.try_clone()?;
     let guard = ProfileLock(file);
     let next_session = fs::OpenOptions::new().write(true).open(path)?;
-    assert!(matches!(next_session.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    assert!(matches!(
+        next_session.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
 
     drop(guard);
 

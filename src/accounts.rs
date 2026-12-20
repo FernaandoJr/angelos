@@ -51,7 +51,8 @@ pub(crate) enum TerminalLinkClick {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceState {
-    pub(crate) account_rotation: std::collections::HashMap<ProviderId, crate::account_rotation::Policy>,
+    pub(crate) account_rotation:
+        std::collections::HashMap<ProviderId, crate::account_rotation::Policy>,
     #[serde(deserialize_with = "crate::i18n::deserialize_language_preference")]
     pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) agent_permission_mode: AgentPermissionMode,
@@ -126,8 +127,12 @@ pub fn load_workspace(accounts: &[Account]) -> io::Result<WorkspaceState> {
     load_workspace_from(&root()?, accounts)
 }
 
-pub(crate) fn saved_rotation(provider: &ProviderId) -> io::Result<Option<crate::account_rotation::Policy>> {
-    Ok(read_workspace_state(&root()?)?.account_rotation.remove(provider))
+pub(crate) fn saved_rotation(
+    provider: &ProviderId,
+) -> io::Result<Option<crate::account_rotation::Policy>> {
+    Ok(read_workspace_state(&root()?)?
+        .account_rotation
+        .remove(provider))
 }
 
 pub(crate) fn saved_language() -> Option<crate::i18n::Language> {
@@ -166,7 +171,9 @@ fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<Workspac
     state.automatic_usage_windows.retain(|id, _| exists(id));
     state.usage_window_targets.retain(|id, _| exists(id));
     state.active_checkouts.retain(|id, _| exists(id));
-    state.checkout_sessions.retain(|session| exists(&session.account));
+    state
+        .checkout_sessions
+        .retain(|session| exists(&session.account));
     Ok(state)
 }
 
@@ -216,7 +223,10 @@ fn account_id(home: &Path) -> io::Result<AccountId> {
 fn valid_name(name: &str) -> io::Result<&str> {
     let name = name.trim();
     if name.is_empty() || name.contains('|') || name.to_lowercase().len() > 60 {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "invalidAccountName"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidInput,
+            "invalidAccountName",
+        ));
     }
     Ok(name)
 }
@@ -227,7 +237,10 @@ pub fn rename_account(account: &Account, name: &str) -> io::Result<Account> {
         .iter()
         .any(|other| other.home != account.home && other.name.to_lowercase() == name.to_lowercase())
     {
-        return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "accountNameTaken"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::AlreadyExists,
+            "accountNameTaken",
+        ));
     }
     let updated = Account {
         name: name.to_owned(),
@@ -249,7 +262,10 @@ fn delete_account_in(root: &Path, account: &Account) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if home.parent() != Some(root.as_path()) || account_id(&home)? != account.id {
-        return Err(crate::i18n::io_message(io::ErrorKind::Other, "accountFolderOutsideRoot"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::Other,
+            "accountFolderOutsideRoot",
+        ));
     }
     fs::remove_dir_all(home)
 }
@@ -287,9 +303,9 @@ fn save_account(account: &Account) -> io::Result<()> {
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let directory = path
-        .parent()
-        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "writeDirectoryUnavailable"))?;
+    let directory = path.parent().ok_or_else(|| {
+        crate::i18n::io_message(io::ErrorKind::Other, "writeDirectoryUnavailable")
+    })?;
     let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
     temporary.write_all(bytes)?;
     temporary.as_file().sync_all()?;
@@ -321,7 +337,10 @@ pub(crate) fn create_account(
         .iter()
         .any(|account| account.name.to_lowercase() == name.to_lowercase())
     {
-        return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "accountNameTaken"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::AlreadyExists,
+            "accountNameTaken",
+        ));
     }
     let home = root.join(
         name.to_lowercase()
@@ -604,7 +623,10 @@ mod tests {
         assert!(restored.notify_delegation_success);
         assert!(restored.notify_approval_pending);
         assert_eq!(restored.ui_zoom_percent, Some(120));
-        assert_eq!(restored.terminal_font_family.as_deref(), Some("Cascadia Mono"));
+        assert_eq!(
+            restored.terminal_font_family.as_deref(),
+            Some("Cascadia Mono")
+        );
         assert_eq!(restored.terminal_zoom_percent, Some(110));
         assert_eq!(restored.terminal_font_size, Some(16));
         assert_eq!(restored.local_profile_name, "Alex");
@@ -644,7 +666,12 @@ mod tests {
     #[test]
     fn new_accounts_get_unique_hex_homes_and_reject_duplicate_names() -> io::Result<()> {
         let root = tempfile::tempdir()?;
-        let account = create_account(provider::registry(), root.path(), &ProviderId::CODEX, "  Ana  ")?;
+        let account = create_account(
+            provider::registry(),
+            root.path(),
+            &ProviderId::CODEX,
+            "  Ana  ",
+        )?;
         assert_eq!(account.name, "Ana");
         assert_eq!(account.id, "616e61");
         assert_eq!(account.home, root.path().join("616e61"));
@@ -654,12 +681,21 @@ mod tests {
         assert_eq!(stored["name"], "Ana");
         assert_eq!(stored["pinned"], false);
         assert_eq!(
-            create_account(provider::registry(), root.path(), &ProviderId::CODEX, "ANA").err().map(|e| e.kind()),
+            create_account(provider::registry(), root.path(), &ProviderId::CODEX, "ANA")
+                .err()
+                .map(|e| e.kind()),
             Some(io::ErrorKind::AlreadyExists)
         );
         for invalid in ["", "   ", "a|b"] {
             assert_eq!(
-                create_account(provider::registry(), root.path(), &ProviderId::CODEX, invalid).err().map(|e| e.kind()),
+                create_account(
+                    provider::registry(),
+                    root.path(),
+                    &ProviderId::CODEX,
+                    invalid
+                )
+                .err()
+                .map(|e| e.kind()),
                 Some(io::ErrorKind::InvalidInput)
             );
         }
@@ -705,23 +741,29 @@ mod tests {
     fn new_accounts_record_their_provider_and_legacy_ones_migrate_to_codex() -> io::Result<()> {
         let root = tempfile::tempdir()?;
         legacy_account(root.path(), "old", "Old", false)?;
-        let created = create_account(
-            provider::registry(),
-            root.path(),
-            &ProviderId::CODEX,
-            "New",
-        )?;
+        let created = create_account(provider::registry(), root.path(), &ProviderId::CODEX, "New")?;
         let stored: serde_json::Value =
             serde_json::from_slice(&fs::read(created.home.join("account.json"))?)?;
         assert_eq!(stored["provider"], "codex");
         let accounts = read_accounts(root.path())?;
-        assert!(accounts.iter().all(|account| account.provider == ProviderId::CODEX));
+        assert!(
+            accounts
+                .iter()
+                .all(|account| account.provider == ProviderId::CODEX)
+        );
         // Rewriting a legacy file stores the migrated provider and keeps its data.
-        let mut old = accounts.iter().find(|account| account.id == "old").unwrap().clone();
+        let mut old = accounts
+            .iter()
+            .find(|account| account.id == "old")
+            .unwrap()
+            .clone();
         set_pinned(&mut old, true)?;
         let stored: serde_json::Value =
             serde_json::from_slice(&fs::read(old.home.join("account.json"))?)?;
-        assert_eq!((stored["provider"].as_str(), stored["pinned"].as_bool()), (Some("codex"), Some(true)));
+        assert_eq!(
+            (stored["provider"].as_str(), stored["pinned"].as_bool()),
+            (Some("codex"), Some(true))
+        );
         Ok(())
     }
 
@@ -745,8 +787,13 @@ mod tests {
         assert!(reread[0].pinned);
         // New accounts for a provider without an adapter are refused before touching disk.
         assert!(
-            create_account(provider::registry(), root.path(), &ProviderId::new("nope"), "X")
-                .is_err()
+            create_account(
+                provider::registry(),
+                root.path(),
+                &ProviderId::new("nope"),
+                "X"
+            )
+            .is_err()
         );
         assert_eq!(read_accounts(root.path())?.len(), 1);
         Ok(())

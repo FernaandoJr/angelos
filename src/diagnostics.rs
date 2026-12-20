@@ -155,16 +155,27 @@ mod tests {
         use std::{hint::black_box, time::Instant};
 
         let fields = json!({"profile":"fixture", "method":"item/agentMessage/delta", "bytes":256});
-        let encode_old = || json!({
-            "unix_ms": 1234, "pid": 42, "version": env!("CARGO_PKG_VERSION"),
-            "trace": "fixture-trace", "event": "codex.protocol", "fields": &fields,
-        }).to_string();
+        let encode_old = || {
+            json!({
+                "unix_ms": 1234, "pid": 42, "version": env!("CARGO_PKG_VERSION"),
+                "trace": "fixture-trace", "event": "codex.protocol", "fields": &fields,
+            })
+            .to_string()
+        };
         let encode_new = || {
             let mut line = Vec::with_capacity(256);
-            serde_json::to_writer(&mut line, &EventRecord {
-                unix_ms: 1234, pid: 42, version: env!("CARGO_PKG_VERSION"),
-                trace: Some("fixture-trace"), event: "codex.protocol", fields: &fields,
-            }).unwrap();
+            serde_json::to_writer(
+                &mut line,
+                &EventRecord {
+                    unix_ms: 1234,
+                    pid: 42,
+                    version: env!("CARGO_PKG_VERSION"),
+                    trace: Some("fixture-trace"),
+                    event: "codex.protocol",
+                    fields: &fields,
+                },
+            )
+            .unwrap();
             line
         };
         assert_eq!(
@@ -181,7 +192,10 @@ mod tests {
             for _ in 0..10_000 {
                 black_box(encode_new());
             }
-            println!("10,000 diagnostic envelopes: {old:?} -> {:?}", start.elapsed());
+            println!(
+                "10,000 diagnostic envelopes: {old:?} -> {:?}",
+                start.elapsed()
+            );
         }
     }
 }

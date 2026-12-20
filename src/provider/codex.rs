@@ -70,7 +70,10 @@ impl ProviderAdapter for CodexAdapter {
     ) -> io::Result<Box<dyn AgentSession>> {
         let mut options = Vec::from(session_options(&request.account.home, request.executable)?);
         if let Some(checkout) = &request.checkout {
-            options.push(format!("mcp_servers.angelos.env.ANGELOS_PROJECT_CHAT=\"{}\"", checkout.id));
+            options.push(format!(
+                "mcp_servers.angelos.env.ANGELOS_PROJECT_CHAT=\"{}\"",
+                checkout.id
+            ));
         }
         let checkout = request
             .checkout
@@ -125,7 +128,6 @@ impl ProviderAdapter for CodexAdapter {
     fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
         Some(&CodexDelegation)
     }
-
 }
 
 pub(crate) fn profile_command(program: &Path, home: &Path) -> Command {
@@ -184,7 +186,12 @@ impl AgentSession for live::LiveSession {
         live::LiveSession::quota_witness(self)
     }
 
-    fn prepare_account_fallback(&mut self, destination: &Path, failure: &live::QuotaFailure, policy: Option<&crate::account_rotation::Policy>) -> io::Result<String> {
+    fn prepare_account_fallback(
+        &mut self,
+        destination: &Path,
+        failure: &live::QuotaFailure,
+        policy: Option<&crate::account_rotation::Policy>,
+    ) -> io::Result<String> {
         live::LiveSession::prepare_account_fallback(self, destination, failure, policy)
     }
 
@@ -288,7 +295,9 @@ pub(crate) fn refresh_usage(
 }
 
 fn primary_rate_limits(response: &serde_json::Value) -> &serde_json::Value {
-    response["rateLimitsByLimitId"].get("codex").unwrap_or(&response["rateLimits"])
+    response["rateLimitsByLimitId"]
+        .get("codex")
+        .unwrap_or(&response["rateLimits"])
 }
 
 #[cfg(test)]
@@ -296,21 +305,32 @@ fn reserve_has_quota(response: &serde_json::Value, now: u64) -> io::Result<bool>
     reserve_meets_policy(response, now, None)
 }
 
-pub(crate) fn reserve_meets_policy(response: &serde_json::Value, now: u64, policy: Option<&crate::account_rotation::Policy>) -> io::Result<bool> {
+pub(crate) fn reserve_meets_policy(
+    response: &serde_json::Value,
+    now: u64,
+    policy: Option<&crate::account_rotation::Policy>,
+) -> io::Result<bool> {
     let limits = decode_sparse_usage(primary_rate_limits(response))?.pair;
-    Ok(limits.windows().next().is_some() && limits.windows().all(|window| {
-        window.resets_at.is_none_or(|reset| reset > now)
-            && window.precise_used_percent.unwrap_or(f64::from(window.used_percent)) < 100.0
-    }) && !policy.is_some_and(|policy| policy.windows_trigger(limits.windows(), now)))
+    Ok(limits.windows().next().is_some()
+        && limits.windows().all(|window| {
+            window.resets_at.is_none_or(|reset| reset > now)
+                && window
+                    .precise_used_percent
+                    .unwrap_or(f64::from(window.used_percent))
+                    < 100.0
+        })
+        && !policy.is_some_and(|policy| policy.windows_trigger(limits.windows(), now)))
 }
 
 #[test]
 fn reserve_requires_a_nonexpired_window_with_remaining_quota() -> io::Result<()> {
     use serde_json::json;
 
-    let snapshot = |used, resets| json!({
-        "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": used, "resetsAt": resets}}}
-    });
+    let snapshot = |used, resets| {
+        json!({
+            "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": used, "resetsAt": resets}}}
+        })
+    };
     assert!(reserve_has_quota(&snapshot(45, 200), 100)?);
     assert!(!reserve_has_quota(&snapshot(100, 200), 100)?);
     assert!(!reserve_has_quota(&snapshot(45, 100), 100)?);
@@ -330,10 +350,19 @@ pub(crate) fn decode_sparse_usage(
 
 impl DelegationEndpoint for CodexDelegation {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {
-        Ok(Box::new(CodexTarget(live::Destination::capture(home, None)?)))
+        Ok(Box::new(CodexTarget(live::Destination::capture(
+            home, None,
+        )?)))
     }
-    fn capture_project(&self, home: &Path, chat: uuid::Uuid) -> io::Result<Box<dyn DelegationTarget>> {
-        Ok(Box::new(CodexTarget(live::Destination::capture(home, Some(chat))?)))
+    fn capture_project(
+        &self,
+        home: &Path,
+        chat: uuid::Uuid,
+    ) -> io::Result<Box<dyn DelegationTarget>> {
+        Ok(Box::new(CodexTarget(live::Destination::capture(
+            home,
+            Some(chat),
+        )?)))
     }
 }
 

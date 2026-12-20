@@ -1,7 +1,7 @@
-mod provider_settings;
-mod project_sidebar;
 mod account_rotation;
 mod git_panel;
+mod project_sidebar;
+mod provider_settings;
 
 use crate::i18n::{Language, message};
 use gpui_icons::LucideIcon;
@@ -9,21 +9,21 @@ use gpui_kit::component::{
     Disableable, FocusableExt, Icon, Selectable, Sizable, TitleBar, WindowExt,
     accordion::Accordion,
     button::{Button, ButtonCustomVariant, ButtonVariants},
+    checkbox::Checkbox,
     form::{Form, field, v_form},
     input::{Input, InputState},
     list::ListItem,
     menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     spinner::Spinner,
-    checkbox::Checkbox,
     tooltip::Tooltip,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::accounts::{Account, AccountId};
-use crate::provider::ProviderId;
 use crate::automatic_window;
 use crate::live::TurnStatus;
+use crate::provider::ProviderId;
 use crate::settings::SettingsPage;
 use crate::updates::{UpdateCheck, UpdateCheckSource};
 use crate::workspace::{
@@ -32,7 +32,7 @@ use crate::workspace::{
     SplitTerminalDown, SplitTerminalRight, Tab, ToggleSidebar, Workspace,
 };
 
-use crate::theme::{spacing, colors};
+use crate::theme::{colors, spacing};
 
 const RAIL_WIDTH: Rems = rems(2.5);
 const PROFILE_MENU_INSET: Rems = rems(0.75);
@@ -98,10 +98,20 @@ impl Render for Workspace {
                 .text_color(rgb(colors(cx).text))
                 .child(self.title_bar(window, compact, cx))
                 .child(
-                    div().flex().flex_1().min_h_0().child(self.app_rail(compact, cx)).child(
-                        div().flex().flex_col().flex_1().min_w_0().min_h_0()
-                            .child(self.settings_view(page, cx)),
-                    ),
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(self.app_rail(compact, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .child(self.settings_view(page, cx)),
+                        ),
                 )
                 .child(self.status_bar(cx))
                 .into_any_element();
@@ -160,8 +170,9 @@ impl Render for Workspace {
                     let max =
                         (window.viewport_size().width.as_f32() / scale - 510.).clamp(200., 360.);
                     let rail_width = RAIL_WIDTH.to_pixels(window.rem_size()).as_f32();
-                    this.layout.sidebar_width =
-                        Some(((event.event.position.x.as_f32() - rail_width) / scale).clamp(200., max));
+                    this.layout.sidebar_width = Some(
+                        ((event.event.position.x.as_f32() - rail_width) / scale).clamp(200., max),
+                    );
                     cx.notify();
                 },
             ))
@@ -228,9 +239,16 @@ impl Workspace {
             .border_t_1()
             .border_color(rgb(colors(cx).border))
             .bg(rgb(colors(cx).chrome))
-            .child(div().h_full().children((!self.layout.hide_usage_bar).then(|| self.usage_bar(cx))))
             .child(
-                div().flex_shrink_0().text_xs().text_color(rgb(colors(cx).muted))
+                div()
+                    .h_full()
+                    .children((!self.layout.hide_usage_bar).then(|| self.usage_bar(cx))),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(rgb(colors(cx).muted))
                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
             )
     }
@@ -330,10 +348,19 @@ impl Workspace {
                     .min_w_0()
                     .h_full()
                     .child(
-                        div().w(RAIL_WIDTH).h_full().flex_shrink_0().flex()
-                            .items_center().justify_center()
-                            .border_r_1().border_color(rgb(colors(cx).border))
-                            .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(24.))),
+                        div()
+                            .w(RAIL_WIDTH)
+                            .h_full()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_r_1()
+                            .border_color(rgb(colors(cx).border))
+                            .child(crate::app_icon::preview(
+                                crate::app_icon::selected(self.layout.app_icon),
+                                crate::theme::ui_rem(24.),
+                            )),
                     )
                     .when(self.settings_page.is_none(), |bar| {
                         bar.when(!compact, |bar| {
@@ -345,22 +372,48 @@ impl Workspace {
                                     .flex()
                                     .items_center()
                                     .justify_end()
-                                    .border_r_1().border_color(rgb(colors(cx).border))
+                                    .border_r_1()
+                                    .border_color(rgb(colors(cx).border))
                                     .px_2()
-                                    .children([
-                                        (false, LucideIcon::ArrowLeft, message!(language, "navigationBack")),
-                                        (true, LucideIcon::ArrowRight, message!(language, "navigationForward")),
-                                    ].into_iter().map(|(forward, icon, label)| {
-                                        div().occlude().child(
-                                            icon_control(("tab-history", usize::from(forward)), icon, label.clone())
-                                                .tooltip(label)
-                                                .disabled(self.tab_history_index(forward).is_none())
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.navigate_tab_history(forward, window, cx);
-                                                })),
-                                        )
-                                    })),
-                            ).child(div().w(crate::theme::ui_rem(4.)).flex_shrink_0())
+                                    .children(
+                                        [
+                                            (
+                                                false,
+                                                LucideIcon::ArrowLeft,
+                                                message!(language, "navigationBack"),
+                                            ),
+                                            (
+                                                true,
+                                                LucideIcon::ArrowRight,
+                                                message!(language, "navigationForward"),
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(forward, icon, label)| {
+                                                div().occlude().child(
+                                                    icon_control(
+                                                        ("tab-history", usize::from(forward)),
+                                                        icon,
+                                                        label.clone(),
+                                                    )
+                                                    .tooltip(label)
+                                                    .disabled(
+                                                        self.tab_history_index(forward).is_none(),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.navigate_tab_history(
+                                                                forward, window, cx,
+                                                            );
+                                                        },
+                                                    )),
+                                                )
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(div().w(crate::theme::ui_rem(4.)).flex_shrink_0())
                         })
                         .child(self.tab_bar(window, cx))
                         .child(div().w(crate::theme::ui_rem(32.)).h_full().flex_shrink_0())
@@ -368,8 +421,13 @@ impl Workspace {
                     }),
             );
         div().relative().flex_shrink_0().child(title_bar).child(
-            div().absolute().left(tab_start).right_0().bottom_0()
-                .h(px(1.)).bg(rgb(colors(cx).border)),
+            div()
+                .absolute()
+                .left(tab_start)
+                .right_0()
+                .bottom_0()
+                .h(px(1.))
+                .bg(rgb(colors(cx).border)),
         )
     }
 
@@ -422,7 +480,9 @@ impl Workspace {
                                         .flex()
                                         .flex_col()
                                         .child(
-                                            div().truncate().font_weight(FontWeight::SEMIBOLD)
+                                            div()
+                                                .truncate()
+                                                .font_weight(FontWeight::SEMIBOLD)
                                                 .child(if name.is_empty() {
                                                     "Angelos".to_owned()
                                                 } else {
@@ -431,7 +491,10 @@ impl Workspace {
                                         )
                                         .when(!email.is_empty(), |header| {
                                             header.child(
-                                                div().truncate().text_xs().text_color(rgb(colors(cx).muted))
+                                                div()
+                                                    .truncate()
+                                                    .text_xs()
+                                                    .text_color(rgb(colors(cx).muted))
                                                     .child(email.clone()),
                                             )
                                         }),
@@ -441,7 +504,11 @@ impl Workspace {
                     )
                     .separator();
                 for (label, icon, page) in [
-                    (crate::i18n::message!(language, "settings"), LucideIcon::Settings, SettingsPage::General),
+                    (
+                        crate::i18n::message!(language, "settings"),
+                        LucideIcon::Settings,
+                        SettingsPage::General,
+                    ),
                     (
                         crate::i18n::message!(language, "keyboardShortcuts"),
                         LucideIcon::Keyboard,
@@ -449,14 +516,12 @@ impl Workspace {
                     ),
                 ] {
                     let target = target.clone();
-                    menu = menu.item(
-                        profile_menu_action(label, icon, true, false)
-                            .on_click(move |_, window, cx| {
-                                let _ = target.update(cx, |this, cx| {
-                                    this.show_settings_page(page, window, cx)
-                                });
-                            }),
-                    );
+                    menu = menu.item(profile_menu_action(label, icon, true, false).on_click(
+                        move |_, window, cx| {
+                            let _ = target
+                                .update(cx, |this, cx| this.show_settings_page(page, window, cx));
+                        },
+                    ));
                     if page == SettingsPage::General {
                         menu = menu.separator();
                     }
@@ -469,17 +534,41 @@ impl Workspace {
                         .disabled(true),
                 );
                 let menu = [
-                    (crate::i18n::message!(language, "changelog"), LucideIcon::ScrollText, "https://github.com/FernaandoJr/angelos/releases"),
-                    (crate::i18n::message!(language, "documentation"), LucideIcon::BookOpen, "https://github.com/FernaandoJr/angelos/tree/main/docs"),
-                    ("GitHub".to_owned(), LucideIcon::GitBranch, "https://github.com/FernaandoJr/angelos"),
-                ].into_iter().fold(menu, |menu, (label, icon, url)| {
-                    menu.item(profile_menu_action(label, icon, true, true)
-                        .on_click(move |_, _, cx| cx.open_url(url)))
+                    (
+                        crate::i18n::message!(language, "changelog"),
+                        LucideIcon::ScrollText,
+                        "https://github.com/FernaandoJr/angelos/releases",
+                    ),
+                    (
+                        crate::i18n::message!(language, "documentation"),
+                        LucideIcon::BookOpen,
+                        "https://github.com/FernaandoJr/angelos/tree/main/docs",
+                    ),
+                    (
+                        "GitHub".to_owned(),
+                        LucideIcon::GitBranch,
+                        "https://github.com/FernaandoJr/angelos",
+                    ),
+                ]
+                .into_iter()
+                .fold(menu, |menu, (label, icon, url)| {
+                    menu.item(
+                        profile_menu_action(label, icon, true, true)
+                            .on_click(move |_, _, cx| cx.open_url(url)),
+                    )
                 });
                 menu.separator()
                     .item(
                         profile_menu_action(
-                            crate::i18n::translate(language, if checking_updates { "checkingForUpdates" } else { "checkForUpdates" }, None),
+                            crate::i18n::translate(
+                                language,
+                                if checking_updates {
+                                    "checkingForUpdates"
+                                } else {
+                                    "checkForUpdates"
+                                },
+                                None,
+                            ),
                             LucideIcon::RefreshCw,
                             !checking_updates,
                             false,
@@ -491,47 +580,66 @@ impl Workspace {
                         }),
                     )
                     .item(
-                        profile_menu_action(crate::i18n::message!(language, "restartApp"), LucideIcon::RotateCw, true, false)
-                            .on_click(move |_, window, cx| {
-                                let _ = restart.update(cx, |this, cx| {
-                                    this.persist(cx);
-                                    crate::diagnostics::event("workspace.restart", serde_json::json!({}));
-                                });
-                                window.defer(cx, |_, cx| cx.restart());
-                            }),
+                        profile_menu_action(
+                            crate::i18n::message!(language, "restartApp"),
+                            LucideIcon::RotateCw,
+                            true,
+                            false,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = restart.update(cx, |this, cx| {
+                                this.persist(cx);
+                                crate::diagnostics::event(
+                                    "workspace.restart",
+                                    serde_json::json!({}),
+                                );
+                            });
+                            window.defer(cx, |_, cx| cx.restart());
+                        }),
                     )
             });
         navigation_rail(cx, "app-rail")
             .justify_between()
             .border_r_1()
             .child(
-                rail_button("rail-workspaces", LucideIcon::Layers, crate::i18n::message!(language, "workspaces"))
-                    .selected(!collapsed && self.settings_page.is_none())
-                    .tooltip(crate::i18n::message!(language, "workspaces"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.settings_page.is_some() {
-                            this.settings(window, cx);
-                            if collapsed {
-                                this.toggle_sidebar(window, cx);
-                            }
-                        } else {
+                rail_button(
+                    "rail-workspaces",
+                    LucideIcon::Layers,
+                    crate::i18n::message!(language, "workspaces"),
+                )
+                .selected(!collapsed && self.settings_page.is_none())
+                .tooltip(crate::i18n::message!(language, "workspaces"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.settings_page.is_some() {
+                        this.settings(window, cx);
+                        if collapsed {
                             this.toggle_sidebar(window, cx);
                         }
-                    })),
+                    } else {
+                        this.toggle_sidebar(window, cx);
+                    }
+                })),
             )
             .child(
-                div().w_full().flex().flex_col().items_center().gap_2()
-                    .child(self.language_menu(
-                        action_button("rail-language")
-                            .ghost()
-                            .small()
-                            .size(rems(2.))
-                            .p_0()
-                            .items_center()
-                            .justify_center()
-                            .child(crate::assets::language_flag(language)),
-                        cx,
-                    ))
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        self.language_menu(
+                            action_button("rail-language")
+                                .ghost()
+                                .small()
+                                .size(rems(2.))
+                                .p_0()
+                                .items_center()
+                                .justify_center()
+                                .child(crate::assets::language_flag(language)),
+                            cx,
+                        ),
+                    )
                     .child(profiles),
             )
     }
@@ -540,28 +648,37 @@ impl Workspace {
         let language = crate::i18n::Language::resolve(self.layout.language);
         icon_control(
             "toggle-git-panel",
-            if self.git_panel.preview.is_some() { LucideIcon::PanelRightClose } else { LucideIcon::PanelRightOpen },
+            if self.git_panel.preview.is_some() {
+                LucideIcon::PanelRightClose
+            } else {
+                LucideIcon::PanelRightOpen
+            },
             message!(language, "sourceControl"),
         )
-                    .selected(self.git_panel.preview.is_some())
-                    .tooltip(if self.selected_project.is_some() {
-                        crate::i18n::message!(language, "sourceControl")
-                    } else {
-                        crate::i18n::message!(language, "selectProjectForGit")
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.git_panel.preview.is_some() {
-                            this.close_git_sidebar(cx);
-                        } else if let Some(project) = this.projects.iter()
-                            .find(|project| Some(project.id) == this.selected_project)
-                            .cloned()
-                        {
-                            let path = this.layout.selected_checkout.as_deref()
-                                .unwrap_or(&project.primary_checkout);
-                            let path = project.current_checkout(path).to_owned();
-                            this.inspect_checkout(project, path, window, cx);
-                        }
-                    }))
+        .selected(self.git_panel.preview.is_some())
+        .tooltip(if self.selected_project.is_some() {
+            crate::i18n::message!(language, "sourceControl")
+        } else {
+            crate::i18n::message!(language, "selectProjectForGit")
+        })
+        .on_click(cx.listener(|this, _, window, cx| {
+            if this.git_panel.preview.is_some() {
+                this.close_git_sidebar(cx);
+            } else if let Some(project) = this
+                .projects
+                .iter()
+                .find(|project| Some(project.id) == this.selected_project)
+                .cloned()
+            {
+                let path = this
+                    .layout
+                    .selected_checkout
+                    .as_deref()
+                    .unwrap_or(&project.primary_checkout);
+                let path = project.current_checkout(path).to_owned();
+                this.inspect_checkout(project, path, window, cx);
+            }
+        }))
     }
 
     fn tab_bar(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
@@ -589,14 +706,21 @@ impl Workspace {
                     Tab::ProjectChat { project, chat } => {
                         let account = self.project_chat_account(*project, *chat)?;
                         let name = match self.project_agents.get(chat) {
-                            Some(AgentState::Ready { conversation_title: Some(title), .. }) => title.trim().to_owned(),
+                            Some(AgentState::Ready {
+                                conversation_title: Some(title),
+                                ..
+                            }) => title.trim().to_owned(),
                             _ => account.name.clone(),
                         };
                         (format!("project-chat-{chat}"), name, Some(account))
                     }
                     Tab::Terminal(id) => (
                         id.to_string(),
-                        self.terminals.iter().find(|row| row.0 == *id)?.1.localized(language),
+                        self.terminals
+                            .iter()
+                            .find(|row| row.0 == *id)?
+                            .1
+                            .localized(language),
                         None,
                     ),
                 };
@@ -604,7 +728,8 @@ impl Workspace {
                 let selected = self.active.as_ref() == Some(tab);
                 let select = tab.clone();
                 let close = tab.clone();
-                let name = SharedString::from(name.split_whitespace().collect::<Vec<_>>().join(" "));
+                let name =
+                    SharedString::from(name.split_whitespace().collect::<Vec<_>>().join(" "));
                 let run = TextRun {
                     len: name.len(),
                     font: font.clone(),
@@ -617,8 +742,13 @@ impl Workspace {
                 let truncated = window
                     .text_system()
                     .shape_line(name.clone(), font_size, &runs, None)
-                    .width > title_width;
-                let title = div().min_w_0().max_w(TITLE_WIDTH).truncate().child(name.clone());
+                    .width
+                    > title_width;
+                let title = div()
+                    .min_w_0()
+                    .max_w(TITLE_WIDTH)
+                    .truncate()
+                    .child(name.clone());
                 let label = match account {
                     Some(account) => provider_title(
                         cx,
@@ -638,56 +768,70 @@ impl Workspace {
                     .gap_1()
                     .child(label)
                     .child(
-                            div()
-                                .id((ElementId::from("close-tab-action"), id.clone()))
-                                .flex()
-                                .items_center()
-                                .flex_shrink_0()
-                                .when(!selected, |action| {
-                                    action.invisible().group_hover(TAB_GROUP, |style| style.visible())
-                                })
-                                .child(
-                                    icon_control(
-                                        (ElementId::from("close-tab"), id.clone()),
-                                        LucideIcon::X,
-                                        crate::i18n::message!(language, "closeTab"),
-                                    )
-                                    .custom(ButtonCustomVariant::new(cx))
-                                    .xsmall()
-                                    .tooltip(crate::i18n::message!(language, "closeTab"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                        div()
+                            .id((ElementId::from("close-tab-action"), id.clone()))
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .when(!selected, |action| {
+                                action
+                                    .invisible()
+                                    .group_hover(TAB_GROUP, |style| style.visible())
+                            })
+                            .child(
+                                icon_control(
+                                    (ElementId::from("close-tab"), id.clone()),
+                                    LucideIcon::X,
+                                    crate::i18n::message!(language, "closeTab"),
+                                )
+                                .custom(ButtonCustomVariant::new(cx))
+                                .xsmall()
+                                .tooltip(crate::i18n::message!(language, "closeTab"))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.close(close.clone(), window, cx);
-                                    })),
-                                ),
+                                    },
+                                )),
+                            ),
                     );
                 Some(
-                    div().occlude().flex_shrink_0().child(ListItem::new((ElementId::from("select-tab"), id.clone()))
-                        .group(TAB_GROUP)
-                        .accessibility_label(name.clone())
-                        .when(truncated, |item| {
-                            item.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
-                        })
-                        .cursor_pointer()
-                        .flex_shrink_0()
-                        .h(px(26.))
-                        .px(spacing::CONTROL_INSET)
-                        .py_0()
-                        .rounded_md()
-                        .text_sm()
-                        .line_height(rems(1.25))
-                        .selected(selected)
-                        .when(selected, |item| item.bg(rgb(colors(cx).selected)))
-                        .child(content)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.activate(select.clone(), window, cx)
-                        }))),
+                    div().occlude().flex_shrink_0().child(
+                        ListItem::new((ElementId::from("select-tab"), id.clone()))
+                            .group(TAB_GROUP)
+                            .accessibility_label(name.clone())
+                            .when(truncated, |item| {
+                                item.tooltip(move |window, cx| {
+                                    Tooltip::new(name.clone()).build(window, cx)
+                                })
+                            })
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .h(px(26.))
+                            .px(spacing::CONTROL_INSET)
+                            .py_0()
+                            .rounded_md()
+                            .text_sm()
+                            .line_height(rems(1.25))
+                            .selected(selected)
+                            .when(selected, |item| item.bg(rgb(colors(cx).selected)))
+                            .child(content)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.activate(select.clone(), window, cx)
+                            })),
+                    ),
                 )
             }))
             .child(
-                div().occlude().flex_shrink_0().child(icon_control("add-terminal", LucideIcon::Plus, crate::i18n::message!(language, "openTerminal"))
+                div().occlude().flex_shrink_0().child(
+                    icon_control(
+                        "add-terminal",
+                        LucideIcon::Plus,
+                        crate::i18n::message!(language, "openTerminal"),
+                    )
                     .tooltip(crate::i18n::message!(language, "openTerminal"))
-                    .on_click(cx.listener(|this, _, window, cx| this.terminal_tab(window, cx)))),
+                    .on_click(cx.listener(|this, _, window, cx| this.terminal_tab(window, cx))),
+                ),
             )
     }
 
@@ -704,8 +848,9 @@ impl Workspace {
                     Err(error) => message(cx, error.localized(language)).into_any_element(),
                 },
             ),
-            Tab::ProjectChat { project, chat } => self.project_chat_view(*project, *chat, cx).into_any_element(),
-
+            Tab::ProjectChat { project, chat } => self
+                .project_chat_view(*project, *chat, cx)
+                .into_any_element(),
         };
         let main = self.main_terminal(tab);
         let split = self
@@ -728,11 +873,17 @@ impl Workspace {
                 .rounded_md()
                 .occlude()
                 .child(
-                    canvas(|_, _, _| (), move |bounds, _, window, cx| {
-                        let background = terminal.as_ref()
-                            .map_or(fallback, |view| view.read(cx).background());
-                        window.paint_quad(fill(bounds, rgb(background)).corner_radii(px(4.)));
-                    }).absolute().size_full(),
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            let background = terminal
+                                .as_ref()
+                                .map_or(fallback, |view| view.read(cx).background());
+                            window.paint_quad(fill(bounds, rgb(background)).corner_radii(px(4.)));
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
                 )
         };
         div()
@@ -791,13 +942,21 @@ impl Workspace {
                                             .when_some(
                                                 main.and_then(|_| self.tab_checkout_label(tab)),
                                                 |bar, label| {
-                                                    bar.child(div().relative().max_w(rems(12.))
-                                                        .px_1().truncate().text_xs()
-                                                        .text_color(rgb(colors(cx).muted))
-                                                        .child(label))
+                                                    bar.child(
+                                                        div()
+                                                            .relative()
+                                                            .max_w(rems(12.))
+                                                            .px_1()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(rgb(colors(cx).muted))
+                                                            .child(label),
+                                                    )
                                                 },
                                             )
-                                            .when(main.is_some(), |bar| bar.child(self.terminal_search(cx)))
+                                            .when(main.is_some(), |bar| {
+                                                bar.child(self.terminal_search(cx))
+                                            })
                                             .when(split.is_none(), |bar| {
                                                 bar.child(
                                                     icon_control(
@@ -806,7 +965,11 @@ impl Workspace {
                                                         message!(language, "splitTerminalRight"),
                                                     )
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.open_split_terminal(SplitDirection::Right, window, cx);
+                                                        this.open_split_terminal(
+                                                            SplitDirection::Right,
+                                                            window,
+                                                            cx,
+                                                        );
                                                     })),
                                                 )
                                             }),
@@ -853,9 +1016,11 @@ impl Workspace {
                                                 LucideIcon::X,
                                                 message!(language, "closeSplitTerminal"),
                                             )
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.close_split_terminal(window, cx);
-                                            })),
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.close_split_terminal(window, cx);
+                                                }),
+                                            ),
                                         ),
                                 ),
                         )
@@ -873,21 +1038,25 @@ impl Workspace {
             .justify_end()
             .gap_1()
             .child(
-                icon_control("find-terminal", LucideIcon::Search, crate::i18n::message!(language, "searchTerminal")).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        if this.terminal_find_target.is_some() {
-                            this.close_terminal_search(window, cx);
-                        } else {
-                            this.open_terminal_search(window, cx);
-                        }
-                    }),
-                ),
+                icon_control(
+                    "find-terminal",
+                    LucideIcon::Search,
+                    crate::i18n::message!(language, "searchTerminal"),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.terminal_find_target.is_some() {
+                        this.close_terminal_search(window, cx);
+                    } else {
+                        this.open_terminal_search(window, cx);
+                    }
+                })),
             )
             .when(self.terminal_find_target.is_some(), |bar| {
                 bar.child(
-                    div()
-                        .w(crate::theme::ui_rem(150.))
-                        .child(Input::new(&self.terminal_find).aria_label(crate::i18n::message!(language, "searchTerminal"))),
+                    div().w(crate::theme::ui_rem(150.)).child(
+                        Input::new(&self.terminal_find)
+                            .aria_label(crate::i18n::message!(language, "searchTerminal")),
+                    ),
                 )
                 .child(
                     action_button("terminal-search-case")
@@ -933,20 +1102,37 @@ impl Workspace {
                         cx.listener(|this, _, _, cx| this.find_terminal_text(false, false, cx)),
                     ),
                 )
-                .child(div().text_xs().text_color(rgb(colors(cx).muted)).child(
-                    self.terminal_find_error.map(|error| match error {
-                        gpui_terminal::FindError::QueryTooLong { limit } => {
-                            crate::i18n::message!(language, "terminalQueryTooLong", limit = limit)
-                        }
-                        gpui_terminal::FindError::InvalidPattern => {
-                            crate::i18n::message!(language, "terminalInvalidPattern")
-                        }
-                    }).unwrap_or_else(|| {
-                        self.terminal_match
-                            .map(|(index, total)| crate::i18n::message!(language, "terminalResultPosition", index = index as f64, total = total as f64))
-                            .unwrap_or_else(|| crate::i18n::message!(language, "noTerminalResults"))
-                    }),
-                ))
+                .child(
+                    div().text_xs().text_color(rgb(colors(cx).muted)).child(
+                        self.terminal_find_error
+                            .map(|error| match error {
+                                gpui_terminal::FindError::QueryTooLong { limit } => {
+                                    crate::i18n::message!(
+                                        language,
+                                        "terminalQueryTooLong",
+                                        limit = limit
+                                    )
+                                }
+                                gpui_terminal::FindError::InvalidPattern => {
+                                    crate::i18n::message!(language, "terminalInvalidPattern")
+                                }
+                            })
+                            .unwrap_or_else(|| {
+                                self.terminal_match
+                                    .map(|(index, total)| {
+                                        crate::i18n::message!(
+                                            language,
+                                            "terminalResultPosition",
+                                            index = index as f64,
+                                            total = total as f64
+                                        )
+                                    })
+                                    .unwrap_or_else(|| {
+                                        crate::i18n::message!(language, "noTerminalResults")
+                                    })
+                            }),
+                    ),
+                )
             })
     }
 
@@ -968,46 +1154,72 @@ impl Workspace {
                     let text = snippet.text.clone();
                     let target = target.clone();
                     menu.item(
-                        PopupMenuItem::new(crate::i18n::message!(language, "insertSnippet", name = snippet.label.as_str())).on_click(
-                            move |_, window, cx| {
-                                target.update(cx, |view, cx| {
-                                    view.focus_handle(cx).focus(window, cx);
-                                    view.insert_snippet(&text, cx);
-                                });
-                            },
-                        ),
+                        PopupMenuItem::new(crate::i18n::message!(
+                            language,
+                            "insertSnippet",
+                            name = snippet.label.as_str()
+                        ))
+                        .on_click(move |_, window, cx| {
+                            target.update(cx, |view, cx| {
+                                view.focus_handle(cx).focus(window, cx);
+                                view.insert_snippet(&text, cx);
+                            });
+                        }),
                     )
                 });
                 let reset = target.clone();
-                menu.item(PopupMenuItem::new(crate::i18n::message!(language, "resetInputModes")).on_click(
-                    move |_, window, cx| {
-                        reset.update(cx, |view, cx| {
-                            view.focus_handle(cx).focus(window, cx);
-                            view.reset_input_modes(cx);
-                        });
-                    },
-                ))
+                menu.item(
+                    PopupMenuItem::new(crate::i18n::message!(language, "resetInputModes"))
+                        .on_click(move |_, window, cx| {
+                            reset.update(cx, |view, cx| {
+                                view.focus_handle(cx).focus(window, cx);
+                                view.reset_input_modes(cx);
+                            });
+                        }),
+                )
             })
     }
 
-    fn project_chat_view(&self, project: uuid::Uuid, chat: uuid::Uuid, cx: &Context<Self>) -> impl IntoElement {
+    fn project_chat_view(
+        &self,
+        project: uuid::Uuid,
+        chat: uuid::Uuid,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
         let content = match self.project_agents.get(&chat) {
-            Some(AgentState::Ready { terminal, .. }) => self.terminal_surface(terminal).into_any_element(),
+            Some(AgentState::Ready { terminal, .. }) => {
+                self.terminal_surface(terminal).into_any_element()
+            }
             Some(AgentState::Failed(error)) => message(cx, error.localized(language))
-                .child(control("retry-project-chat", crate::i18n::message!(language, "tryAgain"))
-                    .on_click(cx.listener(move |this, _, window, cx| this.start_project_chat(project, chat, window, cx))))
+                .child(
+                    control(
+                        "retry-project-chat",
+                        crate::i18n::message!(language, "tryAgain"),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_project_chat(project, chat, window, cx)
+                    })),
+                )
                 .into_any_element(),
-            _ => message(cx, crate::i18n::message!(language, "openingAgentSession")).into_any_element(),
+            _ => message(cx, crate::i18n::message!(language, "openingAgentSession"))
+                .into_any_element(),
         };
-        div().size_full().min_h_0().flex().overflow_hidden()
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .overflow_hidden()
             .child(div().flex_1().min_w_0().overflow_hidden().child(content))
     }
-
-
 }
 
-fn profile_menu_action(label: impl Into<SharedString>, icon: LucideIcon, enabled: bool, external: bool) -> PopupMenuItem {
+fn profile_menu_action(
+    label: impl Into<SharedString>,
+    icon: LucideIcon,
+    enabled: bool,
+    external: bool,
+) -> PopupMenuItem {
     let label = label.into();
     let accessibility_label = label.clone();
     PopupMenuItem::element(move |_, cx| {
@@ -1021,8 +1233,12 @@ fn profile_menu_action(label: impl Into<SharedString>, icon: LucideIcon, enabled
             })
             .child(div().flex_1().child(label.clone()))
             .when(external, |row| {
-                row.child(Icon::default().path(LucideIcon::ExternalLink.asset_path())
-                    .text_color(rgb(colors(cx).muted)).xsmall())
+                row.child(
+                    Icon::default()
+                        .path(LucideIcon::ExternalLink.asset_path())
+                        .text_color(rgb(colors(cx).muted))
+                        .xsmall(),
+                )
             })
     })
     .accessibility_label(accessibility_label)
@@ -1043,17 +1259,34 @@ fn profile_avatar(cx: &App, name: &str, photo: Option<std::sync::Arc<Image>>, si
         .text_color(rgb(colors(cx).text));
     match photo {
         Some(photo) => avatar.child(
-            img(photo).size_full().rounded_full().object_fit(ObjectFit::Cover),
+            img(photo)
+                .size_full()
+                .rounded_full()
+                .object_fit(ObjectFit::Cover),
         ),
         None => {
-            let initial: String = name.trim().chars().next().unwrap_or('A').to_uppercase().collect();
-            avatar.text_xs().font_weight(FontWeight::SEMIBOLD).child(initial)
+            let initial: String = name
+                .trim()
+                .chars()
+                .next()
+                .unwrap_or('A')
+                .to_uppercase()
+                .collect();
+            avatar
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(initial)
         }
     }
 }
 
 pub(crate) fn provider_icon(cx: &App, provider: &ProviderId) -> Div {
-    provider_mark(cx, Some(provider), crate::theme::ui_rem(18.), LucideIcon::Bot)
+    provider_mark(
+        cx,
+        Some(provider),
+        crate::theme::ui_rem(18.),
+        LucideIcon::Bot,
+    )
 }
 
 pub(crate) fn provider_mark(
@@ -1069,7 +1302,7 @@ pub(crate) fn provider_mark(
         Some(icon) if icon.bytes.is_some() => {
             let light = crate::theme::appearance(cx) == crate::theme::Appearance::Light;
             crate::assets::provider_logo(icon.path, size, light).into_any_element()
-        },
+        }
         icon => Icon::default()
             .path(icon.map_or(fallback.asset_path(), |icon| icon.path))
             .size(size)
@@ -1084,7 +1317,12 @@ pub(crate) fn provider_mark(
         .child(mark)
 }
 
-fn provider_title(cx: &App, provider: &ProviderId, status: TurnStatus, title: impl IntoElement) -> Div {
+fn provider_title(
+    cx: &App,
+    provider: &ProviderId,
+    status: TurnStatus,
+    title: impl IntoElement,
+) -> Div {
     let indicator = match status {
         TurnStatus::Working => Some(
             Spinner::new()
@@ -1140,7 +1378,11 @@ pub(crate) fn icon_control(
         .small()
 }
 
-pub(crate) fn info_tooltip(cx: &App, id: &'static str, explanation: impl Into<SharedString>) -> Stateful<Div> {
+pub(crate) fn info_tooltip(
+    cx: &App,
+    id: &'static str,
+    explanation: impl Into<SharedString>,
+) -> Stateful<Div> {
     let explanation = explanation.into();
     div()
         .id(id)

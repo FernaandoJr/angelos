@@ -37,10 +37,14 @@ pub fn serve() -> io::Result<()> {
             break;
         }
         if length > MAX_REQUEST_LINE_BYTES {
-            writeln!(stdout, "{}", json!({
-                "jsonrpc": "2.0", "id": null,
-                "error": {"code": -32600, "message": "MCP request exceeds the 1 MiB line limit"}
-            }))?;
+            writeln!(
+                stdout,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0", "id": null,
+                    "error": {"code": -32600, "message": "MCP request exceeds the 1 MiB line limit"}
+                })
+            )?;
             stdout.flush()?;
             continue;
         }
@@ -59,23 +63,26 @@ pub fn serve() -> io::Result<()> {
             Some("ping") => json!({}),
             Some("tools/list") => {
                 let mut listing = json!({"tools": [
-                {"name":"list_projects","description":"List Angelos projects with stable IDs and configured chat counts.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Optional project name filter."}}}},
-                {"name":"list_agents","description":"List Angelos agents. Supply project_id for the chats configured in a project, or scope=all for chats across projects.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"},"scope":{"type":"string","enum":["all"]}}}},
-                {"name":"get_agent","description":"Look up a project chat by its stable ID.","inputSchema":{"type":"object","properties":{"chat_id":{"type":"string","format":"uuid"}},"required":["chat_id"]}},
-                {"name":"list_worktrees","description":"List managed worktrees and their chat bindings in a project.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"}},"required":["project_id"]}},
-                {"name":"get_usage","description":"Read provider usage for all Angelos profiles or only your own. Reports quota windows, resets, freshness and conversation tokens. Refresh also evaluates enabled Codex rotation policies. Set refresh=false to read cached usage without evaluating rotation.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
-                {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["message"]}},
-                {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
-                {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
-                {"name":"send_to_agent","description":"Send a task to another Angelos agent using its configured provider account and wait for its response.","inputSchema":{
-                    "type":"object",
-                    "properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"open_if_closed":{"type":"boolean","default":false,"description":"With chat_id, start or resume the destination in the background if needed."},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
-                    "required":["message"]
-                }}
-            ]});
-                listing["tools"].as_array_mut().unwrap().extend(crate::theme_ai::tools());
+                    {"name":"list_projects","description":"List Angelos projects with stable IDs and configured chat counts.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Optional project name filter."}}}},
+                    {"name":"list_agents","description":"List Angelos agents. Supply project_id for the chats configured in a project, or scope=all for chats across projects.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"},"scope":{"type":"string","enum":["all"]}}}},
+                    {"name":"get_agent","description":"Look up a project chat by its stable ID.","inputSchema":{"type":"object","properties":{"chat_id":{"type":"string","format":"uuid"}},"required":["chat_id"]}},
+                    {"name":"list_worktrees","description":"List managed worktrees and their chat bindings in a project.","inputSchema":{"type":"object","properties":{"project_id":{"type":"string","format":"uuid"}},"required":["project_id"]}},
+                    {"name":"get_usage","description":"Read provider usage for all Angelos profiles or only your own. Reports quota windows, resets, freshness and conversation tokens. Refresh also evaluates enabled Codex rotation policies. Set refresh=false to read cached usage without evaluating rotation.","inputSchema":{"type":"object","properties":{"scope":{"type":"string","enum":["all","self"],"default":"all"},"refresh":{"type":"boolean","default":true}}}},
+                    {"name":"queue_delegation","description":"Queue work on the destination conversation and immediately return a delegation ID. Use delegation_status for progress and response.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},"required":["message"]}},
+                    {"name":"delegation_status","description":"Get the state and result of a delegation submitted by this MCP session.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
+                    {"name":"cancel_delegation","description":"Cancel your delegation before its send starts.","inputSchema":{"type":"object","properties":{"delegation_id":{"type":"string"}},"required":["delegation_id"]}},
+                    {"name":"send_to_agent","description":"Send a task to another Angelos agent using its configured provider account and wait for its response.","inputSchema":{
+                        "type":"object",
+                        "properties":{"agent":{"type":"string","description":"Chat name in the caller project."},"chat_id":{"type":"string","format":"uuid","description":"Stable chat destination, also for cross-project sends."},"message":{"type":"string"},"open_if_closed":{"type":"boolean","default":false,"description":"With chat_id, start or resume the destination in the background if needed."},"thread_id":{"type":"string","description":"Expected active thread from list_agents. Refuse delivery if it changed."}},
+                        "required":["message"]
+                    }}
+                ]});
+                listing["tools"]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(crate::theme_ai::tools());
                 listing
-            },
+            }
             Some("tools/call") => match call_tool(id, &request["params"], &mut jobs) {
                 Ok(text) => json!({"content":[{"type":"text","text":text}]}),
                 Err(error) => {
@@ -251,8 +258,12 @@ fn queue_delegation(
 
     let request = DelegationRequest::parse(params, false)?;
     let body = request.message.to_owned();
-    let ResolvedDestination { sender: source, agent, target: destination, route } =
-        resolve_destination(&request)?;
+    let ResolvedDestination {
+        sender: source,
+        agent,
+        target: destination,
+        route,
+    } = resolve_destination(&request)?;
     let thread = destination.conversation().to_owned();
     let trace = uuid::Uuid::new_v4().to_string();
     let mut control = DelegationControl::new();
@@ -328,8 +339,13 @@ mod tests {
         let checkout = serde_json::from_value(json!({"root":data.path(),"git_dir":data.path()}))?;
         let mut control = DelegationControl::new();
         control.1 = Some(ProjectRoute {
-            data: data.path().to_owned(), project, chat, account: "receiver".into(),
-            worktree: original, checkout, thread: "captured".into(),
+            data: data.path().to_owned(),
+            project,
+            chat,
+            account: "receiver".into(),
+            worktree: original,
+            checkout,
+            thread: "captured".into(),
         });
         control.mark_queued();
         let error = control.begin_send().unwrap_err();
@@ -434,24 +450,44 @@ struct ProjectRoute {
 impl ProjectRoute {
     fn verify(&self) -> io::Result<()> {
         let state = crate::project_sessions::ProjectSessions::load(&self.data)?;
-        let binding = state.projects.get(&self.project)
+        let binding = state
+            .projects
+            .get(&self.project)
             .and_then(|session| session.chats.get(&self.chat))
-            .filter(|chat| chat.enabled && chat.worktree == Some(self.worktree) && chat.account == self.account)
-            .ok_or_else(|| io::Error::other("The destination chat or its worktree changed. List agents again."))?;
-        if binding.thread.as_ref().is_some_and(|thread| thread != &self.thread) {
-            return Err(io::Error::other("The destination conversation changed. List agents again."));
+            .filter(|chat| {
+                chat.enabled && chat.worktree == Some(self.worktree) && chat.account == self.account
+            })
+            .ok_or_else(|| {
+                io::Error::other("The destination chat or its worktree changed. List agents again.")
+            })?;
+        if binding
+            .thread
+            .as_ref()
+            .is_some_and(|thread| thread != &self.thread)
+        {
+            return Err(io::Error::other(
+                "The destination conversation changed. List agents again.",
+            ));
         }
-        let project = crate::projects::list()?.into_iter().find(|project| project.id == self.project)
+        let project = crate::projects::list()?
+            .into_iter()
+            .find(|project| project.id == self.project)
             .ok_or_else(|| io::Error::other("The destination project is unavailable."))?;
         let path = project_checkout(&project, &self.data, self.worktree)?;
         if self.checkout != crate::live::CheckoutIdentity::capture(&path)? {
-            return Err(io::Error::other("The destination checkout changed. List agents again."));
+            return Err(io::Error::other(
+                "The destination checkout changed. List agents again.",
+            ));
         }
         Ok(())
     }
 }
 
-fn project_checkout(project: &crate::projects::Project, data: &std::path::Path, worktree: uuid::Uuid) -> io::Result<std::path::PathBuf> {
+fn project_checkout(
+    project: &crate::projects::Project,
+    data: &std::path::Path,
+    worktree: uuid::Uuid,
+) -> io::Result<std::path::PathBuf> {
     let entry = project.managed_checkout(data, worktree)?;
     if entry.phase != crate::projects::CheckoutPhase::Ready {
         return Err(io::Error::other("The destination worktree is unavailable."));
@@ -459,19 +495,36 @@ fn project_checkout(project: &crate::projects::Project, data: &std::path::Path, 
     project.resolve_checkout(&entry.path)
 }
 
-fn caller_chat(state: &crate::project_sessions::ProjectSessions, caller: &crate::accounts::Account) -> io::Result<Option<(uuid::Uuid, uuid::Uuid)>> {
+fn caller_chat(
+    state: &crate::project_sessions::ProjectSessions,
+    caller: &crate::accounts::Account,
+) -> io::Result<Option<(uuid::Uuid, uuid::Uuid)>> {
     let Some(id) = env::var_os("ANGELOS_PROJECT_CHAT").filter(|id| !id.is_empty()) else {
         return Ok(None);
     };
-    let id = id.to_str().and_then(|id| uuid::Uuid::parse_str(id).ok()).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "Invalid caller project chat ID.")
-    })?;
+    let id = id
+        .to_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid caller project chat ID.",
+            )
+        })?;
     let projects = crate::projects::list()?;
-    projects.iter().find_map(|project| {
-        state.projects.get(&project.id)?.chats.get(&id)
-            .filter(|chat| chat.account == caller.id && chat.enabled)
-            .map(|_| (project.id, id))
-    }).map(Some).ok_or_else(|| io::Error::other("The caller project chat is no longer available."))
+    projects
+        .iter()
+        .find_map(|project| {
+            state
+                .projects
+                .get(&project.id)?
+                .chats
+                .get(&id)
+                .filter(|chat| chat.account == caller.id && chat.enabled)
+                .map(|_| (project.id, id))
+        })
+        .map(Some)
+        .ok_or_else(|| io::Error::other("The caller project chat is no longer available."))
 }
 
 enum DestinationSelector<'a> {
@@ -491,23 +544,45 @@ impl<'a> DelegationRequest<'a> {
         let message = argument(params, "message")?;
         let args = &params["arguments"];
         let chat = optional_uuid(params, "chat_id")?;
-        let name = args.get("agent").map(|_| argument(params, "agent")).transpose()?;
+        let name = args
+            .get("agent")
+            .map(|_| argument(params, "agent"))
+            .transpose()?;
         let destination = match (chat, name) {
             (Some(chat), None) => DestinationSelector::Chat(chat),
             (None, Some(name)) => DestinationSelector::Agent(name),
-            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Specify either chat_id or agent.")),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Specify either chat_id or agent.",
+                ));
+            }
         };
         let open_if_closed = match args.get("open_if_closed").filter(|_| allow_open) {
-            Some(value) => value.as_bool().ok_or_else(|| io::Error::new(
-                io::ErrorKind::InvalidInput, "open_if_closed must be a boolean.",
-            ))?,
+            Some(value) => value.as_bool().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "open_if_closed must be a boolean.",
+                )
+            })?,
             None => false,
         };
         if open_if_closed && matches!(destination, DestinationSelector::Agent(_)) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "open_if_closed requires chat_id."));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "open_if_closed requires chat_id.",
+            ));
         }
-        let expected_thread = args.get("thread_id").map(|_| argument(params, "thread_id")).transpose()?;
-        Ok(Self { destination, expected_thread, message, open_if_closed })
+        let expected_thread = args
+            .get("thread_id")
+            .map(|_| argument(params, "thread_id"))
+            .transpose()?;
+        Ok(Self {
+            destination,
+            expected_thread,
+            message,
+            open_if_closed,
+        })
     }
 }
 
@@ -530,51 +605,83 @@ fn resolve_destination(request: &DelegationRequest<'_>) -> io::Result<ResolvedDe
     };
     let expected = request.expected_thread;
     if chat_id.is_some() || caller.is_some() {
-        let mut candidates = state.projects.iter()
-            .filter(|(project, _)| chat_id.is_some() || caller.is_some_and(|(caller_project, _)| **project == caller_project))
+        let mut candidates = state
+            .projects
+            .iter()
+            .filter(|(project, _)| {
+                chat_id.is_some()
+                    || caller.is_some_and(|(caller_project, _)| **project == caller_project)
+            })
             .flat_map(|(project, session)| {
                 session.chats.iter().filter_map(|(id, chat)| {
                     let account = agents.iter().find(|account| account.id == chat.account)?;
-                    let matches = chat_id.map_or_else(|| name == Some(account.name.as_str()), |requested| requested == *id);
+                    let matches = chat_id.map_or_else(
+                        || name == Some(account.name.as_str()),
+                        |requested| requested == *id,
+                    );
                     (chat.enabled && matches).then_some((*project, *id, chat, account))
                 })
             });
-        let (project_id, id, chat, account) = candidates.next().ok_or_else(|| io::Error::other("Project chat not found."))?;
+        let (project_id, id, chat, account) = candidates
+            .next()
+            .ok_or_else(|| io::Error::other("Project chat not found."))?;
         if candidates.next().is_some() {
-            return Err(io::Error::other("More than one chat matches. Specify chat_id."));
+            return Err(io::Error::other(
+                "More than one chat matches. Specify chat_id.",
+            ));
         }
         if caller.is_some_and(|(_, sender_id)| sender_id == id)
             || (caller.is_none() && account.id == sender.id)
         {
             return Err(io::Error::other("The destination is the caller."));
         }
-        let project = crate::projects::list()?.into_iter().find(|project| project.id == project_id)
+        let project = crate::projects::list()?
+            .into_iter()
+            .find(|project| project.id == project_id)
             .ok_or_else(|| io::Error::other("The destination project is unavailable."))?;
         let capture = || {
             let state = crate::project_sessions::ProjectSessions::load(&data)?;
-            let binding = state.projects.get(&project_id)
+            let binding = state
+                .projects
+                .get(&project_id)
                 .and_then(|session| session.chats.get(&id))
                 .filter(|binding| binding.enabled && binding.account == account.id)
                 .ok_or_else(|| io::Error::other("The destination project chat changed."))?;
-            Ok::<_, io::Error>(binding.worktree.map(|worktree| {
-                project_checkout(&project, &data, worktree).map(|path| (worktree, path))
-            }).transpose()?.and_then(|(worktree, path)| {
-                capture_project_target(account, id).ok().map(|target| (worktree, path, target))
-            }))
+            Ok::<_, io::Error>(
+                binding
+                    .worktree
+                    .map(|worktree| {
+                        project_checkout(&project, &data, worktree).map(|path| (worktree, path))
+                    })
+                    .transpose()?
+                    .and_then(|(worktree, path)| {
+                        capture_project_target(account, id)
+                            .ok()
+                            .map(|target| (worktree, path, target))
+                    }),
+            )
         };
         let (worktree, path, target) = if request.open_if_closed {
             match capture()? {
                 Some(destination) => destination,
                 None => {
-                    if expected.zip(chat.thread.as_deref()).is_some_and(|(expected, saved)| expected != saved) {
-                        return Err(io::Error::other("The saved destination conversation changed. List agents again."));
+                    if expected
+                        .zip(chat.thread.as_deref())
+                        .is_some_and(|(expected, saved)| expected != saved)
+                    {
+                        return Err(io::Error::other(
+                            "The saved destination conversation changed. List agents again.",
+                        ));
                     }
-                    crate::provider::registry().require(&account.provider, Capability::Delegation)?;
+                    crate::provider::registry()
+                        .require(&account.provider, Capability::Delegation)?;
                     wait_for_project_chat(&data, project_id, id, &account.id, capture)?
                 }
             }
         } else {
-            let worktree = chat.worktree.ok_or_else(|| io::Error::other("Open the destination project chat first."))?;
+            let worktree = chat
+                .worktree
+                .ok_or_else(|| io::Error::other("Open the destination project chat first."))?;
             let path = project_checkout(&project, &data, worktree)?;
             (worktree, path, capture_project_target(account, id)?)
         };
@@ -589,19 +696,40 @@ fn resolve_destination(request: &DelegationRequest<'_>) -> io::Result<ResolvedDe
             checkout: crate::live::CheckoutIdentity::capture(&path)?,
             thread: target.conversation().to_owned(),
         };
-        return Ok(ResolvedDestination { sender, agent: account.name.clone(), target, route: Some(route) });
+        return Ok(ResolvedDestination {
+            sender,
+            agent: account.name.clone(),
+            target,
+            route: Some(route),
+        });
     }
-    let mut matches = agents.iter().filter(|agent| Some(agent.name.as_str()) == name && agent.id != sender.id);
-    let account = matches.next().ok_or_else(|| io::Error::other("Destination not found."))?;
+    let mut matches = agents
+        .iter()
+        .filter(|agent| Some(agent.name.as_str()) == name && agent.id != sender.id);
+    let account = matches
+        .next()
+        .ok_or_else(|| io::Error::other("Destination not found."))?;
     if matches.next().is_some() {
         return Err(io::Error::other("More than one agent has that name."));
     }
-    if state.projects.values().any(|session| session.chats.values().any(|chat| chat.enabled && chat.account == account.id)) {
-        return Err(io::Error::other("Specify chat_id for a project destination."));
+    if state.projects.values().any(|session| {
+        session
+            .chats
+            .values()
+            .any(|chat| chat.enabled && chat.account == account.id)
+    }) {
+        return Err(io::Error::other(
+            "Specify chat_id for a project destination.",
+        ));
     }
     let target = capture_target(account)?;
     target.check_conversation(expected)?;
-    Ok(ResolvedDestination { sender, agent: account.name.clone(), target, route: None })
+    Ok(ResolvedDestination {
+        sender,
+        agent: account.name.clone(),
+        target,
+        route: None,
+    })
 }
 
 #[derive(Default, Deserialize, PartialEq)]
@@ -622,7 +750,10 @@ struct UsageArguments {
 
 impl Default for UsageArguments {
     fn default() -> Self {
-        Self { scope: UsageScope::All, refresh: true }
+        Self {
+            scope: UsageScope::All,
+            refresh: true,
+        }
     }
 }
 
@@ -643,7 +774,9 @@ fn get_usage(params: &Value) -> io::Result<String> {
     let sender_chat = caller_chat(&project_sessions, &sender)?.map(|(_, chat)| chat);
     let policy = if refresh {
         crate::accounts::saved_rotation(&crate::provider::ProviderId::CODEX)?
-    } else { None };
+    } else {
+        None
+    };
     let mut evaluations = Vec::new();
     let agents = std::iter::once(sender).chain(others.into_iter().filter(|_| !own_only));
     let rows: Vec<_> = agents
@@ -665,7 +798,8 @@ fn get_usage(params: &Value) -> io::Result<String> {
                 });
             };
             let conversation = || {
-                if agent.id == sender_id && agent.provider == crate::provider::ProviderId::CODEX
+                if agent.id == sender_id
+                    && agent.provider == crate::provider::ProviderId::CODEX
                     && let Some(chat) = sender_chat
                 {
                     return crate::live::project_usage_thread(&agent.home, chat);
@@ -676,13 +810,17 @@ fn get_usage(params: &Value) -> io::Result<String> {
             let mut session_open = thread.is_some() || source.session_open(&agent.home);
             let mut snapshot = usage::read(&agent.home, thread.as_deref());
             let mut refresh_failed = false;
-            let check_rotation = refresh && agent.provider == crate::provider::ProviderId::CODEX
-                && policy.as_ref().is_some_and(|policy| policy.includes(&agent.id));
-            if refresh
-                && (check_rotation || snapshot
-                    .limits
+            let check_rotation = refresh
+                && agent.provider == crate::provider::ProviderId::CODEX
+                && policy
                     .as_ref()
-                    .is_none_or(|limits| limits.stale(usage::now())))
+                    .is_some_and(|policy| policy.includes(&agent.id));
+            if refresh
+                && (check_rotation
+                    || snapshot
+                        .limits
+                        .as_ref()
+                        .is_none_or(|limits| limits.stale(usage::now())))
             {
                 let refresh_profile = || {
                     if session_open {
@@ -746,8 +884,9 @@ fn invoke(params: &Value) -> io::Result<String> {
         Some("get_usage") => get_usage(params),
         Some("list_worktrees") => {
             participants()?;
-            let id = optional_uuid(params, "project_id")?
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Missing project_id."))?;
+            let id = optional_uuid(params, "project_id")?.ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "Missing project_id.")
+            })?;
             let project = crate::projects::list()?
                 .into_iter()
                 .find(|project| project.id == id)
@@ -757,7 +896,10 @@ fn invoke(params: &Value) -> io::Result<String> {
             let mut rows = Vec::new();
             for checkout in project.managed_checkouts(&data)? {
                 let worktree = checkout.id;
-                let chat_ids: Vec<_> = state.projects.get(&id).into_iter()
+                let chat_ids: Vec<_> = state
+                    .projects
+                    .get(&id)
+                    .into_iter()
                     .flat_map(|session| &session.chats)
                     .filter(|(_, chat)| chat.enabled && chat.worktree == Some(worktree))
                     .map(|(chat_id, _)| chat_id)
@@ -782,7 +924,8 @@ fn invoke(params: &Value) -> io::Result<String> {
                 .map(|_| argument(params, "query"))
                 .transpose()?
                 .map(|value| value.to_lowercase());
-            let state = crate::project_sessions::ProjectSessions::load(&crate::platform::data_dir()?)?;
+            let state =
+                crate::project_sessions::ProjectSessions::load(&crate::platform::data_dir()?)?;
             let projects: Vec<_> = crate::projects::list()?
                 .into_iter()
                 .filter(|project| query.as_ref().is_none_or(|query| project.name.to_lowercase().contains(query)))
@@ -804,12 +947,16 @@ fn invoke(params: &Value) -> io::Result<String> {
                 if scope.is_some_and(|value| value.as_str() != Some("all"))
                     || scope.is_some() == project.is_some()
                 {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "Specify project_id or scope=all."));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Specify project_id or scope=all.",
+                    ));
                 }
                 return Ok(json!(project_agents(project)?).to_string());
             }
             let (caller, agents) = participants()?;
-            let state = crate::project_sessions::ProjectSessions::load(&crate::platform::data_dir()?)?;
+            let state =
+                crate::project_sessions::ProjectSessions::load(&crate::platform::data_dir()?)?;
             if let Some((project, _)) = caller_chat(&state, &caller)? {
                 return Ok(json!(project_agents(Some(project))?).to_string());
             }
@@ -856,8 +1003,12 @@ fn invoke(params: &Value) -> io::Result<String> {
         }
         Some("send_to_agent") => {
             let request = DelegationRequest::parse(params, true)?;
-            let ResolvedDestination { sender, agent, target: destination, route } =
-                resolve_destination(&request)?;
+            let ResolvedDestination {
+                sender,
+                agent,
+                target: destination,
+                route,
+            } = resolve_destination(&request)?;
             let thread = destination.conversation().to_owned();
             let mut control = DelegationControl::new();
             control.1 = route;
@@ -884,16 +1035,25 @@ fn optional_uuid(params: &Value, field: &str) -> io::Result<Option<uuid::Uuid>> 
 fn project_agents(project_id: Option<uuid::Uuid>) -> io::Result<Vec<Value>> {
     let (caller, mut accounts) = participants()?;
     accounts.push(caller.clone());
-    let accounts: HashMap<_, _> = accounts.iter().map(|account| (&account.id, account)).collect();
+    let accounts: HashMap<_, _> = accounts
+        .iter()
+        .map(|account| (&account.id, account))
+        .collect();
     let data = crate::platform::data_dir()?;
     let state = crate::project_sessions::ProjectSessions::load(&data)?;
     let projects = crate::projects::list()?;
     let own_chat = caller_chat(&state, &caller)?;
     if project_id.is_some_and(|id| !projects.iter().any(|project| project.id == id)) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "Project not found."));
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Project not found.",
+        ));
     }
     let mut rows = Vec::new();
-    for project in projects.iter().filter(|project| project_id.is_none_or(|id| id == project.id)) {
+    for project in projects
+        .iter()
+        .filter(|project| project_id.is_none_or(|id| id == project.id))
+    {
         let Some(session) = state.projects.get(&project.id) else {
             continue;
         };
@@ -901,9 +1061,13 @@ fn project_agents(project_id: Option<uuid::Uuid>) -> io::Result<Vec<Value>> {
             let Some(account) = accounts.get(&chat.account).filter(|_| chat.enabled) else {
                 continue;
             };
-            let checkout = chat.worktree.and_then(|id| project.managed_checkout(&data, id).ok());
+            let checkout = chat
+                .worktree
+                .and_then(|id| project.managed_checkout(&data, id).ok());
             let target = (|| {
-                let worktree = chat.worktree.ok_or_else(|| io::Error::other("Open the project chat first."))?;
+                let worktree = chat
+                    .worktree
+                    .ok_or_else(|| io::Error::other("Open the project chat first."))?;
                 let path = project_checkout(project, &data, worktree)?;
                 let target = capture_project_target(account, *chat_id)?;
                 target.check_workspace(*chat_id, &path)?;
@@ -933,7 +1097,6 @@ fn project_agents(project_id: Option<uuid::Uuid>) -> io::Result<Vec<Value>> {
     Ok(rows)
 }
 
-
 const CHAT_OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -954,9 +1117,19 @@ fn wait_for_project_chat<T>(
     std::fs::create_dir_all(&directory)?;
     let request = tempfile::tempdir_in(directory)?;
     let mut payload = tempfile::NamedTempFile::new_in(request.path())?;
-    serde_json::to_writer(&mut payload, &ChatOpenRequest { project, chat, account: account.clone() })?;
+    serde_json::to_writer(
+        &mut payload,
+        &ChatOpenRequest {
+            project,
+            chat,
+            account: account.clone(),
+        },
+    )?;
     payload.persist(request.path().join("request.json"))?;
-    diagnostics::event("mcp.chat.open_requested", json!({"project":project, "chat":chat}));
+    diagnostics::event(
+        "mcp.chat.open_requested",
+        json!({"project":project, "chat":chat}),
+    );
     let deadline = std::time::Instant::now() + CHAT_OPEN_TIMEOUT;
     while std::time::Instant::now() < deadline {
         if let Some(destination) = capture()? {
@@ -969,25 +1142,32 @@ fn wait_for_project_chat<T>(
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
     }
-    Err(io::Error::new(io::ErrorKind::TimedOut, "The destination chat did not become ready. Check that the Angelos desktop is running and the provider is signed in."))
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "The destination chat did not become ready. Check that the Angelos desktop is running and the provider is signed in.",
+    ))
 }
 
-pub(crate) fn pending_chat_opens(data: &std::path::Path) -> Vec<(std::path::PathBuf, ChatOpenRequest)> {
+pub(crate) fn pending_chat_opens(
+    data: &std::path::Path,
+) -> Vec<(std::path::PathBuf, ChatOpenRequest)> {
     let Ok(entries) = std::fs::read_dir(data.join("chat-open-requests")) else {
         return Vec::new();
     };
-    entries.filter_map(|entry| {
-        let directory = entry.ok()?.path();
-        let request = directory.join("request.json");
-        let age = request.metadata().ok()?.modified().ok()?.elapsed().ok()?;
-        if age >= CHAT_OPEN_TIMEOUT {
-            // A terminated MCP process may leave its temporary request behind.
-            let _ = std::fs::remove_file(request);
-            let _ = std::fs::remove_file(directory.join("failure"));
-            let _ = std::fs::remove_dir(directory);
-            return None;
-        }
-        let bytes = std::fs::read(request).ok()?;
-        Some((directory, serde_json::from_slice(&bytes).ok()?))
-    }).collect()
+    entries
+        .filter_map(|entry| {
+            let directory = entry.ok()?.path();
+            let request = directory.join("request.json");
+            let age = request.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+            if age >= CHAT_OPEN_TIMEOUT {
+                // A terminated MCP process may leave its temporary request behind.
+                let _ = std::fs::remove_file(request);
+                let _ = std::fs::remove_file(directory.join("failure"));
+                let _ = std::fs::remove_dir(directory);
+                return None;
+            }
+            let bytes = std::fs::read(request).ok()?;
+            Some((directory, serde_json::from_slice(&bytes).ok()?))
+        })
+        .collect()
 }

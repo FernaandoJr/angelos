@@ -128,9 +128,11 @@ impl Workspace {
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let target = project.clone();
-            let result = cx.background_spawn(async move {
-                target.restore_checkout(&crate::platform::data_dir()?, &record)
-            }).await;
+            let result = cx
+                .background_spawn(async move {
+                    target.restore_checkout(&crate::platform::data_dir()?, &record)
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.archive_busy = false;
                 this.schedule_workspace_scans(cx);

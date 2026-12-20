@@ -87,16 +87,24 @@ impl AssetSource for AngelosAssets {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         let light_logo: Option<(&str, &str)> = match path {
-            "icons/angelos-openai-light.svg" => Some((include_str!("../assets/openai.svg"), "#fff")),
+            "icons/angelos-openai-light.svg" => {
+                Some((include_str!("../assets/openai.svg"), "#fff"))
+            }
             "icons/angelos-grok-light.svg" => Some((include_str!("../assets/grok.svg"), "#eeeeee")),
-            "icons/angelos-copilot-light.svg" => Some((include_str!("../assets/copilot.svg"), "#eeeeee")),
+            "icons/angelos-copilot-light.svg" => {
+                Some((include_str!("../assets/copilot.svg"), "#eeeeee"))
+            }
             "icons/angelos-opencode-light.svg" => {
-                return Ok(Some(Cow::Borrowed(include_bytes!("../assets/opencode-light.svg"))));
+                return Ok(Some(Cow::Borrowed(include_bytes!(
+                    "../assets/opencode-light.svg"
+                ))));
             }
             _ => None,
         };
         if let Some((source, fill)) = light_logo {
-            return Ok(Some(Cow::Owned(source.replace(fill, "#222222").into_bytes())));
+            return Ok(Some(Cow::Owned(
+                source.replace(fill, "#222222").into_bytes(),
+            )));
         }
         // Providers ship their own icons, so new adapters need no change here.
         for adapter in crate::provider::registry().adapters() {
