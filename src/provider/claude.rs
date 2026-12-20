@@ -455,7 +455,7 @@ mod tests {
                 Err(Unavailable::Unsupported { .. })
             ));
         }
-        assert!(adapter.list_conversations(Path::new("/x"), None).is_err());
+        assert!(adapter.open_history(Path::new("/x")).is_err());
     }
 
     #[test]

@@ -109,12 +109,8 @@ impl ProviderAdapter for CodexAdapter {
         })
     }
 
-    fn list_conversations(
-        &self,
-        home: &Path,
-        checkout: Option<&Path>,
-    ) -> io::Result<Vec<Conversation>> {
-        live::list_conversations(home, checkout)
+    fn open_history(&self, home: &Path) -> io::Result<Box<dyn ConversationHistory>> {
+        Ok(Box::new(live::RolloutHistory::new(home.to_owned())))
     }
 
     fn usage(&self) -> Option<&dyn UsageSource> {

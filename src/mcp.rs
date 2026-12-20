@@ -1,16 +1,29 @@
+mod routing;
+mod usage;
+
+pub(crate) use routing::capture_target_in;
+use routing::{
+    DelegationRequest, ResolvedDestination, caller_chat, capture_project_target, capture_target,
+    participants, resolve_destination,
+};
+use usage::get_usage;
+
 use std::{
     collections::HashMap,
     env,
     io::{self, BufRead, Read, Write},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::Arc,
 };
 
 use crate::{
+    delegations::{DelegationControl, DelegationState as State, project_checkout},
     diagnostics,
-    provider::{Capability, DelegationTarget},
+    provider::Capability,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
+
+#[cfg(test)]
+use crate::delegations::ProjectRoute;
 
 const MAX_REQUEST_LINE_BYTES: usize = 1024 * 1024;
 
@@ -109,78 +122,6 @@ pub fn serve() -> io::Result<()> {
     Ok(())
 }
 
-enum State {
-    Pending,
-    Queued,
-    Sending,
-    Running(String),
-    Cancelled,
-    Completed(Vec<String>),
-    Failed(String),
-}
-
-pub(crate) struct DelegationControl(Mutex<State>, Option<ProjectRoute>);
-
-impl DelegationControl {
-    pub(crate) fn new() -> Self {
-        Self(Mutex::new(State::Pending), None)
-    }
-
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
-    }
-
-    pub(crate) fn cancelled(&self) -> bool {
-        matches!(*self.state(), State::Cancelled)
-    }
-
-    pub(crate) fn mark_queued(&self) {
-        let mut state = self.state();
-        if matches!(*state, State::Pending) {
-            *state = State::Queued;
-        }
-    }
-
-    pub(crate) fn begin_send(&self) -> io::Result<()> {
-        let mut state = self.state();
-        if matches!(*state, State::Cancelled) {
-            return Err(io::Error::other("Delegação cancelada antes do envio."));
-        }
-        if let Some(route) = &self.1 {
-            route.verify()?;
-        }
-        *state = State::Sending;
-        Ok(())
-    }
-
-    pub(crate) fn mark_running(&self, turn: &str) {
-        *self.state() = State::Running(turn.into());
-    }
-
-    pub(crate) fn cancel(&self) -> io::Result<()> {
-        let mut state = self.state();
-        match *state {
-            State::Pending | State::Queued => {
-                *state = State::Cancelled;
-                Ok(())
-            }
-            State::Cancelled => Ok(()),
-            _ => Err(io::Error::other("A delegação já saiu da fila.")),
-        }
-    }
-
-    fn complete(&self, result: io::Result<Vec<String>>) {
-        let mut state = self.state();
-        if matches!(*state, State::Cancelled) {
-            return;
-        }
-        *state = match result {
-            Ok(messages) => State::Completed(messages),
-            Err(error) => State::Failed(error.to_string()),
-        };
-    }
-}
-
 struct Job {
     control: Arc<DelegationControl>,
     agent: String,
@@ -266,8 +207,7 @@ fn queue_delegation(
     } = resolve_destination(&request)?;
     let thread = destination.conversation().to_owned();
     let trace = uuid::Uuid::new_v4().to_string();
-    let mut control = DelegationControl::new();
-    control.1 = route;
+    let control = DelegationControl::new(route);
     let control = Arc::new(control);
     let sender = source.name.clone();
     let source_id = source.id.clone();
@@ -333,12 +273,11 @@ mod tests {
         let mut state = ProjectSessions::default();
         let session = state.projects.entry(project).or_default();
         let chat = session.enable_account("receiver".into());
-        let binding = session.chats.get_mut(&chat).unwrap();
+        let binding = session.chat_mut(&chat).unwrap();
         binding.worktree = Some(Uuid::new_v4());
         state.save(data.path())?;
         let checkout = serde_json::from_value(json!({"root":data.path(),"git_dir":data.path()}))?;
-        let mut control = DelegationControl::new();
-        control.1 = Some(ProjectRoute {
+        let control = DelegationControl::new(Some(ProjectRoute {
             data: data.path().to_owned(),
             project,
             chat,
@@ -346,7 +285,7 @@ mod tests {
             worktree: original,
             checkout,
             thread: "captured".into(),
-        });
+        }));
         control.mark_queued();
         let error = control.begin_send().unwrap_err();
         assert!(error.to_string().contains("worktree changed"), "{error}");
@@ -356,14 +295,14 @@ mod tests {
 
     #[test]
     fn cancel_is_only_allowed_before_send() {
-        let pending = DelegationControl::new();
+        let pending = DelegationControl::new(None);
         pending.mark_queued();
         pending.cancel().unwrap();
         assert!(pending.begin_send().is_err());
         pending.complete(Ok(vec!["late".into()]));
         assert!(pending.cancelled());
 
-        let sending = DelegationControl::new();
+        let sending = DelegationControl::new(None);
         sending.begin_send().unwrap();
         assert!(sending.cancel().is_err());
         sending.mark_running("turn-1");
@@ -398,477 +337,6 @@ fn audited_invoke(id: &Value, params: &Value) -> io::Result<String> {
     })
 }
 
-fn participants() -> io::Result<(crate::accounts::Account, Vec<crate::accounts::Account>)> {
-    let home = env::var_os("ANGELOS_AGENT")
-        .ok_or_else(|| io::Error::other("Execute pela sessão aberta no Angelos."))?;
-    let mut agents = crate::accounts::accounts()?;
-    let index = agents
-        .iter()
-        .position(|agent| agent.home == std::path::Path::new(&home))
-        .ok_or_else(|| io::Error::other("Perfil de origem não encontrado."))?;
-    Ok((agents.remove(index), agents))
-}
-
-/// The open conversation of `agent`, or why it cannot receive delegations.
-fn capture_target(agent: &crate::accounts::Account) -> io::Result<Box<dyn DelegationTarget>> {
-    capture_target_in(crate::provider::registry(), agent)
-}
-
-pub(crate) fn capture_target_in(
-    registry: &crate::provider::Registry,
-    agent: &crate::accounts::Account,
-) -> io::Result<Box<dyn DelegationTarget>> {
-    registry
-        .require(&agent.provider, Capability::Delegation)?
-        .delegation()
-        .ok_or_else(|| io::Error::other("Delegação indisponível."))?
-        .capture(&agent.home)
-}
-
-fn capture_project_target(
-    agent: &crate::accounts::Account,
-    chat: uuid::Uuid,
-) -> io::Result<Box<dyn DelegationTarget>> {
-    crate::provider::registry()
-        .require(&agent.provider, Capability::Delegation)?
-        .delegation()
-        .ok_or_else(|| io::Error::other("Delegação indisponível."))?
-        .capture_project(&agent.home, chat)
-}
-
-#[derive(Clone)]
-struct ProjectRoute {
-    data: std::path::PathBuf,
-    project: uuid::Uuid,
-    chat: uuid::Uuid,
-    account: crate::accounts::AccountId,
-    worktree: uuid::Uuid,
-    checkout: crate::live::CheckoutIdentity,
-    thread: String,
-}
-
-impl ProjectRoute {
-    fn verify(&self) -> io::Result<()> {
-        let state = crate::project_sessions::ProjectSessions::load(&self.data)?;
-        let binding = state
-            .projects
-            .get(&self.project)
-            .and_then(|session| session.chats.get(&self.chat))
-            .filter(|chat| {
-                chat.enabled && chat.worktree == Some(self.worktree) && chat.account == self.account
-            })
-            .ok_or_else(|| {
-                io::Error::other("The destination chat or its worktree changed. List agents again.")
-            })?;
-        if binding
-            .thread
-            .as_ref()
-            .is_some_and(|thread| thread != &self.thread)
-        {
-            return Err(io::Error::other(
-                "The destination conversation changed. List agents again.",
-            ));
-        }
-        let project = crate::projects::list()?
-            .into_iter()
-            .find(|project| project.id == self.project)
-            .ok_or_else(|| io::Error::other("The destination project is unavailable."))?;
-        let path = project_checkout(&project, &self.data, self.worktree)?;
-        if self.checkout != crate::live::CheckoutIdentity::capture(&path)? {
-            return Err(io::Error::other(
-                "The destination checkout changed. List agents again.",
-            ));
-        }
-        Ok(())
-    }
-}
-
-fn project_checkout(
-    project: &crate::projects::Project,
-    data: &std::path::Path,
-    worktree: uuid::Uuid,
-) -> io::Result<std::path::PathBuf> {
-    let entry = project.managed_checkout(data, worktree)?;
-    if entry.phase != crate::projects::CheckoutPhase::Ready {
-        return Err(io::Error::other("The destination worktree is unavailable."));
-    }
-    project.resolve_checkout(&entry.path)
-}
-
-fn caller_chat(
-    state: &crate::project_sessions::ProjectSessions,
-    caller: &crate::accounts::Account,
-) -> io::Result<Option<(uuid::Uuid, uuid::Uuid)>> {
-    let Some(id) = env::var_os("ANGELOS_PROJECT_CHAT").filter(|id| !id.is_empty()) else {
-        return Ok(None);
-    };
-    let id = id
-        .to_str()
-        .and_then(|id| uuid::Uuid::parse_str(id).ok())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid caller project chat ID.",
-            )
-        })?;
-    let projects = crate::projects::list()?;
-    projects
-        .iter()
-        .find_map(|project| {
-            state
-                .projects
-                .get(&project.id)?
-                .chats
-                .get(&id)
-                .filter(|chat| chat.account == caller.id && chat.enabled)
-                .map(|_| (project.id, id))
-        })
-        .map(Some)
-        .ok_or_else(|| io::Error::other("The caller project chat is no longer available."))
-}
-
-enum DestinationSelector<'a> {
-    Chat(uuid::Uuid),
-    Agent(&'a str),
-}
-
-struct DelegationRequest<'a> {
-    destination: DestinationSelector<'a>,
-    expected_thread: Option<&'a str>,
-    message: &'a str,
-    open_if_closed: bool,
-}
-
-impl<'a> DelegationRequest<'a> {
-    fn parse(params: &'a Value, allow_open: bool) -> io::Result<Self> {
-        let message = argument(params, "message")?;
-        let args = &params["arguments"];
-        let chat = optional_uuid(params, "chat_id")?;
-        let name = args
-            .get("agent")
-            .map(|_| argument(params, "agent"))
-            .transpose()?;
-        let destination = match (chat, name) {
-            (Some(chat), None) => DestinationSelector::Chat(chat),
-            (None, Some(name)) => DestinationSelector::Agent(name),
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "Specify either chat_id or agent.",
-                ));
-            }
-        };
-        let open_if_closed = match args.get("open_if_closed").filter(|_| allow_open) {
-            Some(value) => value.as_bool().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "open_if_closed must be a boolean.",
-                )
-            })?,
-            None => false,
-        };
-        if open_if_closed && matches!(destination, DestinationSelector::Agent(_)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "open_if_closed requires chat_id.",
-            ));
-        }
-        let expected_thread = args
-            .get("thread_id")
-            .map(|_| argument(params, "thread_id"))
-            .transpose()?;
-        Ok(Self {
-            destination,
-            expected_thread,
-            message,
-            open_if_closed,
-        })
-    }
-}
-
-struct ResolvedDestination {
-    sender: crate::accounts::Account,
-    agent: String,
-    target: Box<dyn DelegationTarget>,
-    route: Option<ProjectRoute>,
-}
-
-fn resolve_destination(request: &DelegationRequest<'_>) -> io::Result<ResolvedDestination> {
-    let (sender, mut agents) = participants()?;
-    agents.push(sender.clone());
-    let data = crate::platform::data_dir()?;
-    let state = crate::project_sessions::ProjectSessions::load(&data)?;
-    let caller = caller_chat(&state, &sender)?;
-    let (chat_id, name) = match request.destination {
-        DestinationSelector::Chat(id) => (Some(id), None),
-        DestinationSelector::Agent(name) => (None, Some(name)),
-    };
-    let expected = request.expected_thread;
-    if chat_id.is_some() || caller.is_some() {
-        let mut candidates = state
-            .projects
-            .iter()
-            .filter(|(project, _)| {
-                chat_id.is_some()
-                    || caller.is_some_and(|(caller_project, _)| **project == caller_project)
-            })
-            .flat_map(|(project, session)| {
-                session.chats.iter().filter_map(|(id, chat)| {
-                    let account = agents.iter().find(|account| account.id == chat.account)?;
-                    let matches = chat_id.map_or_else(
-                        || name == Some(account.name.as_str()),
-                        |requested| requested == *id,
-                    );
-                    (chat.enabled && matches).then_some((*project, *id, chat, account))
-                })
-            });
-        let (project_id, id, chat, account) = candidates
-            .next()
-            .ok_or_else(|| io::Error::other("Project chat not found."))?;
-        if candidates.next().is_some() {
-            return Err(io::Error::other(
-                "More than one chat matches. Specify chat_id.",
-            ));
-        }
-        if caller.is_some_and(|(_, sender_id)| sender_id == id)
-            || (caller.is_none() && account.id == sender.id)
-        {
-            return Err(io::Error::other("The destination is the caller."));
-        }
-        let project = crate::projects::list()?
-            .into_iter()
-            .find(|project| project.id == project_id)
-            .ok_or_else(|| io::Error::other("The destination project is unavailable."))?;
-        let capture = || {
-            let state = crate::project_sessions::ProjectSessions::load(&data)?;
-            let binding = state
-                .projects
-                .get(&project_id)
-                .and_then(|session| session.chats.get(&id))
-                .filter(|binding| binding.enabled && binding.account == account.id)
-                .ok_or_else(|| io::Error::other("The destination project chat changed."))?;
-            Ok::<_, io::Error>(
-                binding
-                    .worktree
-                    .map(|worktree| {
-                        project_checkout(&project, &data, worktree).map(|path| (worktree, path))
-                    })
-                    .transpose()?
-                    .and_then(|(worktree, path)| {
-                        capture_project_target(account, id)
-                            .ok()
-                            .map(|target| (worktree, path, target))
-                    }),
-            )
-        };
-        let (worktree, path, target) = if request.open_if_closed {
-            match capture()? {
-                Some(destination) => destination,
-                None => {
-                    if expected
-                        .zip(chat.thread.as_deref())
-                        .is_some_and(|(expected, saved)| expected != saved)
-                    {
-                        return Err(io::Error::other(
-                            "The saved destination conversation changed. List agents again.",
-                        ));
-                    }
-                    crate::provider::registry()
-                        .require(&account.provider, Capability::Delegation)?;
-                    wait_for_project_chat(&data, project_id, id, &account.id, capture)?
-                }
-            }
-        } else {
-            let worktree = chat
-                .worktree
-                .ok_or_else(|| io::Error::other("Open the destination project chat first."))?;
-            let path = project_checkout(&project, &data, worktree)?;
-            (worktree, path, capture_project_target(account, id)?)
-        };
-        target.check_workspace(id, &path)?;
-        target.check_conversation(expected)?;
-        let route = ProjectRoute {
-            data,
-            project: project_id,
-            chat: id,
-            account: account.id.clone(),
-            worktree,
-            checkout: crate::live::CheckoutIdentity::capture(&path)?,
-            thread: target.conversation().to_owned(),
-        };
-        return Ok(ResolvedDestination {
-            sender,
-            agent: account.name.clone(),
-            target,
-            route: Some(route),
-        });
-    }
-    let mut matches = agents
-        .iter()
-        .filter(|agent| Some(agent.name.as_str()) == name && agent.id != sender.id);
-    let account = matches
-        .next()
-        .ok_or_else(|| io::Error::other("Destination not found."))?;
-    if matches.next().is_some() {
-        return Err(io::Error::other("More than one agent has that name."));
-    }
-    if state.projects.values().any(|session| {
-        session
-            .chats
-            .values()
-            .any(|chat| chat.enabled && chat.account == account.id)
-    }) {
-        return Err(io::Error::other(
-            "Specify chat_id for a project destination.",
-        ));
-    }
-    let target = capture_target(account)?;
-    target.check_conversation(expected)?;
-    Ok(ResolvedDestination {
-        sender,
-        agent: account.name.clone(),
-        target,
-        route: None,
-    })
-}
-
-#[derive(Default, Deserialize, PartialEq)]
-#[serde(rename_all = "lowercase")]
-enum UsageScope {
-    #[default]
-    All,
-    #[serde(rename = "self")]
-    SelfOnly,
-}
-
-#[derive(Deserialize)]
-#[serde(default)]
-struct UsageArguments {
-    scope: UsageScope,
-    refresh: bool,
-}
-
-impl Default for UsageArguments {
-    fn default() -> Self {
-        Self {
-            scope: UsageScope::All,
-            refresh: true,
-        }
-    }
-}
-
-fn get_usage(params: &Value) -> io::Result<String> {
-    use crate::usage;
-
-    let arguments = match params.get("arguments") {
-        Some(value) if !value.is_null() => UsageArguments::deserialize(value)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?,
-        _ => UsageArguments::default(),
-    };
-    let own_only = arguments.scope == UsageScope::SelfOnly;
-    let refresh = arguments.refresh;
-    let (sender, others) = participants()?;
-    let sender_id = sender.id.clone();
-    let data = crate::platform::data_dir()?;
-    let project_sessions = crate::project_sessions::ProjectSessions::load(&data)?;
-    let sender_chat = caller_chat(&project_sessions, &sender)?.map(|(_, chat)| chat);
-    let policy = if refresh {
-        crate::accounts::saved_rotation(&crate::provider::ProviderId::CODEX)?
-    } else {
-        None
-    };
-    let mut evaluations = Vec::new();
-    let agents = std::iter::once(sender).chain(others.into_iter().filter(|_| !own_only));
-    let rows: Vec<_> = agents
-        .map(|agent| {
-            let adapter = crate::provider::registry().resolve(&agent.provider);
-            let source = adapter.as_ref().ok().and_then(|adapter| adapter.usage());
-            let Some(source) = source else {
-                // Report why instead of an empty row that looks like missing data.
-                let unavailable = match adapter {
-                    Ok(adapter) => adapter.unsupported(Capability::Usage),
-                    Err(error) => error,
-                };
-                return json!({
-                    "agent": agent.name,
-                    "provider": agent.provider,
-                    "is_self": agent.id == sender_id,
-                    "usage_supported": false,
-                    "unavailable_reason": unavailable.to_string(),
-                });
-            };
-            let conversation = || {
-                if agent.id == sender_id
-                    && agent.provider == crate::provider::ProviderId::CODEX
-                    && let Some(chat) = sender_chat
-                {
-                    return crate::live::project_usage_thread(&agent.home, chat);
-                }
-                source.usage_conversation(&agent.home)
-            };
-            let mut thread = conversation();
-            let mut session_open = thread.is_some() || source.session_open(&agent.home);
-            let mut snapshot = usage::read(&agent.home, thread.as_deref());
-            let mut refresh_failed = false;
-            let check_rotation = refresh
-                && agent.provider == crate::provider::ProviderId::CODEX
-                && policy
-                    .as_ref()
-                    .is_some_and(|policy| policy.includes(&agent.id));
-            if refresh
-                && (check_rotation
-                    || snapshot
-                        .limits
-                        .as_ref()
-                        .is_none_or(|limits| limits.stale(usage::now())))
-            {
-                let refresh_profile = || {
-                    if session_open {
-                        source.refresh_open_session(&agent.home, true)
-                    } else {
-                        source.refresh_closed_profile(&agent.home, true)
-                    }
-                };
-                let result = if check_rotation {
-                    usage::refresh_for_rotation(&agent.home, refresh_profile)
-                } else {
-                    refresh_profile()
-                };
-                refresh_failed = result.is_err();
-                thread = conversation();
-                session_open = thread.is_some() || source.session_open(&agent.home);
-                snapshot = usage::read(&agent.home, thread.as_deref());
-            }
-            if check_rotation && session_open {
-                let result = if refresh_failed {
-                    json!({"status": "quota_unavailable"})
-                } else {
-                    crate::account_rotation::desktop::evaluate(&data, &agent.id)
-                        .unwrap_or_else(|_| json!({"status": "desktop_unavailable"}))
-                };
-                evaluations.push(json!({"agent": agent.name, "evaluation": result}));
-            }
-            json!({
-                "agent": agent.name,
-                "provider": agent.provider,
-                "usage_supported": true,
-                "is_self": agent.id == sender_id,
-                "session_open": session_open,
-                "thread_id": thread,
-                "limits": snapshot.limits.as_ref().map(|limits| limits.report(usage::now())),
-                "refresh_failed": refresh_failed,
-                "snapshot_error": snapshot.error,
-                "conversation_tokens": snapshot.tokens,
-            })
-        })
-        .collect();
-    let mut response = json!({"profiles": rows});
-    if !evaluations.is_empty() {
-        response["rotation"] = json!(evaluations);
-    }
-    Ok(response.to_string())
-}
-
 fn invoke(params: &Value) -> io::Result<String> {
     match params["name"].as_str() {
         Some("get_theme_context") | Some("propose_theme") => {
@@ -900,7 +368,7 @@ fn invoke(params: &Value) -> io::Result<String> {
                     .projects
                     .get(&id)
                     .into_iter()
-                    .flat_map(|session| &session.chats)
+                    .flat_map(|session| session.chats())
                     .filter(|(_, chat)| chat.enabled && chat.worktree == Some(worktree))
                     .map(|(chat_id, _)| chat_id)
                     .collect();
@@ -931,7 +399,7 @@ fn invoke(params: &Value) -> io::Result<String> {
                 .filter(|project| query.as_ref().is_none_or(|query| project.name.to_lowercase().contains(query)))
                 .map(|project| {
                     let chat_count = state.projects.get(&project.id).map_or(0, |session| {
-                        session.chats.values().filter(|chat| chat.enabled).count()
+                        session.chats().values().filter(|chat| chat.enabled).count()
                     });
                     json!({"project_id": project.id, "name": project.name, "chat_count": chat_count})
                 })
@@ -1010,8 +478,7 @@ fn invoke(params: &Value) -> io::Result<String> {
                 route,
             } = resolve_destination(&request)?;
             let thread = destination.conversation().to_owned();
-            let mut control = DelegationControl::new();
-            control.1 = route;
+            let control = DelegationControl::new(route);
             let messages = destination.send(&sender.name, request.message, Some(&control))?;
             if messages.is_empty() {
                 return Err(io::Error::other("O agente terminou sem resposta."));
@@ -1057,7 +524,7 @@ fn project_agents(project_id: Option<uuid::Uuid>) -> io::Result<Vec<Value>> {
         let Some(session) = state.projects.get(&project.id) else {
             continue;
         };
-        for (chat_id, chat) in &session.chats {
+        for (chat_id, chat) in session.chats() {
             let Some(account) = accounts.get(&chat.account).filter(|_| chat.enabled) else {
                 continue;
             };

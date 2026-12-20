@@ -64,7 +64,7 @@ impl Workspace {
             if let Some(binding) = state
                 .projects
                 .get_mut(&project)
-                .and_then(|session| session.chats.get_mut(&chat))
+                .and_then(|session| session.chat_mut(&chat))
             {
                 binding.fallback_account = reserve;
                 binding.rotation_disabled = disabled;
@@ -436,8 +436,7 @@ impl Workspace {
                     .projects
                     .get_mut(&project)
                     .unwrap()
-                    .chats
-                    .get_mut(&chat)
+                    .chat_mut(&chat)
                     .unwrap();
                 binding.worktree = Some(worktree);
                 if let Some((id, thread)) = fallback {

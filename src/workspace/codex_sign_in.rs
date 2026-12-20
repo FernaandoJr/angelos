@@ -137,7 +137,7 @@ impl Workspace {
             .iter()
             .flat_map(|state| &state.projects)
         {
-            for (chat, binding) in &session.chats {
+            for (chat, binding) in session.chats() {
                 if &binding.account != id {
                     continue;
                 }

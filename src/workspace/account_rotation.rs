@@ -13,7 +13,7 @@ impl Workspace {
             .flat_map(|state| &state.projects)
             .flat_map(|(project, session)| {
                 session
-                    .chats
+                    .chats()
                     .iter()
                     .filter(move |&(chat, binding)| {
                         binding.enabled

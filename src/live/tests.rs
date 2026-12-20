@@ -111,14 +111,63 @@ fn benchmark_rollout_history() -> io::Result<()> {
             list_conversations(fixture.path(), Some(&selected))?.len(),
             total / 2
         );
+        let mut warm = RolloutHistory::new(fixture.path().to_owned());
+        assert_eq!(warm.read(Some(&selected))?.len(), total / 2);
         for _ in 0..3 {
             let start = Instant::now();
             let result = std::hint::black_box(list_conversations(fixture.path(), Some(&selected))?);
             let elapsed = start.elapsed();
-            assert_eq!(result.len(), total / 2);
-            println!("{total} local rollout files, checkout-filtered history: {elapsed:?}");
+            let start = Instant::now();
+            let refreshed = std::hint::black_box(warm.read(Some(&selected))?);
+            let reused = start.elapsed();
+            assert_eq!(result, refreshed);
+            println!(
+                "{total} local rollout files, checkout-filtered history: {elapsed:?} cold index, {reused:?} refresh"
+            );
         }
     }
+    Ok(())
+}
+
+#[test]
+fn rollout_refresh_tracks_renamed_deleted_and_rewritten_files() -> io::Result<()> {
+    let profile = tempfile::tempdir()?;
+    let sessions = profile.path().join("sessions");
+    fs::create_dir(&sessions)?;
+    let file = sessions.join("rollout-original.jsonl");
+    let renamed = sessions.join("rollout-renamed.jsonl");
+    let index = profile.path().join("session_index.jsonl");
+    let rollout = |id: &str| {
+        json!({
+            "type": "session_meta", "payload": {
+                "id": id, "timestamp": "2026-05-01T00:00:00Z", "cwd": profile.path()
+            }
+        })
+        .to_string()
+    };
+    fs::write(&file, rollout("original"))?;
+    let mut history = RolloutHistory::new(profile.path().to_owned());
+    let read = |history: &mut RolloutHistory| history.read(Some(profile.path()));
+    assert_eq!(read(&mut history)?[0].id, "original");
+    fs::rename(&file, &renamed)?;
+    fs::write(&file, rollout("additional"))?;
+    fs::write(&renamed, rollout("renamed-and-edited"))?;
+    fs::write(
+        &index,
+        br#"{"id":"renamed-and-edited","thread_name":"New title"}"#,
+    )?;
+    let rows = read(&mut history)?;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .any(|row| row.id == "renamed-and-edited" && row.title == "New title")
+    );
+    fs::write(&renamed, "{")?;
+    fs::remove_file(&file)?;
+    assert!(read(&mut history)?.is_empty());
+    fs::write(&renamed, rollout("repaired"))?;
+    assert_eq!(read(&mut history)?[0].id, "repaired");
+    assert_eq!(read(&mut history)?, read(&mut history)?);
     Ok(())
 }
 
@@ -398,21 +447,6 @@ fn idle_window_sends_ok_in_an_ephemeral_background_thread() -> io::Result<()> {
     assert_eq!(requests[4]["params"]["threadId"], "temporary");
     assert_eq!(requests[4]["params"]["input"][0]["text"], "OK");
     assert_eq!(requests[5]["method"], "thread/unsubscribe");
-    Ok(())
-}
-
-#[test]
-fn queue_ticket_cleanup_unblocks_the_next_delegation() -> io::Result<()> {
-    let directory = tempfile::tempdir()?;
-    let first = QueueTicket(directory.path().join("1"));
-    let second = QueueTicket(directory.path().join("2"));
-    fs::File::create(&first.0)?;
-    fs::File::create(&second.0)?;
-    assert_eq!(queue_head(directory.path())?, Some(first.0.clone()));
-    drop(first);
-    assert_eq!(queue_head(directory.path())?, Some(second.0.clone()));
-    fs::remove_file(&second.0)?;
-    assert_eq!(queue_head(directory.path())?, None);
     Ok(())
 }
 

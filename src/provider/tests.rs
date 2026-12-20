@@ -73,7 +73,7 @@ pub(super) fn assert_capabilities_are_honest(adapter: &dyn ProviderAdapter) {
                 .login_command(Path::new("/x"), Path::new(adapter.executable()))
                 .is_ok(),
             Capability::ListConversations => adapter
-                .list_conversations(Path::new("/definitely/missing"), None)
+                .open_history(Path::new("/definitely/missing"))
                 .as_ref()
                 .map_or_else(|error| unavailable_in(error).is_none(), |_| true),
             // These capabilities are observed through a running agent session.

@@ -337,7 +337,7 @@ fn live_chat_accounts<'a>(
             sessions
                 .projects
                 .values()
-                .filter_map(|session| session.chats.get(chat).map(|binding| &binding.account))
+                .filter_map(|session| session.chats().get(chat).map(|binding| &binding.account))
         })
         .collect()
 }

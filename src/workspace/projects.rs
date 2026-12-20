@@ -154,7 +154,7 @@ impl Workspace {
             && !self.projects.iter().any(|project| project.id == id)
         {
             if let Some(active) = self.active.take() {
-                self.active_project_tabs.insert(Some(id), active);
+                self.navigation.remembered.insert(Some(id), active);
             }
             self.selected_project = None;
             self.layout.selected_checkout = None;
@@ -187,7 +187,7 @@ impl Workspace {
             self.tabs.retain(|tab| !project_tabs.contains(tab));
             self.split_terminals
                 .retain(|split| !project_tabs.contains(&split.owner));
-            self.active_project_tabs.remove(&Some(id));
+            self.navigation.remembered.remove(&Some(id));
         }
         if became_visible {
             self.restore_project_tabs(window, cx);
@@ -211,11 +211,12 @@ impl Workspace {
         self.expanded_projects.insert(project.id);
         if self.selected_project != Some(project.id) {
             if let Some(active) = self.active.take() {
-                self.active_project_tabs
+                self.navigation
+                    .remembered
                     .insert(self.selected_project, active);
             }
             self.selected_project = Some(project.id);
-            let remembered = self.active_project_tabs.get(&self.selected_project);
+            let remembered = self.navigation.remembered.get(&self.selected_project);
             let active = self
                 .visible_tabs()
                 .find(|tab| Some(*tab) == remembered)

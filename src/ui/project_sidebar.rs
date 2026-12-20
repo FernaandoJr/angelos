@@ -98,7 +98,7 @@ impl Workspace {
                                         .as_ref()
                                         .and_then(|state| state.projects.get(&project.id))
                                         .is_some_and(|session| {
-                                            session.chats.keys().any(|chat| {
+                                            session.chats().keys().any(|chat| {
                                                 self.project_chat_account(project.id, *chat)
                                                     .is_some_and(|account| {
                                                         account.name.to_lowercase().contains(&query)
@@ -463,7 +463,7 @@ impl Workspace {
                     .as_ref()
                     .and_then(|state| state.projects.get(&id))
                     .into_iter()
-                    .flat_map(|session| session.chats.keys().copied())
+                    .flat_map(|session| session.chats().keys().copied())
                     .filter_map(|chat| Some((chat, self.project_chat_account(id, chat)?)))
                     .collect();
                 let guide = rgb(palette.border);
@@ -515,7 +515,7 @@ impl Workspace {
             .project_sessions
             .as_ref()
             .and_then(|state| state.projects.get(&project))
-            .and_then(|session| session.chats.get(&chat));
+            .and_then(|session| session.chats().get(&chat));
         let bound = binding.and_then(|binding| binding.worktree);
         let reserve = binding.and_then(|binding| binding.fallback_account.clone());
         let rotation_disabled = binding.is_some_and(|binding| binding.rotation_disabled);

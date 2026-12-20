@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     accounts::Account,
     automatic_window::Connector,
-    live::{Conversation, ConversationTitleSource, TurnStatus},
-    mcp::DelegationControl,
+    delegations::DelegationControl,
+    live::{ConversationHistory, ConversationTitleSource, TurnStatus},
     projects::ActivityGuard,
     usage::AccountIdentity,
 };
@@ -396,11 +396,7 @@ pub trait ProviderAdapter: Send + Sync {
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState>;
 
-    fn list_conversations(
-        &self,
-        _home: &Path,
-        _checkout: Option<&Path>,
-    ) -> io::Result<Vec<Conversation>> {
+    fn open_history(&self, _home: &Path) -> io::Result<Box<dyn ConversationHistory>> {
         Err(self.unsupported(Capability::ListConversations).into())
     }
 

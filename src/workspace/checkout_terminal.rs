@@ -191,7 +191,8 @@ impl Workspace {
             let _ = this.update_in(cx, |this, window, cx| {
                 let existing_tabs = this.tabs.len();
                 let has_active_selection = this
-                    .active_project_tabs
+                    .navigation
+                    .remembered
                     .contains_key(&this.selected_project);
                 for (project, descriptor, terminal) in results {
                     let Some(session) = this
@@ -234,12 +235,15 @@ impl Workspace {
                         }
                     };
                     if selected {
-                        this.active_project_tabs.entry(Some(project)).or_insert(tab);
+                        this.navigation
+                            .remembered
+                            .entry(Some(project))
+                            .or_insert(tab);
                     }
                 }
                 this.tabs.rotate_left(existing_tabs);
                 if !has_active_selection && this.settings_page.is_none() {
-                    let remembered = this.active_project_tabs.get(&this.selected_project);
+                    let remembered = this.navigation.remembered.get(&this.selected_project);
                     let tab = this
                         .visible_tabs()
                         .find(|tab| Some(*tab) == remembered)

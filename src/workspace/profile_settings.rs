@@ -132,7 +132,7 @@ impl Workspace {
             .iter()
             .flat_map(|state| &state.projects)
             .flat_map(|(project, session)| {
-                session.chats.iter().filter_map(|(chat, binding)| {
+                session.chats().iter().filter_map(|(chat, binding)| {
                     (binding.account == id).then_some((*project, *chat))
                 })
             })
@@ -204,7 +204,7 @@ impl Workspace {
                     || this.project_sessions.as_ref().is_some_and(|state| {
                         state.projects.values().any(|session| {
                             session
-                                .chats
+                                .chats()
                                 .values()
                                 .any(|binding| binding.fallback_account.as_ref() == Some(&id))
                         })
@@ -219,7 +219,7 @@ impl Workspace {
                         for binding in state
                             .projects
                             .values_mut()
-                            .flat_map(|session| session.chats.values_mut())
+                            .flat_map(|session| session.chats_mut().values_mut())
                         {
                             if binding.fallback_account.as_ref() == Some(&id) {
                                 binding.fallback_account = None;
@@ -237,7 +237,7 @@ impl Workspace {
                 this.browser_logins.remove(&id);
                 this.profile_checks.remove(&id);
                 this.usage.remove(&id);
-                this.history_rows.retain(|(account, _)| account != &id);
+                this.history.remove(&id);
                 if this.expanded_provider_account.as_ref() == Some(&id) {
                     this.set_expanded_provider_account(None, window, cx);
                 }
