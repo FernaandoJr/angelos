@@ -171,6 +171,7 @@ Baseline: `4d00f6f`. Keep behavior changes and benchmarks reviewable in separate
 - [x] Queue and coalesce durable navigation saves while synchronizing critical binding writes.
 - [x] Wake idle usage polling immediately and process up to four independent profiles concurrently.
 - [x] Reuse a changed Codex title index across chats within each title polling batch.
+- [x] Measure the full rollout list at 1,000, 10,000, and 50,000 files. Reuse checkout matches and the header buffer within each scan.
 - [x] Bound and reuse the MCP input buffer and deserialize usage arguments at the protocol boundary.
 - [x] Replace the Git panel's position-dependent preview tuple with named state.
 - [x] Compare terminal span preparation on Windows (400 frames, 160 × 60 cells). The median moved from 428.6 ms to 463.9 ms with a proposed contrast cache, so the cache was removed.
@@ -179,12 +180,15 @@ Baseline: `4d00f6f`. Keep behavior changes and benchmarks reviewable in separate
 - [x] Parse and validate delegation routing once, before resolving the destination.
 - [x] Compare navigation writes and staging time, shared title lookups, and diagnostic envelope encoding.
 - [x] Validate navigation through three graphical X11 runs that opened a terminal and immediately closed the window. Each run persisted valid workspace state and exited normally.
+- [x] Measure click-to-repaint latency when alternating two open terminals in a project with 250 saved conversations.
 - [x] Exercise the production polling scheduler with a pending provider and an independently completing provider. The healthy provider returns while the other is still pending. Publish Codex readings as a cohort to keep ranking inputs consistent.
 - [x] Compare startup and terminal repaint in an exploratory X11 trace. The samples do not establish a repaint gain.
-- [ ] Normalize style, add pull-request CI, and compare release compiler configurations.
-- [ ] Record Windows, Linux, and terminal regression results and update the draft PR.
+- [x] Normalize first-party Rust formatting in a separate commit and add pull-request CI on Windows and Linux.
+- [x] Compare release compiler configurations and keep Cargo's default release profile.
+- [x] Record Windows, Linux, and terminal regression results and link them from the draft PR.
+- [ ] Run the previously deferred acceptance test with two authenticated provider accounts.
 
-This pass applies `err-source-chain`, `unsafe-safety-comment`, `async-bounded-channel`, `async-watch-latest`, `async-spawn-blocking`, `perf-io-buffering`, and `api-parse-dont-validate`.
+This pass applies `err-source-chain`, `unsafe-safety-comment`, `async-bounded-channel`, `async-watch-latest`, `async-spawn-blocking`, `perf-io-buffering`, `perf-profile-first`, and `api-parse-dont-validate`. The stable formatting check covers the application package. The vendored terminal keeps its separate formatter configuration.
 
 Medians of three samples on Windows x64, Rust 1.100.1, Cargo test profile. Run each fixture with `cargo test --locked --bin angelos <test-name> -- --ignored --nocapture`.
 
@@ -194,7 +198,32 @@ Medians of three samples on Windows x64, Rust 1.100.1, Cargo test profile. Run e
 | `benchmark_navigation_save_burst`, 64 pre-encoded snapshots, including durable write | 330.9 ms | 6.85 ms |
 | `benchmark_diagnostic_envelope`, encode 10,000 records | 384.6 ms | 210.7 ms |
 
-The title fixture measures a changed index shared by open chats. The navigation fixture stages 64 snapshots in one burst, then flushes once. Staging took a median of 118.7 µs for that burst. The navigation numbers exclude GPUI, the 35 ms coalescing interval and actual snapshot serialization. The diagnostic fixture excludes the log write and relay. Verify those end-to-end paths separately.
+The title fixture measures a changed index shared by open chats. The navigation fixture stages 64 snapshots in one burst, then flushes once. Staging took a median of 118.7 µs for that burst. The navigation numbers exclude GPUI, the 35 ms coalescing interval, and actual snapshot serialization. The diagnostic fixture excludes the log write and relay, which the integration suite exercises.
+
+### Desktop navigation
+
+An exploratory Xvfb run on Linux under WSL compared `4d00f6f` with `e0a871b`, both debug builds, on the same display and shell. The fixture alternated between two already open terminals with distinct visible text and kept 250 disabled chat bindings on the project. Each timed sample starts at the click and ends when a sampled area of the terminal changes. Each switch also verifies the persisted active tab outside the timed region. The probe alternates the binary order over three launches per version and collects 20 switches per launch after warm-up.
+
+| Click to sampled repaint | Baseline | Current |
+| --- | ---: | ---: |
+| Median | 67.49 ms | 68.89 ms |
+| p95 | 113.08 ms | 89.32 ms |
+
+The p95 was 21.0% lower in this fixture. The medians were within 1.4 ms. These measurements include X11 input and sampling overhead and vary by launch. They describe this headless Linux fixture.
+
+### Full Codex rollout listing
+
+Run `cargo test --locked --bin angelos benchmark_rollout_history -- --ignored --nocapture`. Baseline `d9b108e` and current use the same fixture, with three timed calls after one warm-up for each size. The files are on the WSL Linux filesystem, with half of the sessions in each of two checkouts. These are warm, checkout-filtered medians in the test profile on the same machine and Rust version.
+
+| Rollout files | Baseline | Current | Less elapsed time |
+| --- | ---: | ---: | ---: |
+| 1,000 | 25.93 ms | 22.87 ms | 11.8% |
+| 10,000 | 274.13 ms | 246.09 ms | 10.2% |
+| 50,000 | 1,326.95 ms | 1,189.30 ms | 10.4% |
+
+Each distinct recorded checkout path is canonicalized once per listing. The next listing reads the rollout directories again. The regression covers equivalent checkout paths, deleted directories, and newest-first order. The 50,000-file fixture still takes about 1.2 seconds with the OS file cache warm, so the scan stays on the background executor.
+
+### Desktop terminal trace
 
 | Exploratory X11 measurement, three paired debug runs under WSL | Baseline median | Current median |
 | --- | ---: | ---: |
@@ -204,3 +233,25 @@ The title fixture measures a changed index shared by open chats. The navigation 
 | Changed samples during the terminal stream | 38 | 37 |
 
 The X11 probe uses a local shell that emits 40 lines at 50 ms intervals, the same setup described in the first graphical trace. These samples are noisy and include process scheduling, focus, Xvfb and software rendering. They do not justify enabling the experimental terminal cache or making a faster repaint claim.
+
+### Release compiler experiment
+
+On Windows x64 with Rust 1.100.1, two builds of the same audit snapshot used `cargo build --locked --release`. The second build set `CARGO_PROFILE_RELEASE_LTO=thin` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1`. The default build reused compiled dependencies. Changing the profile rebuilt dependencies, so the build times describe the two observed cache states.
+
+| Windows release measurement | Default | Thin LTO, one codegen unit |
+| --- | ---: | ---: |
+| Executable bytes | 50,025,984 | 45,501,440 |
+| Observed build duration | 103.6 s | 885.3 s |
+| First MCP ping response, median | 27.91 ms | 30.05 ms |
+| First MCP ping response, p95 | 36.85 ms | 38.58 ms |
+
+The executable was 9.0% smaller. The startup probe ran `angelos.exe agent serve` with isolated app data, sent an MCP ping via stdin and measured elapsed time from process creation to the validated JSON reply. The table uses the post-build run of 21 samples per binary, alternates the order, and discards the first pair. The default release profile stays in use. The ping includes OS process startup and diagnostics initialization and excludes graphical startup.
+
+### Regression coverage
+
+| Suite | Windows x64 | Linux x64 under WSL |
+| --- | ---: | ---: |
+| Application, desktop startup, and MCP integration | 170 passed, 18 ignored | 172 passed, 17 ignored |
+| Standalone vendored terminal | 95 passed | 102 passed |
+
+Both application suites passed the explicit-discovery batch archive fixture with `GIT_TRACE_SETUP=0`. The regular tests cover clean, dirty, and untracked worktrees and dirty submodules, cross-process quota persistence, malformed snapshot reporting, MCP framing recovery, and exact conversation routing. The terminal suites exercise native ConPTY console output and POSIX exit and resize handling. Timing fixtures are run separately.
