@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Keep Git file filters and commit drafts scoped to the current checkout.
+- Save ordinary desktop preferences and create or rename profiles in the background.
+- Remove the Open in settings panel for the retired workspace editor menu. Saved editor preferences remain in the layout file.
+
 ## v0.9.0
 
 Angelos 0.9.0 speeds up local conversation history and batch archive previews, and makes desktop navigation saves more responsive.

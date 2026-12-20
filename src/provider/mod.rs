@@ -212,6 +212,7 @@ pub fn unavailable_in(error: &io::Error) -> Option<&Unavailable> {
     error.get_ref()?.downcast_ref::<Unavailable>()
 }
 
+#[derive(PartialEq, Eq)]
 pub struct CliInfo {
     pub path: PathBuf,
     pub version: Option<String>,

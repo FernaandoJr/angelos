@@ -64,7 +64,7 @@ For subsystem regression checks, isolated desktop runs, and log troubleshooting,
 | --- | --- |
 | GPUI interface, settings, and theme | [ui.rs](src/ui.rs), [settings.rs](src/settings.rs), [theme.rs](src/theme.rs) |
 | Tabs, profiles, and persistence | [workspace.rs](src/workspace.rs), [accounts.rs](src/accounts.rs), [platform.rs](src/platform.rs) |
-| Codex sessions and conversations | [live.rs](src/live.rs), [chat.rs](src/chat.rs) |
+| Codex sessions and conversations | [live.rs](src/live.rs), [history.rs](src/live/history.rs) |
 | Agent delegation and diagnostics | [mcp.rs](src/mcp.rs), [delegations.rs](src/delegations.rs), [diagnostics.rs](src/diagnostics.rs) |
 | Usage limits and update checks | [usage.rs](src/usage.rs), [usage_ui.rs](src/usage_ui.rs), [updates.rs](src/updates.rs) |
 | Integrated terminal | [vendor/gpui-terminal](vendor/gpui-terminal) |

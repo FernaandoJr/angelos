@@ -198,16 +198,10 @@ impl Workspace {
     pub(crate) fn select_project(
         &mut self,
         project: crate::projects::Project,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.clone_open = false;
-        self.editing_project = None;
-        self.worktree_form = None;
-        self.worktree_review = None;
-        self.show_archived = false;
-        self.archive_batch = None;
-        self.branch_removal = None;
+        self.reset_project_dialog();
         self.expanded_projects.insert(project.id);
         if self.selected_project != Some(project.id) {
             if let Some(active) = self.active.take() {
@@ -237,8 +231,7 @@ impl Workspace {
                     |(_, path)| project.current_checkout(path).to_owned(),
                 );
             self.layout.selected_checkout = Some(checkout.clone());
-            self.git_panel.preview = None;
-            self.git_panel.diff_file = None;
+            self.reset_git_destination(window, cx);
             if self.git_panel.open {
                 self.refresh_git_preview(project.clone(), checkout, None, window, cx);
             }

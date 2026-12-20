@@ -145,7 +145,7 @@ fn open_bound_with_title<Resource: Send + 'static>(
             id: id.clone(),
             cwd: cwd.to_owned(),
         };
-        accounts::write_atomic(&binding, &serde_json::to_vec(&saved)?)?;
+        accounts::write_json_atomic(&binding, &saved)?;
     }
     Ok(Box::new(TerminalSession {
         id,

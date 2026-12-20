@@ -284,11 +284,6 @@ gitCommitMessage = Commit-Nachricht
 gitRebaseApply = Rebase- oder Patch-Anwendung
 gitSequencer = Commit-Sequenz
 
-openIn = Öffnen Sie in
-apps = Apps
-openInHelp = Wählen Sie aus, welche Apps in den einzelnen Arbeitsbereichsmenüs angezeigt werden.
-addApp = App hinzufügen
-customApp = Benutzerdefinierte App…
 editorPickerFailed = Die Dateiauswahl für den Editor konnte nicht geöffnet werden. { $detail }
 chooseAppExecutable = Wählen Sie die ausführbare App-Datei aus
 profileName = Name

@@ -1,5 +1,33 @@
 use super::*;
 
+#[derive(Default)]
+struct ConversationObservation {
+    title: live::ConversationTitle,
+    title_error: Option<io::ErrorKind>,
+    identity_error: Option<io::ErrorKind>,
+}
+
+fn report_read_error<T>(
+    operation: &'static str,
+    chat: Uuid,
+    previous: &mut Option<io::ErrorKind>,
+    result: io::Result<T>,
+) -> Option<T> {
+    let failure = result.as_ref().err().map(io::Error::kind);
+    if *previous != failure {
+        if let Some(kind) = failure
+            && kind != io::ErrorKind::NotFound
+        {
+            diagnostics::event(
+                operation,
+                json!({"chat": chat, "kind": format!("{kind:?}")}),
+            );
+        }
+        *previous = failure;
+    }
+    result.ok()
+}
+
 impl Workspace {
     pub(super) fn watch_turn_status(window: &Window, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn_in(window, async move |this, cx| {
@@ -85,14 +113,35 @@ impl Workspace {
                         let mut observations = Vec::with_capacity(sources.len());
                         let mut indexes = live::ConversationTitleIndexes::default();
                         for (project, chat, entity, title_source, identity) in sources {
-                            let mut title: live::ConversationTitle =
+                            let mut snapshot: ConversationObservation =
                                 cached.remove(&entity).unwrap_or_default();
-                            if let Some(source) = title_source {
-                                let _ = source.refresh(&mut title, &mut indexes);
-                            }
-                            let thread = identity.and_then(|source| source.read().ok().flatten());
-                            observations.push((project, chat, entity, title.title.clone(), thread));
-                            next.insert(entity, title);
+                            let title = title_source.map_or(Ok(()), |source| {
+                                source
+                                    .refresh(&mut snapshot.title, &mut indexes)
+                                    .map(|_| ())
+                            });
+                            report_read_error(
+                                "workspace.title.read_failed",
+                                chat,
+                                &mut snapshot.title_error,
+                                title,
+                            );
+                            let identity = identity.map_or(Ok(None), |source| source.read());
+                            let thread = report_read_error(
+                                "workspace.identity.read_failed",
+                                chat,
+                                &mut snapshot.identity_error,
+                                identity,
+                            )
+                            .flatten();
+                            observations.push((
+                                project,
+                                chat,
+                                entity,
+                                snapshot.title.title.clone(),
+                                thread,
+                            ));
+                            next.insert(entity, snapshot);
                         }
                         (next, observations)
                     })

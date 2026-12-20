@@ -284,11 +284,6 @@ gitCommitMessage = Commit message
 gitRebaseApply = Rebase or patch application
 gitSequencer = Commit sequence
 
-openIn = Open in
-apps = Apps
-openInHelp = Choose which apps appear in each workspace menu.
-addApp = Add app
-customApp = Custom app…
 editorPickerFailed = Could not open the file picker for the editor. { $detail }
 chooseAppExecutable = Select the app executable
 profileName = Name

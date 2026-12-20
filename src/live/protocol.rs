@@ -201,14 +201,14 @@ impl<'a> Rpc<'a> {
         let id = self.next_id;
         self.write(json!({"jsonrpc":"2.0","method":method,"id":id,"params":params}))?;
         loop {
-            let message = self.read()?;
+            let mut message = self.read()?;
             if message["id"] != id {
                 continue;
             }
             if let Some(error) = message.get("error") {
                 return Err(io::Error::other(format!("Codex {method}: {error}")));
             }
-            return Ok(message["result"].clone());
+            return Ok(message["result"].take());
         }
     }
 }

@@ -275,11 +275,6 @@ gitCommitMessage = コミットメッセージ
 gitRebaseApply = リベースまたはパッチ適用
 gitSequencer = コミットシーケンス
 
-openIn = で開く
-apps = アプリ
-openInHelp = 各ワークスペース メニューに表示するアプリを選択します。
-addApp = アプリを追加
-customApp = カスタムアプリ…
 editorPickerFailed = エディターのファイル ピッカーを開けませんでした。 { $detail }
 chooseAppExecutable = アプリの実行可能ファイルを選択します
 profileName = 名前

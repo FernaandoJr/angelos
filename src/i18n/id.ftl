@@ -275,11 +275,6 @@ gitCommitMessage = Pesan komit
 gitRebaseApply = Aplikasi rebase atau patch
 gitSequencer = Urutan komit
 
-openIn = Buka di
-apps = Aplikasi
-openInHelp = Pilih aplikasi mana yang muncul di setiap menu ruang kerja.
-addApp = Tambahkan aplikasi
-customApp = Aplikasi khusus…
 editorPickerFailed = Tidak dapat membuka pemilih file untuk editor. { $detail }
 chooseAppExecutable = Pilih aplikasi yang dapat dieksekusi
 profileName = Nama

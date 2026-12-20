@@ -251,6 +251,7 @@ impl Workspace {
                     .child(
                         control("save-account", message!(language, "add"))
                             .primary()
+                            .disabled(self.saving_account)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.save_account(window, cx)),
                             ),

@@ -68,10 +68,7 @@ impl ProjectSessions {
     }
 
     pub fn save(&self, data: &Path) -> io::Result<()> {
-        crate::accounts::write_atomic(
-            &data.join("project-sessions.json"),
-            &serde_json::to_vec(self)?,
-        )
+        crate::accounts::write_json_atomic(&data.join("project-sessions.json"), self)
     }
 }
 

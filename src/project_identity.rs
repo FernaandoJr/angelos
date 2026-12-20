@@ -66,29 +66,40 @@ impl Global for GithubAvatars {}
 pub(crate) fn watch_github_avatars(window: &Window, cx: &mut Context<Workspace>) {
     cx.set_global(GithubAvatars::default());
     cx.spawn_in(window, async move |workspace, cx| {
-        let mut checked = std::collections::HashSet::new();
+        let mut checked = std::collections::HashMap::new();
         loop {
-            let Ok(projects) = workspace.update_in(cx, |this, _, _| this.projects.clone()) else {
+            let Ok(projects) = workspace.update_in(cx, |this, _, _| {
+                this.projects
+                    .iter()
+                    .filter(|project| project.identity.icon.is_none())
+                    .map(|project| (project.id, project.primary_checkout.clone()))
+                    .collect::<Vec<_>>()
+            }) else {
                 break;
             };
-            checked.retain(|id| {
+            checked.retain(|id, path| {
                 projects
                     .iter()
-                    .any(|project| project.id == *id && project.identity.icon.is_none())
+                    .any(|(project, checkout)| project == id && checkout == path)
             });
-            for project in projects
-                .into_iter()
-                .filter(|project| project.identity.icon.is_none())
-            {
-                let id = project.id;
-                if !checked.insert(id) {
+            for (id, checkout) in projects {
+                if checked.contains_key(&id) {
                     continue;
                 }
+                checked.insert(id, checkout.clone());
+                let expected = checkout.clone();
                 let path = cx
-                    .background_spawn(async move { cached_github_avatar(&project) })
+                    .background_spawn(async move { cached_github_avatar(&checkout) })
                     .await;
                 if workspace
-                    .update_in(cx, |_, _, cx| {
+                    .update_in(cx, |this, _, cx| {
+                        if !this.projects.iter().any(|project| {
+                            project.id == id
+                                && project.primary_checkout == expected
+                                && project.identity.icon.is_none()
+                        }) {
+                            return;
+                        }
                         cx.update_global::<GithubAvatars, _>(|avatars, _| {
                             avatars.0.remove(&id);
                             if let Some(path) = path {
@@ -108,8 +119,8 @@ pub(crate) fn watch_github_avatars(window: &Window, cx: &mut Context<Workspace>)
     .detach();
 }
 
-fn cached_github_avatar(project: &Project) -> Option<PathBuf> {
-    let remote = github_remote(project);
+fn cached_github_avatar(checkout: &std::path::Path) -> Option<PathBuf> {
+    let remote = github_remote(checkout);
     let owner = github_owner(&remote)?.to_ascii_lowercase();
     let directory = crate::platform::data_dir().ok()?.join("github-avatars");
     let path = directory.join(format!("{owner}.png"));
@@ -232,18 +243,15 @@ fn github_owner(remote: &str) -> Option<&str> {
     .then_some(owner)
 }
 
-fn github_remote(project: &Project) -> String {
-    crate::git::run(
-        &project.primary_checkout,
-        &["config", "--get", "remote.origin.url"],
-    )
-    .ok()
-    .and_then(|bytes| String::from_utf8(bytes).ok())
-    .unwrap_or_default()
+fn github_remote(checkout: &std::path::Path) -> String {
+    crate::git::run(checkout, &["config", "--get", "remote.origin.url"])
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default()
 }
 
 fn fetch_avatar(project: &Project) -> Result<Vec<u8>, UiError> {
-    let remote = github_remote(project);
+    let remote = github_remote(&project.primary_checkout);
     let owner =
         github_owner(&remote).ok_or_else(|| UiError::message("projectAvatarUnavailable"))?;
     fetch_owner_avatar(owner)
@@ -320,14 +328,29 @@ fn search_emojis(query: &str) -> Vec<(&'static str, &'static str)> {
         .split(|c: char| c.is_whitespace() || c == '_' || c == ':')
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>();
-    emoji_catalog()
-        .filter(|(emoji, name)| {
-            if words.is_empty() || *emoji == query.trim() {
-                return true;
-            }
-            let name = name.to_lowercase();
-            words.iter().all(|word| name.contains(word))
+    struct SearchEntry {
+        emoji: &'static str,
+        name: &'static str,
+        folded: String,
+    }
+    static SEARCH: std::sync::OnceLock<Vec<SearchEntry>> = std::sync::OnceLock::new();
+    SEARCH
+        .get_or_init(|| {
+            emoji_catalog()
+                .map(|(emoji, name)| SearchEntry {
+                    emoji,
+                    name,
+                    folded: name.to_lowercase(),
+                })
+                .collect()
         })
+        .iter()
+        .filter(|entry| {
+            words.is_empty()
+                || entry.emoji == query.trim()
+                || words.iter().all(|word| entry.folded.contains(word))
+        })
+        .map(|entry| (entry.emoji, entry.name))
         .collect()
 }
 
@@ -479,7 +502,9 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let id = project.id;
             let available = cx
-                .background_spawn(async move { github_owner(&github_remote(&project)).is_some() })
+                .background_spawn(async move {
+                    github_owner(&github_remote(&project.primary_checkout)).is_some()
+                })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.project_identity.target == Some(id) {

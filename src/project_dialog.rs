@@ -24,7 +24,7 @@ impl Workspace {
         }
     }
 
-    fn clear_dialog(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reset_project_dialog(&mut self) {
         self.clone_open = false;
         self.worktree_form = None;
         self.worktree_review = None;
@@ -32,6 +32,10 @@ impl Workspace {
         self.archive_batch = None;
         self.branch_removal = None;
         self.show_archived = false;
+    }
+
+    fn clear_dialog(&mut self, cx: &mut Context<Self>) {
+        self.reset_project_dialog();
         self.error = None;
         cx.notify();
     }

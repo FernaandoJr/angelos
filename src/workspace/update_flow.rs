@@ -232,12 +232,19 @@ impl Workspace {
             unreachable!()
         };
         let args = self.update_restart_args.clone();
+        self.stage_navigation_save(false);
+        let writes = self.navigation_writes();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async move { staged.start(args) }).await;
+            let result = cx
+                .background_spawn(async move {
+                    let gate = staged.start(args)?;
+                    writes.flush()?;
+                    Ok::<_, std::io::Error>(gate)
+                })
+                .await;
             let _ = this.update_in(cx, |this, _, cx| {
                 let result = result.and_then(|mut gate| {
-                    this.save_layout()?;
                     gate.write_all(&[1])?;
                     this.update_exit_gate = Some(gate);
                     Ok(())

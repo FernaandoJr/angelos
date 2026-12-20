@@ -7,6 +7,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.saving_account {
+            return;
+        }
         self.error = None;
         self.adding_provider = Some(provider);
         self.account_name
@@ -30,6 +33,7 @@ impl Workspace {
         if !self.installing_cli.insert(id.clone()) {
             return;
         }
+        self.provider_cli_requests.remove(&id);
         diagnostics::event("provider.cli.install", json!({"provider": id}));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -42,7 +46,7 @@ impl Workspace {
                     if cli.version.is_none() {
                         return Err(UiError::message("cliVersionCheckFailed"));
                     }
-                    Ok((cli.path, cli.version))
+                    Ok(cli)
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -65,23 +69,22 @@ impl Workspace {
 
     pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
         for adapter in provider::registry().adapters() {
-            if self.installing_cli.contains(&adapter.id()) {
+            let id = adapter.id();
+            if self.installing_cli.contains(&id) {
                 continue;
             }
+            let request = Uuid::new_v4();
+            self.provider_cli_requests.insert(id.clone(), request);
             cx.spawn_in(window, async move |this, cx| {
                 let found = cx
-                    .background_spawn(async {
-                        adapter
-                            .detect()
-                            .map(|cli| (cli.path, cli.version))
-                            .map_err(UiError::Provider)
-                    })
+                    .background_spawn(async { adapter.detect().map_err(UiError::Provider) })
                     .await;
                 let _ = this.update_in(cx, |this, _, cx| {
-                    let id = adapter.id();
-                    if !this.installing_cli.contains(&id)
-                        && this.provider_cli.get(&id) != Some(&found)
-                    {
+                    if this.provider_cli_requests.get(&id) != Some(&request) {
+                        return;
+                    }
+                    this.provider_cli_requests.remove(&id);
+                    if this.provider_cli.get(&id) != Some(&found) {
                         this.provider_cli.insert(id, found);
                         cx.notify();
                     }
@@ -121,7 +124,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use gpui_kit::component::WindowExt;
-        if self.deleting_provider_account.is_some() || self.codex_sign_ins.contains_key(&id) {
+        if self.saving_account
+            || self.deleting_provider_account.is_some()
+            || self.codex_sign_ins.contains_key(&id)
+        {
             return;
         }
         let Some(account) = self.agent(&id).cloned() else {
@@ -229,10 +235,7 @@ impl Workspace {
                 }
                 this.layout.automatic_usage_windows.remove(&id);
                 this.layout.usage_window_targets.remove(&id);
-                this.layout.active_checkouts.remove(&id);
-                this.layout
-                    .checkout_sessions
-                    .retain(|session| session.account != id);
+                this.layout.remove_legacy_checkouts(&id);
                 this.usage_schedule_history.remove(&id);
                 this.browser_logins.remove(&id);
                 this.profile_checks.remove(&id);
@@ -256,58 +259,107 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.expanded_provider_account.as_ref() != Some(id) {
+        if self.saving_account
+            || self.deleting_provider_account.is_some()
+            || self.expanded_provider_account.as_ref() != Some(id)
+        {
             return;
         }
-        let Some(account) = self.accounts.iter_mut().find(|account| &account.id == id) else {
+        let Some(account) = self.agent(id).cloned() else {
             return;
         };
-        let name = self.rename_account_name.read(cx).value();
+        let name = self.rename_account_name.read(cx).value().to_string();
+        self.saving_account = true;
+        cx.notify();
         diagnostics::event(
             "workspace.save_account",
             json!({"renaming": true, "profile": id}),
         );
-        match accounts::rename_account(account, name.as_str()) {
-            Ok(updated) => {
-                let name = updated.name.clone();
-                *account = updated;
-                self.error = None;
-                self.rename_account_name
-                    .update(cx, |input, cx| input.set_value(name, window, cx));
-            }
-            Err(error) => self.set_io_error(error),
-        }
-        cx.notify();
+        let id = id.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { accounts::rename_account(&account, &name) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving_account = false;
+                let selected = this.expanded_provider_account.as_ref() == Some(&id);
+                match result {
+                    Ok(updated) => {
+                        if selected {
+                            this.error = None;
+                            this.rename_account_name.update(cx, |input, cx| {
+                                input.set_value(updated.name.clone(), window, cx);
+                            });
+                        }
+                        if let Some(account) =
+                            this.accounts.iter_mut().find(|account| account.id == id)
+                        {
+                            *account = updated;
+                        }
+                    }
+                    Err(error) if selected => this.set_io_error(error),
+                    Err(_) => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn save_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
-        let Some(provider) = self.adding_provider.as_ref() else {
+        if self.saving_account || self.deleting_provider_account.is_some() {
+            return;
+        }
+        let Some(provider) = self.adding_provider.clone() else {
             return;
         };
-        diagnostics::event("workspace.save_account", json!({"renaming": false}));
         let name = self.account_name.read(cx).value().to_string();
-        let result = accounts::new_account(provider, &name)
-            .and_then(|account| Ok((account, accounts::accounts()?)));
-        match result {
-            Ok((account, list)) => {
-                self.accounts = list;
-                self.error = None;
-                self.clear_account_edit(window, cx);
-                window.close_dialog(cx);
-                self.set_expanded_provider_account(Some(account.id.clone()), window, cx);
-                if provider::registry().supports(&account.provider, Capability::SignIn) {
-                    self.login(&account.id, window, cx);
-                }
-            }
-            Err(error) => {
-                diagnostics::event(
-                    "workspace.account.error",
-                    json!({"kind": format!("{:?}", error.kind())}),
-                );
-                self.set_io_error(error);
-            }
-        }
+        self.saving_account = true;
         cx.notify();
+        diagnostics::event("workspace.save_account", json!({"renaming": false}));
+        cx.spawn_in(window, async move |this, cx| {
+            let creating = provider.clone();
+            let result = cx
+                .background_spawn(async move {
+                    accounts::new_account(&creating, &name)
+                        .and_then(|account| Ok((account, accounts::accounts()?)))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.saving_account = false;
+                let editing = this.adding_provider.as_ref() == Some(&provider);
+                match result {
+                    Ok((account, list)) => {
+                        this.accounts = list;
+                        if editing {
+                            this.error = None;
+                            this.clear_account_edit(window, cx);
+                            window.close_dialog(cx);
+                            this.set_expanded_provider_account(
+                                Some(account.id.clone()),
+                                window,
+                                cx,
+                            );
+                            if provider::registry().supports(&account.provider, Capability::SignIn)
+                            {
+                                this.login(&account.id, window, cx);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        diagnostics::event(
+                            "workspace.account.error",
+                            json!({"kind": format!("{:?}", error.kind())}),
+                        );
+                        if editing {
+                            this.set_io_error(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

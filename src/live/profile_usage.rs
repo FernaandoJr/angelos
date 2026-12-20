@@ -67,9 +67,14 @@ pub(super) fn with_cancellable_profile_server<T: Send + 'static>(
         command.creation_flags(0x08000000);
     }
     let mut child = command.spawn()?;
+    #[cfg(windows)]
+    let mut job = None;
+    let mut worker = None;
     let result = (|| {
         #[cfg(windows)]
-        let job = crate::platform::attach_kill_on_close_job(&child)?;
+        {
+            job = Some(crate::platform::attach_kill_on_close_job(&child)?);
+        }
         let input = child
             .stdin
             .take()
@@ -79,16 +84,21 @@ pub(super) fn with_cancellable_profile_server<T: Send + 'static>(
             .take()
             .ok_or_else(|| io::Error::other("Saída do Codex indisponível."))?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let worker = std::thread::Builder::new()
-            .name("angelos-background-codex".into())
-            .spawn(move || {
-                let result =
-                    Rpc::over_stdio(input, io::BufReader::new(output), Instant::now() + timeout)
-                        .and_then(|mut rpc| action(&mut rpc));
-                let _ = sender.send(result);
-            })?;
+        worker = Some(
+            std::thread::Builder::new()
+                .name("angelos-background-codex".into())
+                .spawn(move || {
+                    let result = Rpc::over_stdio(
+                        input,
+                        io::BufReader::new(output),
+                        Instant::now() + timeout,
+                    )
+                    .and_then(|mut rpc| action(&mut rpc));
+                    let _ = sender.send(result);
+                })?,
+        );
         let deadline = Instant::now() + timeout;
-        let result = loop {
+        loop {
             if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 break Err(io::ErrorKind::Interrupted.into());
             }
@@ -106,16 +116,15 @@ pub(super) fn with_cancellable_profile_server<T: Send + 'static>(
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(error) => break Err(io::Error::other(error)),
             }
-        };
-        let _ = child.kill();
-        let _ = child.wait();
-        #[cfg(windows)]
-        drop(job);
-        let _ = worker.join();
-        result
+        }
     })();
     let _ = child.kill();
     let _ = child.wait();
+    #[cfg(windows)]
+    drop(job);
+    if let Some(worker) = worker {
+        let _ = worker.join();
+    }
     result
 }
 

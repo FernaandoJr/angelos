@@ -30,9 +30,8 @@ struct Event {
     fields: serde_json::Value,
 }
 
-fn load_since(since: std::time::SystemTime) -> io::Result<Vec<Delegation>> {
-    let directory = crate::diagnostics::directory()?;
-    let files = match fs::read_dir(&directory) {
+fn load_since(directory: &Path, since: std::time::SystemTime) -> io::Result<Vec<Delegation>> {
+    let files = match fs::read_dir(directory) {
         Ok(files) => files,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
@@ -142,7 +141,7 @@ impl NotificationCursor {
             .unwrap_or_default()
             .as_millis() as u64;
         self.seen.retain(|_, finished| *finished >= min);
-        Ok(self.take_ready(load_since(since)?, min))
+        Ok(self.take_ready(load_since(&crate::diagnostics::directory()?, since)?, min))
     }
 
     fn take_ready(&mut self, rows: Vec<Delegation>, min: u64) -> Vec<Delegation> {
@@ -170,6 +169,54 @@ impl NotificationCursor {
 mod tests {
     use super::project;
     use serde_json::json;
+
+    #[test]
+    #[ignore = "measures notification polling on synthetic logs"]
+    fn benchmark_delegation_poll() -> std::io::Result<()> {
+        use std::{
+            hint::black_box,
+            io::Write,
+            time::{Instant, UNIX_EPOCH},
+        };
+        for calls in [100, 10_000] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("angelos-fixture.log");
+            let mut log = std::io::BufWriter::new(std::fs::File::create(&path)?);
+            for trace in 0..calls {
+                let trace = trace.to_string();
+                writeln!(
+                    log,
+                    "{}",
+                    json!({
+                        "trace": trace, "unix_ms": 1, "event": "mcp.request",
+                        "fields": {"tool": "send_to_agent", "recipient": "fixture"}
+                    })
+                )?;
+                writeln!(
+                    log,
+                    "{}",
+                    json!({
+                        "trace": trace, "unix_ms": 2, "event": "mcp.result", "fields": {"ok": true}
+                    })
+                )?;
+            }
+            log.flush()?;
+            let bytes = std::fs::metadata(path)?.len();
+            let mut samples = Vec::new();
+            for _ in 0..20 {
+                let start = Instant::now();
+                let rows = super::load_since(dir.path(), UNIX_EPOCH)?;
+                assert_eq!(black_box(rows).len(), calls);
+                samples.push(start.elapsed());
+            }
+            samples.sort_unstable();
+            println!(
+                "{calls} calls ({bytes} bytes): median {:?}, p95 {:?}",
+                samples[10], samples[18]
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn notifications_ignore_old_and_incomplete_calls_and_deduplicate_results() {

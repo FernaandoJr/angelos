@@ -579,6 +579,28 @@ mod tests {
     }
 
     #[test]
+    fn unscoped_session_uses_the_platform_home_as_its_working_directory() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let account = account(home.path());
+        let expected = std::env::home_dir()
+            .unwrap_or_else(|| home.path().to_owned())
+            .canonicalize()?;
+        let session = ClaudeAdapter.start_session(
+            SessionRequest {
+                permission_mode: Default::default(),
+                account: &account,
+                conversation: None,
+                checkout: None,
+                executable: Path::new("/opt/angelos"),
+            },
+            Path::new(PROGRAM),
+        )?;
+        let cwd = crate::platform::terminal_directory(&expected);
+        assert!(format!("{:?}", session.terminal()).contains(&format!("{:?}", cwd.as_os_str())));
+        Ok(())
+    }
+
+    #[test]
     fn a_profile_runs_one_session_at_a_time() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let account = account(home.path());

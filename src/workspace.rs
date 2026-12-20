@@ -244,8 +244,10 @@ pub(crate) struct Workspace {
     pub(crate) rename_account_name: Entity<InputState>,
     /// Provider chosen for the account being added.
     adding_provider: Option<ProviderId>,
+    pub(crate) saving_account: bool,
     pub(crate) provider_cli:
-        std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), UiError>>,
+        std::collections::HashMap<ProviderId, Result<provider::CliInfo, UiError>>,
+    provider_cli_requests: std::collections::HashMap<ProviderId, Uuid>,
     pub(crate) installing_cli: std::collections::HashSet<ProviderId>,
     pub(crate) error: Option<UiError>,
     pub(crate) focus: FocusHandle,
@@ -276,6 +278,7 @@ impl Workspace {
         use gpui_kit::component::{WindowExt, notification::Notification};
         cx.spawn_in(window, async move |this, cx| {
             let mut cursor = crate::delegations::NotificationCursor::default();
+            let mut last_failure = None;
             loop {
                 let Ok(enabled) = this.update_in(cx, |this, _, _| {
                     this.layout.notify_delegation_success || this.layout.notify_delegation_failure
@@ -289,6 +292,16 @@ impl Workspace {
                     })
                     .await;
                 cursor = next;
+                let failure = result.as_ref().err().map(io::Error::kind);
+                if failure != last_failure {
+                    if let Some(kind) = failure {
+                        diagnostics::event(
+                            "workspace.delegation.read_failed",
+                            json!({"kind": format!("{kind:?}")}),
+                        );
+                    }
+                    last_failure = failure;
+                }
                 if let Ok(rows) = result {
                     let _ = this.update_in(cx, |this, window, cx| {
                         let language = Language::resolve(this.layout.language);
@@ -583,24 +596,7 @@ impl Workspace {
     }
 
     pub(crate) fn persist(&mut self, cx: &mut Context<Self>) {
-        if let Err(error) = self.save_layout() {
-            self.error = Some(UiError::context("workspaceSaveFailed", error));
-        }
-        cx.notify();
-    }
-
-    fn save_layout(&mut self) -> std::io::Result<()> {
-        self.layout.git_panel_open = Some(self.git_panel.open);
-        self.layout.selected_project = self.selected_project;
-        if self
-            .project_sessions
-            .as_ref()
-            .is_some_and(|state| state.selected_project != self.selected_project)
-        {
-            let selected = self.selected_project;
-            self.edit_project_sessions(|state| state.selected_project = selected);
-        }
-        self.save_workspace_layout()
+        self.queue_navigation_save(false, cx);
     }
 
     pub(crate) fn project_chat_account(&self, project: Uuid, chat: Uuid) -> Option<&Account> {

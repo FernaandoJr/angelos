@@ -6,7 +6,7 @@ use std::{
 
 use super::{Workspace, WorkspaceState};
 use crate::{accounts, diagnostics, i18n::UiError, platform, project_sessions::ProjectSessions};
-use gpui_kit::{AppContext, Context, Window};
+use gpui_kit::{AppContext, Context};
 use serde_json::json;
 
 struct SaveQueue<T> {
@@ -102,16 +102,22 @@ impl Workspace {
         self.navigation_writes.commit_layout(&self.layout)
     }
 
-    pub(super) fn queue_navigation_save(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn stage_navigation_save(&mut self, tabs_changed: bool) {
         self.layout.git_panel_open = Some(self.git_panel.open);
         self.layout.selected_project = self.selected_project;
-        if let Some(sessions) = self.project_sessions.as_mut() {
+        if let Some(sessions) = self.project_sessions.as_mut()
+            && (tabs_changed || sessions.selected_project != self.selected_project)
+        {
             sessions.selected_project = self.selected_project;
             self.navigation_writes.sessions.stage(sessions.clone());
         }
         self.navigation_writes.layout.stage(self.layout.clone());
+    }
+
+    pub(super) fn queue_navigation_save(&mut self, tabs_changed: bool, cx: &mut Context<Self>) {
+        self.stage_navigation_save(tabs_changed);
         let writes = self.navigation_writes();
-        self.navigation_save_task = Some(cx.spawn_in(window, async move |this, cx| {
+        self.navigation_save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(35))
                 .await;
@@ -121,7 +127,7 @@ impl Workspace {
                     "workspace.navigation.save_failed",
                     json!({"kind": format!("{:?}", error.kind())}),
                 );
-                let _ = this.update_in(cx, |this, _, cx| {
+                let _ = this.update(cx, |this, cx| {
                     this.error = Some(UiError::context("workspaceSaveFailed", error));
                     cx.notify();
                 });

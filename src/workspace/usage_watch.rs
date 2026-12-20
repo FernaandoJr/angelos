@@ -188,16 +188,16 @@ impl Workspace {
                 let mut codex = Vec::with_capacity(codex_left);
                 while let Some(completed) = work.next().await {
                     let publishes_codex = completed.profile.provider == ProviderId::CODEX;
-                    let cohort = if publishes_codex {
+                    let (individual, cohort) = if publishes_codex {
                         codex.push(completed);
                         codex_left -= 1;
                         if codex_left != 0 {
                             continue;
                         }
                         // Rotation compares profiles, so publish one coherent Codex reading set.
-                        std::mem::take(&mut codex)
+                        (None, std::mem::take(&mut codex))
                     } else {
-                        vec![completed]
+                        (Some(completed), Vec::new())
                     };
                     if this
                         .update_in(cx, |this, window, cx| {
@@ -207,7 +207,7 @@ impl Workspace {
                                 profile,
                                 poll,
                                 reading,
-                            } in cohort
+                            } in individual.into_iter().chain(cohort)
                             {
                                 if !this.accepts_usage_reading(&profile) {
                                     continue;

@@ -130,10 +130,6 @@ fn snapshot_lock(dir: &Path) -> io::Result<fs::File> {
         .open(dir.join("activity.lock"))
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    accounts::write_atomic(path, &serde_json::to_vec(value)?)
-}
-
 fn record_hook(dir: &Path, hook: Hook) -> io::Result<()> {
     // The desktop creates this lock in each live directory. A late hook never
     // recreates a directory or writes into a different launch's state.
@@ -148,7 +144,7 @@ fn record_hook(dir: &Path, hook: Hook) -> io::Result<()> {
     let mut activity = read_snapshot(dir)?;
     let previous = (activity.conversation, activity.status);
     if activity.apply(home, hook)? {
-        write_json(&dir.join(SNAPSHOT), &activity)?;
+        accounts::write_json_atomic(&dir.join(SNAPSHOT), &activity)?;
         let current = (activity.conversation, activity.status);
         if previous != current {
             current.1.save(home, &current.0.to_string());
@@ -193,9 +189,9 @@ impl LiveHost {
             status: Activity::restore_status(home, conversation),
         };
         fs::File::create(dir.join("activity.lock"))?;
-        write_json(&dir.join(SNAPSHOT), &activity)?;
-        write_json(&dir.join("settings.json"), &settings_json(executable))?;
-        write_json(&dir.join("mcp.json"), &mcp_config_json(executable, home))?;
+        accounts::write_json_atomic(&dir.join(SNAPSHOT), &activity)?;
+        accounts::write_json_atomic(&dir.join("settings.json"), &settings_json(executable))?;
+        accounts::write_json_atomic(&dir.join("mcp.json"), &mcp_config_json(executable, home))?;
         let status = Arc::new(AtomicU8::new(activity.status as u8));
         let stopped = Arc::new(AtomicBool::new(false));
         let worker = thread::Builder::new()
@@ -231,7 +227,7 @@ impl LiveHost {
             stopped,
             worker: Some(worker),
         };
-        write_json(&host.registration, &host.dir())?;
+        accounts::write_json_atomic(&host.registration, &host.dir())?;
         Ok(host)
     }
 

@@ -11,14 +11,15 @@ impl Workspace {
                     Some(UiError::context("workspaceLoadFailed", error)),
                 ),
             },
-            Err(error) => (
-                Vec::new(),
-                WorkspaceState {
-                    language: accounts::saved_language(),
-                    ..WorkspaceState::default()
-                },
-                Some(UiError::context("accountsLoadFailed", error)),
-            ),
+            Err(error) => {
+                let mut layout = WorkspaceState::default();
+                layout.language = accounts::saved_language();
+                (
+                    Vec::new(),
+                    layout,
+                    Some(UiError::context("accountsLoadFailed", error)),
+                )
+            }
         };
         crate::theme::install(
             layout
@@ -241,8 +242,10 @@ impl Workspace {
                 search,
                 rename_account_name,
                 adding_provider: None,
+                saving_account: false,
                 provider_cli: Default::default(),
                 installing_cli: Default::default(),
+                provider_cli_requests: Default::default(),
                 error,
             }
         });

@@ -69,15 +69,13 @@ pub struct WorkspaceState {
     pub(crate) project_defaults: crate::projects::ProjectPreferences,
     pub(crate) scan_workspaces: bool,
     pub(crate) quit_on_close: bool,
-    pub(crate) open_in_apps: Vec<EditorApp>,
+    open_in_apps: Vec<EditorApp>,
     pub(crate) terminal_link_click: TerminalLinkClick,
     pub(crate) terminal_clipboard_writes: bool,
     pub(crate) terminal_snippets: Vec<TerminalSnippet>,
     pub(crate) git_panel_open: Option<bool>,
-    pub(crate) checkout_sessions: Vec<CheckoutSession>,
-    pub(crate) active_checkouts: std::collections::HashMap<AccountId, uuid::Uuid>,
-    pub active: Option<AccountId>,
-    pub tabs: Vec<AccountId>,
+    #[serde(flatten)]
+    legacy_tabs: LegacyTabs,
     pub sidebar_width: Option<f32>,
     pub sidebar_collapsed: bool,
     pub(crate) usage_display: UsageDisplay,
@@ -94,6 +92,16 @@ pub struct WorkspaceState {
     pub(crate) start_without_unpinned_tabs: bool,
 }
 
+/// Persisted account-based navigation for older installations.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct LegacyTabs {
+    checkout_sessions: Vec<CheckoutSession>,
+    active_checkouts: std::collections::HashMap<AccountId, uuid::Uuid>,
+    active: Option<AccountId>,
+    tabs: Vec<AccountId>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct TerminalSnippet {
     pub(crate) id: uuid::Uuid,
@@ -103,13 +111,13 @@ pub(crate) struct TerminalSnippet {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct EditorApp {
+struct EditorApp {
     pub(crate) name: String,
     pub(crate) command: PathBuf,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-pub(crate) struct CheckoutSession {
+struct CheckoutSession {
     pub(crate) id: uuid::Uuid,
     pub(crate) project: uuid::Uuid,
     pub(crate) account: AccountId,
@@ -159,22 +167,39 @@ fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<Workspac
     let exists = |id: &AccountId| accounts.iter().any(|account| &account.id == id);
     let mut seen = std::collections::HashSet::new();
     state
+        .legacy_tabs
         .tabs
         .retain(|id| exists(id) && seen.insert(id.clone()));
-    state.tabs.extend(
+    state.legacy_tabs.tabs.extend(
         accounts
             .iter()
             .filter(|account| account.pinned && seen.insert(account.id.clone()))
             .map(|account| account.id.clone()),
     );
-    state.active = state.active.filter(|id| state.tabs.contains(id));
+    state.legacy_tabs.active = state
+        .legacy_tabs
+        .active
+        .filter(|id| state.legacy_tabs.tabs.contains(id));
     state.automatic_usage_windows.retain(|id, _| exists(id));
     state.usage_window_targets.retain(|id, _| exists(id));
-    state.active_checkouts.retain(|id, _| exists(id));
     state
+        .legacy_tabs
+        .active_checkouts
+        .retain(|id, _| exists(id));
+    state
+        .legacy_tabs
         .checkout_sessions
         .retain(|session| exists(&session.account));
     Ok(state)
+}
+
+impl WorkspaceState {
+    pub(crate) fn remove_legacy_checkouts(&mut self, account: &AccountId) {
+        self.legacy_tabs.active_checkouts.remove(account);
+        self.legacy_tabs
+            .checkout_sessions
+            .retain(|session| &session.account != account);
+    }
 }
 
 pub fn save_workspace(state: &WorkspaceState) -> io::Result<()> {
@@ -183,7 +208,7 @@ pub fn save_workspace(state: &WorkspaceState) -> io::Result<()> {
 
 fn save_workspace_to(root: &Path, state: &WorkspaceState) -> io::Result<()> {
     crate::platform::create_data_dir(root)?;
-    write_atomic(&root.join("workspace.json"), &serde_json::to_vec(state)?)
+    write_json_atomic(&root.join("workspace.json"), state)
 }
 
 pub fn accounts() -> io::Result<Vec<Account>> {
@@ -220,23 +245,27 @@ fn account_id(home: &Path) -> io::Result<AccountId> {
         .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "invalidAccountId"))
 }
 
-fn valid_name(name: &str) -> io::Result<&str> {
+fn valid_name(name: &str) -> io::Result<(&str, String)> {
     let name = name.trim();
-    if name.is_empty() || name.contains('|') || name.to_lowercase().len() > 60 {
+    let key = name.to_lowercase();
+    if name.is_empty() || name.contains('|') || key.len() > 60 {
         return Err(crate::i18n::io_message(
             io::ErrorKind::InvalidInput,
             "invalidAccountName",
         ));
     }
-    Ok(name)
+    Ok((name, key))
+}
+
+fn name_exists(accounts: &[Account], key: &str, except: Option<&Path>) -> bool {
+    accounts
+        .iter()
+        .any(|account| Some(account.home.as_path()) != except && account.name.to_lowercase() == key)
 }
 
 pub fn rename_account(account: &Account, name: &str) -> io::Result<Account> {
-    let name = valid_name(name)?;
-    if accounts()?
-        .iter()
-        .any(|other| other.home != account.home && other.name.to_lowercase() == name.to_lowercase())
-    {
+    let (name, key) = valid_name(name)?;
+    if name_exists(&accounts()?, &key, Some(&account.home)) {
         return Err(crate::i18n::io_message(
             io::ErrorKind::AlreadyExists,
             "accountNameTaken",
@@ -296,10 +325,11 @@ fn deleting_a_profile_removes_its_data_and_preserves_other_directories() -> io::
 }
 
 fn save_account(account: &Account) -> io::Result<()> {
-    write_atomic(
-        &account.home.join("account.json"),
-        &serde_json::to_vec(account)?,
-    )
+    write_json_atomic(&account.home.join("account.json"), account)
+}
+
+pub(crate) fn write_json_atomic(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    write_atomic(path, &serde_json::to_vec(value)?)
 }
 
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -333,24 +363,20 @@ pub(crate) fn create_account(
     name: &str,
 ) -> io::Result<Account> {
     let adapter = registry.resolve(provider)?;
-    let name = valid_name(name)?;
-    if read_accounts(root)?
-        .iter()
-        .any(|account| account.name.to_lowercase() == name.to_lowercase())
-    {
+    let (name, key) = valid_name(name)?;
+    if name_exists(&read_accounts(root)?, &key, None) {
         return Err(crate::i18n::io_message(
             io::ErrorKind::AlreadyExists,
             "accountNameTaken",
         ));
     }
-    let home = root.join(
-        name.to_lowercase()
-            .as_bytes()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
-    );
-    let mut home = home;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut directory = String::with_capacity(key.len() * 2);
+    for byte in key.bytes() {
+        directory.push(char::from(HEX[usize::from(byte >> 4)]));
+        directory.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    let mut home = root.join(directory);
     while home.exists() {
         let mut path = home.into_os_string();
         path.push("-new");
@@ -456,7 +482,7 @@ mod tests {
         fs::write(root.path().join("coordinator"), "Second")?;
         let accounts = read_accounts(root.path())?;
         let state = load_workspace_from(root.path(), &accounts)?;
-        assert_eq!(state.tabs, ["first"]);
+        assert_eq!(state.legacy_tabs.tabs, ["first"]);
         Ok(())
     }
 
@@ -468,8 +494,11 @@ mod tests {
         legacy_account(root.path(), "first", "First", false)?;
         let accounts = read_accounts(root.path())?;
         let mut state = WorkspaceState {
-            tabs: vec!["first".into()],
-            active: Some("first".into()),
+            legacy_tabs: LegacyTabs {
+                tabs: vec!["first".into()],
+                active: Some("first".into()),
+                ..LegacyTabs::default()
+            },
             ..WorkspaceState::default()
         };
 
@@ -478,8 +507,8 @@ mod tests {
             save_workspace_to(root.path(), &state)?;
             let restored = load_workspace_from(root.path(), &accounts)?;
             assert_eq!(restored.language, choice);
-            assert_eq!(restored.tabs, state.tabs);
-            assert_eq!(restored.active, state.active);
+            assert_eq!(restored.legacy_tabs.tabs, state.legacy_tabs.tabs);
+            assert_eq!(restored.legacy_tabs.active, state.legacy_tabs.active);
         }
         Ok(())
     }
@@ -496,8 +525,8 @@ mod tests {
 
         let state = load_workspace_from(root.path(), &accounts)?;
         assert_eq!(state.language, None);
-        assert_eq!(state.tabs, ["first"]);
-        assert_eq!(state.active.as_deref(), Some("first"));
+        assert_eq!(state.legacy_tabs.tabs, ["first"]);
+        assert_eq!(state.legacy_tabs.active.as_deref(), Some("first"));
         assert_eq!(state.local_profile_name, "Alex");
         assert!(!state.quit_on_close);
         Ok(())
@@ -566,14 +595,16 @@ mod tests {
             git_panel_open: Some(true),
             project_defaults: Default::default(),
             scan_workspaces: true,
-            active_checkouts: [(checkout.account.clone(), checkout.id)].into(),
-            checkout_sessions: vec![checkout.clone()],
-            active: Some(accounts[1].id.clone()),
-            tabs: vec![
-                "missing".into(),
-                accounts[1].id.clone(),
-                accounts[1].id.clone(),
-            ],
+            legacy_tabs: LegacyTabs {
+                active_checkouts: [(checkout.account.clone(), checkout.id)].into(),
+                checkout_sessions: vec![checkout.clone()],
+                active: Some(accounts[1].id.clone()),
+                tabs: vec![
+                    "missing".into(),
+                    accounts[1].id.clone(),
+                    accounts[1].id.clone(),
+                ],
+            },
             sidebar_width: Some(290.0),
             sidebar_collapsed: true,
             usage_display: UsageDisplay::Used,
@@ -606,16 +637,22 @@ mod tests {
             Some(checkout.project)
         );
         assert_eq!(restored.terminal_snippets[0].text, "Read the diff");
-        assert_eq!(restored.active, state.active);
+        assert_eq!(restored.legacy_tabs.active, state.legacy_tabs.active);
         assert_eq!(restored.selected_project, state.selected_project);
         assert_eq!(restored.selected_checkout, state.selected_checkout);
         assert_eq!(restored.git_panel_open, Some(true));
         assert_eq!(restored.open_in_apps[0].name, "VS Code");
         assert_eq!(restored.open_in_apps[0].command, PathBuf::from("code"));
         assert!(restored.scan_workspaces);
-        assert_eq!(restored.active_checkouts, state.active_checkouts);
-        assert_eq!(restored.checkout_sessions[0].path, checkout.path);
-        assert_eq!(restored.tabs, ["second", "first"]);
+        assert_eq!(
+            restored.legacy_tabs.active_checkouts,
+            state.legacy_tabs.active_checkouts
+        );
+        assert_eq!(
+            restored.legacy_tabs.checkout_sessions[0].path,
+            checkout.path
+        );
+        assert_eq!(restored.legacy_tabs.tabs, ["second", "first"]);
         assert_eq!(restored.sidebar_width, Some(290.0));
         assert!(restored.sidebar_collapsed);
         assert_eq!(restored.usage_display, UsageDisplay::Used);
@@ -725,9 +762,9 @@ mod tests {
         )?;
         let accounts = read_accounts(root.path())?;
         let state = load_workspace_from(root.path(), &accounts)?;
-        assert_eq!(state.active.as_deref(), Some("first"));
-        assert_eq!(state.active_checkouts["first"], checkout);
-        let binding = &state.checkout_sessions[0];
+        assert_eq!(state.legacy_tabs.active.as_deref(), Some("first"));
+        assert_eq!(state.legacy_tabs.active_checkouts["first"], checkout);
+        let binding = &state.legacy_tabs.checkout_sessions[0];
         assert_eq!(
             (binding.id, binding.project, binding.account.as_str()),
             (checkout, project, "first")

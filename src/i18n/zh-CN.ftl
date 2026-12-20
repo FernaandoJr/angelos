@@ -275,11 +275,6 @@ gitCommitMessage = 提交消息
 gitRebaseApply = 变基或补丁应用程序
 gitSequencer = 提交顺序
 
-openIn = 打开于
-apps = 应用程序
-openInHelp = 选择每个工作区菜单中显示的应用程序。
-addApp = 添加应用程序
-customApp = 定制应用程序...
 editorPickerFailed = 无法打开编辑器的文件选择器。 { $detail }
 chooseAppExecutable = 选择应用程序可执行文件
 profileName = 名称

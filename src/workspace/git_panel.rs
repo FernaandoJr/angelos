@@ -16,6 +16,14 @@ pub(crate) struct GitPreview {
 }
 
 impl Workspace {
+    pub(super) fn reset_git_destination(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.git_panel.preview = None;
+        self.git_panel.diff_file = None;
+        self.git_panel
+            .commit_message
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
     pub(crate) fn inspect_checkout(
         &mut self,
         project: crate::projects::Project,
@@ -28,15 +36,12 @@ impl Workspace {
             .git_panel
             .preview
             .as_ref()
-            .is_none_or(|preview| preview.path != path)
+            .is_none_or(|preview| preview.path != path || preview.project.id != project.id)
         {
-            self.git_panel.diff_file = None;
-            self.git_panel
-                .commit_message
-                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.reset_git_destination(window, cx);
         }
         self.layout.selected_checkout = Some(path.clone());
-        self.queue_navigation_save(window, cx);
+        self.queue_navigation_save(false, cx);
         self.refresh_git_preview(project, path, None, window, cx);
     }
 

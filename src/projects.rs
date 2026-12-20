@@ -2,6 +2,8 @@ mod archive;
 mod catalog;
 mod creation;
 
+use crate::platform::lock_file;
+
 pub(crate) use catalog::{
     change_identity, clone_project, import_checkout_in, list, list_all, register,
     update_preferences,
@@ -213,20 +215,7 @@ impl Project {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
-        let mut rows = Vec::new();
-        for entry in entries {
-            let path = entry?.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-                && let Some(id) = path
-                    .file_stem()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| Uuid::parse_str(name).ok())
-            {
-                rows.push(ManagedCheckout::load(&state, id)?);
-            }
-        }
+        let mut rows = checkout_records(&state, entries).collect::<io::Result<Vec<_>>>()?;
         rows.sort_by_key(|row| row.id);
         Ok(rows)
     }
@@ -240,28 +229,18 @@ impl Project {
         };
         let mut records = Vec::new();
         let _lock = lock_file(&state.join("create.lock"))?;
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension().is_some_and(|ext| ext == "json")
-                && let Some(id) = path
-                    .file_stem()
-                    .and_then(|name| name.to_str())
-                    .and_then(|name| Uuid::parse_str(name).ok())
-            {
-                let mut record = ManagedCheckout::load(&state, id)?;
-                self.reconcile_checkout(&state, &mut record)?;
-                if record.phase == CheckoutPhase::Ready && !record.path.try_exists()? {
-                    // Preview the current branch tip without replacing the last saved checkpoint.
-                    record.head = record
-                        .branch
-                        .strip_prefix("refs/heads/")
-                        .and_then(|branch| {
-                            self.repository().ok()?.resolve_creation(branch, None).ok()
-                        });
-                    records.push(record);
-                } else if record.phase == CheckoutPhase::Archived {
-                    records.push(record);
-                }
+        for record in checkout_records(&state, entries) {
+            let mut record = record?;
+            self.reconcile_checkout(&state, &mut record)?;
+            if record.phase == CheckoutPhase::Ready && !record.path.try_exists()? {
+                // Preview the current branch tip without replacing the last saved checkpoint.
+                record.head = record
+                    .branch
+                    .strip_prefix("refs/heads/")
+                    .and_then(|branch| self.repository().ok()?.resolve_creation(branch, None).ok());
+                records.push(record);
+            } else if record.phase == CheckoutPhase::Archived {
+                records.push(record);
             }
         }
         records.sort_by(|a, b| a.branch.cmp(&b.branch));
@@ -443,6 +422,23 @@ impl Project {
         }
         Ok(repo.root)
     }
+}
+
+fn checkout_records(
+    state: &Path,
+    entries: fs::ReadDir,
+) -> impl Iterator<Item = io::Result<ManagedCheckout>> {
+    entries.filter_map(|entry| {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => return Some(Err(error)),
+        };
+        if path.extension()? != "json" {
+            return None;
+        }
+        let id = Uuid::parse_str(path.file_stem()?.to_str()?).ok()?;
+        Some(ManagedCheckout::load(state, id))
+    })
 }
 
 fn safe_directory_name(name: &str) -> bool {
@@ -831,14 +827,4 @@ impl ManagedCheckout {
         }
         Ok(record)
     }
-}
-
-fn lock_file(path: &Path) -> io::Result<fs::File> {
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)?;
-    lock.lock()?;
-    Ok(lock)
 }

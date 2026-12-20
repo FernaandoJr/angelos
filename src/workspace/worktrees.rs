@@ -169,17 +169,17 @@ impl Workspace {
         let request = Uuid::new_v4();
         self.project_refreshes.insert(id, request);
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
+            let (visible, archived, managed) = cx
                 .background_spawn(async move {
-                    let archived =
-                        crate::platform::data_dir().and_then(|data| project.recovery_list(&data));
-                    (
-                        crate::platform::data_dir()
-                            .and_then(|data| project.visible_checkouts(&data)),
-                        archived,
-                        crate::platform::data_dir()
-                            .and_then(|data| project.managed_checkouts(&data)),
-                    )
+                    let data = crate::platform::data_dir();
+                    let get_data = || {
+                        data.as_deref()
+                            .map_err(|error| io::Error::new(error.kind(), error.to_string()))
+                    };
+                    let archived = get_data().and_then(|data| project.recovery_list(data));
+                    let visible = get_data().and_then(|data| project.visible_checkouts(data));
+                    let managed = get_data().and_then(|data| project.managed_checkouts(data));
+                    (visible, archived, managed)
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
@@ -187,7 +187,7 @@ impl Workspace {
                     return;
                 }
                 this.project_refreshes.remove(&id);
-                match result.2 {
+                match managed {
                     Ok(worktrees) => {
                         this.project_worktrees.insert(id, worktrees);
                     }
@@ -199,7 +199,7 @@ impl Workspace {
                         );
                     }
                 }
-                match result.0 {
+                match visible {
                     Ok(rows) => {
                         this.project_checkouts.insert(id, Ok(rows));
                     }
@@ -212,7 +212,7 @@ impl Workspace {
                     }
                 }
                 if this.selected_project == Some(id) {
-                    match result.1 {
+                    match archived {
                         Ok(rows) => this.archived_checkouts = rows,
                         Err(error) => this.set_io_error(error),
                     }

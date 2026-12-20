@@ -7,7 +7,7 @@
 | Navigation, tabs, and settings | [ui.rs](../src/ui.rs), [settings.rs](../src/settings.rs), [workspace.rs](../src/workspace.rs), and [project_dialog.rs](../src/project_dialog.rs) |
 | Profiles, login, and saved state | [accounts.rs](../src/accounts.rs), [workspace.rs](../src/workspace.rs), and [platform.rs](../src/platform.rs) |
 | Providers (contract, registry, adapters) | [provider/mod.rs](../src/provider/mod.rs), [codex.rs](../src/provider/codex.rs), and [claude.rs](../src/provider/claude.rs) |
-| Codex conversations and history | [live.rs](../src/live.rs) and [chat.rs](../src/chat.rs) |
+| Codex conversations and history | [live.rs](../src/live.rs) and [history.rs](../src/live/history.rs) |
 | MCP and usage | [mcp.rs](../src/mcp.rs), [delegations.rs](../src/delegations.rs), [usage.rs](../src/usage.rs), and [usage_ui.rs](../src/usage_ui.rs) |
 | Projects, Git, and worktrees | [projects.rs](../src/projects.rs), [git.rs](../src/git.rs), and the [workspace design notes](projects-workspaces-git-plan.md) |
 | Terminal | [The vendored GPUI terminal](../vendor/gpui-terminal), [theme.rs](../src/theme.rs), and [welcome.rs](../src/welcome.rs) for chords reserved for the host |
