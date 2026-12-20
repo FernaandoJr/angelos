@@ -43,7 +43,7 @@ Implement `ProviderAdapter` in `src/provider/<name>.rs` and add it to `Registry:
 
 `Delegation` describes whether the provider can receive a task in its open conversation. Claude Code can use the Angelos MCP tools as a sender. Its terminal does not provide a verified delivery and reply protocol for incoming tasks. Use a supported native channel for future inbound delivery, and test session identity and reply correlation before advertising the capability. [Claude Code channels](https://code.claude.com/docs/en/channels-reference)
 
-Claude activity hooks use explicit argument vectors and a bounded per-launch snapshot. The main session's `SessionStart` updates the saved binding for its working directory. Prompts and replies in that snapshot belong to the live inspector, while diagnostic logs contain operation metadata. Test authentication through the installed CLI using disposable configuration directories. [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
+Claude activity hooks use explicit argument vectors and a bounded per-launch snapshot. The main session's `SessionStart` updates the saved binding for its working directory. The snapshot records the current turn status and session binding. Diagnostic logs contain operation metadata. Test authentication through the installed CLI using disposable configuration directories. [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
 
 ## Isolated desktop runs
 

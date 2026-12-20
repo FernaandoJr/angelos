@@ -582,16 +582,33 @@ mod tests {
     fn a_profile_runs_one_session_at_a_time() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let account = account(home.path());
+        let work = tempfile::tempdir()?;
+        let checkout = uuid::Uuid::new_v4();
         let request = || SessionRequest {
             permission_mode: Default::default(),
             account: &account,
             conversation: None,
-            checkout: None,
+            checkout: Some(crate::provider::CheckoutRequest {
+                path: work.path(),
+                id: checkout,
+                previous: &[],
+            }),
             executable: Path::new("/opt/angelos"),
         };
         let program = Path::new(PROGRAM);
         let first = ClaudeAdapter.start_session(request(), program)?;
-        assert!(ClaudeAdapter.start_session(request(), program).is_err());
+        let Err(error) = ClaudeAdapter.start_session(request(), program) else {
+            panic!("a second session opened for the same profile");
+        };
+        assert!(matches!(
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<crate::i18n::UiError>()),
+            Some(crate::i18n::UiError::Message {
+                key: "profileSessionLocked",
+                ..
+            })
+        ));
         drop(first);
         // A parallel test's fork can hold the released lock until its exec.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
