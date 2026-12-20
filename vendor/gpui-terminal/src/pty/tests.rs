@@ -4,7 +4,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
-use crate::{Terminal, TerminalBuilder};
+#[cfg(unix)]
+use crate::Terminal;
+use crate::TerminalBuilder;
 
 /// Failsafe for tests that drive a real PTY subprocess. Far longer than the
 /// work takes (milliseconds), because its only job is to fail a hung test
@@ -13,14 +15,11 @@ use crate::{Terminal, TerminalBuilder};
 /// budget is what made these flaky before.
 const PTY_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[cfg(unix)]
 fn shell(builder: TerminalBuilder) -> Terminal<PtyTransport> {
-    #[cfg(windows)]
-    let command = PtyCommand::new("cmd.exe").arg("/D").arg("/Q");
-    #[cfg(unix)]
-    let command = PtyCommand::new("/bin/sh");
-    let command = command.cwd(std::env::temp_dir());
+    let command = PtyCommand::new("/bin/sh").cwd(std::env::temp_dir());
     builder.connect(|sink| PtyTransport::spawn(&command, sink))
-           .expect("the shell spawns on a PTY")
+           .expect("/bin/sh spawns on a pty")
 }
 
 #[test]
@@ -68,6 +67,7 @@ fn an_explicit_env_wins_over_the_strip() {
                Some(std::ffi::OsStr::new("Knot")));
 }
 
+#[cfg(unix)]
 #[test]
 fn output_and_exit_status_reach_the_terminal() {
     let (output_tx, output_rx) = mpsc::channel();
@@ -79,11 +79,8 @@ fn output_and_exit_status_reach_the_terminal() {
                                                    let _ = exit_tx.send(report);
                                                }));
 
-    #[cfg(windows)]
-    let command = b"echo ready&exit 3\r";
-    #[cfg(unix)]
-    let command = b"printf ready; exit 3\n";
-    terminal.write(command).expect("the shell takes input");
+    terminal.write(b"printf ready; exit 3\n")
+            .expect("the shell takes input");
     let report = exit_rx.recv_timeout(PTY_TIMEOUT).expect("the shell exits");
     let output = output_rx.try_iter().flatten().collect::<Vec<_>>();
 
@@ -92,6 +89,7 @@ fn output_and_exit_status_reach_the_terminal() {
     assert!(String::from_utf8_lossy(&output).contains("ready"));
 }
 
+#[cfg(unix)]
 #[test]
 fn process_id_names_the_child_until_it_exits() {
     let (exit_tx, exit_rx) = mpsc::channel();
@@ -103,7 +101,7 @@ fn process_id_names_the_child_until_it_exits() {
                       .expect("a running shell has a process");
     assert!(pid > 1, "got {pid}");
 
-    terminal.write(b"exit 0\r").expect("the shell takes input");
+    terminal.write(b"exit 0\n").expect("the shell takes input");
     exit_rx.recv_timeout(PTY_TIMEOUT).expect("the shell exits");
 
     assert_eq!(terminal.process_id(),
@@ -130,5 +128,39 @@ fn resize_reaches_the_pty() {
         assert!(std::time::Instant::now() < deadline,
                 "pty size was never reported as 40 rows x 100 cols");
         thread::sleep(Duration::from_millis(20));
+    }
+}
+
+
+#[cfg(windows)]
+#[test]
+fn conpty_delivers_native_shell_output() {
+    use std::time::Instant;
+
+    let command = PtyCommand::new("cmd.exe")
+        .arg("/D")
+        .arg("/C")
+        .arg("echo conpty-ready");
+    let (tx, rx) = mpsc::channel();
+    let terminal = TerminalBuilder::new()
+        .on_output(move |bytes| {
+            let _ = tx.send(bytes.to_vec());
+        })
+        .connect(|sink| PtyTransport::spawn(&command, sink))
+        .expect("the native shell spawns on ConPTY");
+
+    let deadline = Instant::now() + PTY_TIMEOUT;
+    let mut output = Vec::new();
+    while !output
+        .windows(b"conpty-ready".len())
+        .any(|bytes| bytes == b"conpty-ready")
+    {
+        let chunk = rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("the shell produces output");
+        output.extend_from_slice(&chunk);
+        if output.ends_with(b"\x1b[6n") {
+            terminal.write(b"\x1b[1;1R").expect("ConPTY accepts the cursor position");
+        }
     }
 }

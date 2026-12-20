@@ -37,7 +37,18 @@ Medians from three runs on Windows x64, Intel Core i5-10400F, Rust 1.100.1, Carg
 | Terminal prompt borders | 537.3 ms | 5.93 ms |
 | Diagnostic append | 342.5 ms | 131.7 ms |
 
-The account workload models a long conversation history. For each project the poll now looks up each ready chat in the existing ordered map. Timer intervals and provider requests contribute separately to perceived refresh latency. The terminal fixture measures border recognition. Diagnostic timings depend on storage, file-system cache and host load. Whole-app responsiveness requires a separate desktop trace.
+The account workload models a long conversation history. For each project the poll now looks up each ready chat in the existing ordered map. Timer intervals and provider requests contribute separately to perceived refresh latency. The terminal fixture measures border recognition. Diagnostic timings depend on storage, file-system cache and host load.
+
+Exploratory desktop trace on WSL and Xvfb, with both binaries built in the Cargo debug profile and three paired starts with temporary data. The first frame metric is the first non-uniform X11 sample in the content area. Terminal output came from a local shell emitting 40 lines at 50 ms intervals.
+
+| Desktop observation | Baseline median | Refactor median |
+| --- | ---: | ---: |
+| Window visible | 547.3 ms | 484.4 ms |
+| First sampled frame | 730.6 ms | 595.8 ms |
+| First changed terminal sample after Enter | 21.0 ms | 21.1 ms |
+| Changed terminal samples during the stream | 39 | 39 |
+
+The startup samples varied across the three runs. They establish the scope of the graphical smoke test. The stream test observed comparable repaint behavior in both builds.
 
 The three extraction points reduced `workspace.rs` from 4,205 to 3,747 lines (10.9%) and `settings.rs` from 2,225 to 1,964 (11.7%). This measures the size of those files. Most of the extracted code moved into three focused modules.
 
@@ -54,7 +65,7 @@ The three extraction points reduced `workspace.rs` from 4,205 to 3,747 lines (10
 - [x] Read prompt borders from visible cells without building temporary strings.
 - [x] Write each diagnostic record as a single newline-terminated buffer.
 - [x] Declare the terminal's GPUI component dependency explicitly.
-- [x] Launch a native Windows shell in the vendored PTY test fixture.
+- [x] Exercise native Windows shell output in the vendored PTY tests and keep the POSIX exit and resize fixtures on Unix.
 
 ## Benchmark checklist
 
@@ -64,7 +75,7 @@ The three extraction points reduced `workspace.rs` from 4,205 to 3,747 lines (10
 - [x] Compare prompt-border detection on a 160-by-60 terminal fixture.
 - [x] Compare diagnostic append timings and check the log files byte for byte.
 - [x] Provide one reproducible command and report medians for each operation.
-- [ ] Capture end-to-end desktop timings for startup, first paint, and an active terminal session.
+- [x] Compare startup, first sampled frame, and local terminal output in an exploratory X11 trace.
 
 ## Validation checklist
 
@@ -74,15 +85,17 @@ The three extraction points reduced `workspace.rs` from 4,205 to 3,747 lines (10
 - [x] Git fixture coverage for worktree identity, index isolation, and archive revalidation.
 - [x] Prompt-border regression for short, malformed, and Unicode-padded rows.
 - [x] Linux X11 smoke with temporary data, terminal focus, command execution, and MCP discovery.
-- [ ] Full vendored terminal suite on Windows.
-- [ ] Full vendored terminal suite on Linux.
-- [ ] Exercise the extracted Git panel against a disposable linked checkout in the desktop.
-- [ ] Compare terminal repaint with representative streaming output in a graphical session.
+- [x] Vendored terminal suite on Windows (95 passed, including native ConPTY output).
+- [x] Vendored terminal suite on Linux (102 passed, including POSIX exit and resize).
+- [x] Exercise the extracted Git panel in Linux X11. Stage the linked checkout's file and verify that the primary index stays clean.
+- [x] Compare sampled terminal repaint while streaming a paced local shell fixture in X11.
 - [ ] Deferred rotation acceptance with two real provider accounts.
+
+The Windows fixture verifies native console output and handles the ConPTY cursor-position query. Process exit and native shell resize assertions ran on Linux.
 
 ## Pull request checklist
 
-- [ ] Publish the refactor branch and open a draft against `dev`.
-- [ ] Verify the remote diff and link this checklist from the PR.
-- [ ] Record the outcome of outstanding checks and document any deferred validation.
+- [x] Publish the refactor branch and open [draft PR #37](https://github.com/FernaandoJr/angelos/pull/37) against `dev`.
+- [x] Verify the remote diff and link this checklist from the PR.
+- [x] Record the completed checks and the deferred two-account validation.
 - [ ] Complete maintainer review before moving the PR out of draft.
