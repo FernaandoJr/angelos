@@ -62,12 +62,11 @@ fn read_events(path: &Path, records: &mut Vec<Event>) -> io::Result<()> {
     let mut reader = io::BufReader::new(fs::File::open(path)?);
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line)? > 0 {
-        if line.windows(4).any(|bytes| bytes == b"mcp.")
-            || line.windows(11).any(|bytes| bytes == b"delegation.")
+        if (line.windows(4).any(|bytes| bytes == b"mcp.")
+            || line.windows(11).any(|bytes| bytes == b"delegation."))
+            && let Ok(event) = serde_json::from_slice(&line)
         {
-            if let Ok(event) = serde_json::from_slice(&line) {
-                records.push(event);
-            }
+            records.push(event);
         }
         line.clear();
     }

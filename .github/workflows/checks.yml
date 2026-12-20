@@ -34,6 +34,6 @@ jobs:
       - name: Check formatting
         run: cargo fmt --package angelos -- --check
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets
+        run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run application tests
         run: cargo test --locked -- --test-threads=4

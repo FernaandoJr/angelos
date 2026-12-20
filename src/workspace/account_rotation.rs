@@ -12,12 +12,15 @@ impl Workspace {
             .iter()
             .flat_map(|state| &state.projects)
             .flat_map(|(project, session)| {
-                session.chats.iter().filter_map(move |(chat, binding)| {
-                    (binding.enabled
-                        && profile.is_none_or(|id| id == &binding.account)
-                        && self.project_agents.contains_key(chat))
-                    .then(|| (*project, *chat, binding.account.clone()))
-                })
+                session
+                    .chats
+                    .iter()
+                    .filter(move |&(chat, binding)| {
+                        binding.enabled
+                            && profile.is_none_or(|id| id == &binding.account)
+                            && self.project_agents.contains_key(chat)
+                    })
+                    .map(|(chat, binding)| (*project, *chat, binding.account.clone()))
             })
             .collect()
     }

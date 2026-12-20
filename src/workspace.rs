@@ -1202,12 +1202,11 @@ impl Workspace {
             .insert(self.selected_project, tab.clone());
         if let Tab::Terminal(id) = &tab
             && let Some(project) = self.selected_project
+            && let Some(state) = self.project_sessions.as_mut()
         {
-            if let Some(state) = self.project_sessions.as_mut() {
-                let session = state.projects.entry(project).or_default();
-                if session.tabs.iter().any(|tab| tab.id == *id) {
-                    session.active_tab = Some(*id);
-                }
+            let session = state.projects.entry(project).or_default();
+            if session.tabs.iter().any(|tab| tab.id == *id) {
+                session.active_tab = Some(*id);
             }
         }
         let terminal = self.main_terminal(&tab);

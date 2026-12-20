@@ -136,7 +136,7 @@ impl Workspace {
                 });
                 self.error = None;
             }
-            Err(error) => self.error = Some(error.into()),
+            Err(error) => self.error = Some(error),
         }
         cx.notify();
     }

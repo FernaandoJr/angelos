@@ -208,10 +208,10 @@ pub(crate) mod desktop {
                             break;
                         }
                         let Ok(stream) = stream else { break };
-                        if let Ok(evaluation) = read_request(&root, token, stream) {
-                            if send.unbounded_send(evaluation).is_err() {
-                                break;
-                            }
+                        if let Ok(evaluation) = read_request(&root, token, stream)
+                            && send.unbounded_send(evaluation).is_err()
+                        {
+                            break;
                         }
                     }
                 })?;

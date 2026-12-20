@@ -313,7 +313,8 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn set_pinned(account: &mut Account, pinned: bool) -> io::Result<()> {
+#[cfg(test)]
+fn set_pinned(account: &mut Account, pinned: bool) -> io::Result<()> {
     let mut updated = account.clone();
     updated.pinned = pinned;
     save_account(&updated)?;

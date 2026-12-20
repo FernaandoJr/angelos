@@ -409,11 +409,11 @@ fn apply(plan: &Plan, staging: &Path) -> io::Result<()> {
 
     let result = matching_version(&plan.executable, &plan.version)
         .and_then(|()| launch_updated(plan, staging));
-    if let Some(backup) = replacement {
-        if result.is_err() {
-            restore_backup(backup, &plan.executable)?;
-        }
-        // The temporary backup is removed on successful startup.
+    // The temporary backup is removed on successful startup.
+    if let Some(backup) = replacement
+        && result.is_err()
+    {
+        restore_backup(backup, &plan.executable)?;
     }
     result
 }

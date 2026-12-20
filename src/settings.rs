@@ -54,7 +54,9 @@ impl SettingsPage {
     }
 }
 
-const GROUPS: &[(&str, &[(SettingsPage, LucideIcon, &str)])] = &[
+type SettingsEntry = (SettingsPage, LucideIcon, &'static str);
+
+const GROUPS: &[(&str, &[SettingsEntry])] = &[
     (
         "agents",
         &[

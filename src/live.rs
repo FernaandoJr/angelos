@@ -448,21 +448,21 @@ impl LiveSession {
                             [("conversation", id.clone())],
                         ))
                     })?;
-                if let Some((cwd, _, previous_paths)) = checkout {
-                    if !thread_in_checkout(&response["thread"], cwd) {
-                        let old_cwd = response["thread"]["cwd"].as_str();
-                        if read_thread_id(&checkpoint)?.as_ref() == Some(&id)
-                            && previous_paths.iter().any(|path| {
-                                old_cwd.is_some_and(|old| same_recorded_path(old, path))
-                            })
-                        {
-                            relocate_thread = Some(id.clone());
-                        } else {
-                            return Err(crate::i18n::io_message(
-                                io::ErrorKind::Other,
-                                "codexConversationCheckoutUnavailable",
-                            ));
-                        }
+                if let Some((cwd, _, previous_paths)) = checkout
+                    && !thread_in_checkout(&response["thread"], cwd)
+                {
+                    let old_cwd = response["thread"]["cwd"].as_str();
+                    if read_thread_id(&checkpoint)?.as_ref() == Some(&id)
+                        && previous_paths
+                            .iter()
+                            .any(|path| old_cwd.is_some_and(|old| same_recorded_path(old, path)))
+                    {
+                        relocate_thread = Some(id.clone());
+                    } else {
+                        return Err(crate::i18n::io_message(
+                            io::ErrorKind::Other,
+                            "codexConversationCheckoutUnavailable",
+                        ));
                     }
                 }
                 Some(id)
