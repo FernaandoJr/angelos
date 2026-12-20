@@ -80,10 +80,9 @@ impl Workspace {
                     .background_spawn(async { adapter.detect().map_err(UiError::Provider) })
                     .await;
                 let _ = this.update_in(cx, |this, _, cx| {
-                    if this.provider_cli_requests.get(&id) != Some(&request) {
+                    if !finish_detection(&mut this.provider_cli_requests, &id, request) {
                         return;
                     }
-                    this.provider_cli_requests.remove(&id);
                     if this.provider_cli.get(&id) != Some(&found) {
                         this.provider_cli.insert(id, found);
                         cx.notify();
@@ -361,5 +360,38 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+fn finish_detection(
+    pending: &mut std::collections::HashMap<ProviderId, Uuid>,
+    provider: &ProviderId,
+    request: Uuid,
+) -> bool {
+    if pending.get(provider) != Some(&request) {
+        return false;
+    }
+    pending.remove(provider);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProviderId, Uuid, finish_detection};
+
+    #[test]
+    fn cli_detection_cannot_replace_a_finished_install_or_a_newer_detection() {
+        use std::collections::HashMap;
+        let provider = ProviderId::CODEX;
+        let old = Uuid::new_v4();
+        let mut pending = HashMap::from([(provider.clone(), old)]);
+        pending.remove(&provider);
+        assert!(!finish_detection(&mut pending, &provider, old));
+
+        let newer = Uuid::new_v4();
+        pending.insert(provider.clone(), newer);
+        assert!(!finish_detection(&mut pending, &provider, old));
+        assert!(finish_detection(&mut pending, &provider, newer));
+        assert!(!finish_detection(&mut pending, &provider, newer));
     }
 }

@@ -133,88 +133,38 @@ impl Workspace {
     pub(crate) fn update_input_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
         let language = Language::resolve(self.layout.language);
         gpui_kit::component::set_locale(language.code());
-        for (input, placeholder) in [
-            (&self.account_name, translate(language, "accountName", None)),
-            (
-                &self.local_profile_name,
-                translate(language, "profileName", None),
-            ),
-            (
-                &self.local_profile_email,
-                translate(language, "profileEmail", None),
-            ),
-            (
-                &self.rename_account_name,
-                translate(language, "accountName", None),
-            ),
-            (
-                &self.git_panel.commit_message,
-                translate(language, "gitCommitMessage", None),
-            ),
-            (
-                &self.clone_inputs[0],
-                translate(language, "repositoryUrl", None),
-            ),
-            (
-                &self.clone_inputs[1],
-                translate(language, "folderName", None),
-            ),
-            (
-                &self.project_preferences_inputs[0],
-                translate(language, "projectName", None),
-            ),
-            (&self.project_preferences_inputs[1], "HEAD".to_owned()),
-            (
-                &self.project_preferences_inputs[2],
-                translate(language, "angelosFolder", None),
-            ),
-            (
-                &self.project_preferences_inputs[3],
-                translate(language, "noPrefix", None),
-            ),
-            (&self.default_inputs[0], "HEAD".to_owned()),
-            (
-                &self.default_inputs[1],
-                translate(language, "angelosFolder", None),
-            ),
-            (
-                &self.default_inputs[2],
-                translate(language, "noPrefix", None),
-            ),
-            (
-                &self.worktree_branch,
-                translate(language, "newBranch", None),
-            ),
-            (
-                &self.worktree_name,
-                translate(language, "optionalWorkspaceName", None),
-            ),
-            (
-                &self.worktree_base,
-                translate(language, "baseBranchOrCommit", None),
-            ),
-            (&self.search, translate(language, "searchAgents", None)),
-            (
-                &self.history_search,
-                translate(language, "searchConversationOrProfile", None),
-            ),
-            (
-                &self.settings_search,
-                translate(language, "searchSettings", None),
-            ),
-            (
-                &self.terminal_find,
-                translate(language, "searchTerminal", None),
-            ),
-            (&self.snippet_name, translate(language, "snippetName", None)),
+        for (input, key) in [
+            (&self.account_name, "accountName"),
+            (&self.local_profile_name, "profileName"),
+            (&self.local_profile_email, "profileEmail"),
+            (&self.rename_account_name, "accountName"),
+            (&self.git_panel.commit_message, "gitCommitMessage"),
+            (&self.clone_inputs[0], "repositoryUrl"),
+            (&self.clone_inputs[1], "folderName"),
+            (&self.project_preferences_inputs[0], "projectName"),
+            (&self.project_preferences_inputs[2], "angelosFolder"),
+            (&self.project_preferences_inputs[3], "noPrefix"),
+            (&self.default_inputs[1], "angelosFolder"),
+            (&self.default_inputs[2], "noPrefix"),
+            (&self.worktree_branch, "newBranch"),
+            (&self.worktree_name, "optionalWorkspaceName"),
+            (&self.worktree_base, "baseBranchOrCommit"),
+            (&self.search, "searchAgents"),
+            (&self.history_search, "searchConversationOrProfile"),
+            (&self.settings_search, "searchSettings"),
+            (&self.terminal_find, "searchTerminal"),
+            (&self.snippet_name, "snippetName"),
         ] {
             input.update(cx, |input, cx| {
-                input.set_placeholder(placeholder, window, cx)
+                input.set_placeholder(translate(language, key, None), window, cx)
             });
         }
         self.snippet_text.update(cx, |input, cx| {
             input.set_placeholder(translate(language, "commandOrPrompt", None), window, cx);
         });
+        for input in [&self.project_preferences_inputs[1], &self.default_inputs[0]] {
+            input.update(cx, |input, cx| input.set_placeholder("HEAD", window, cx));
+        }
     }
 
     pub(crate) fn language_menu(&self, button: Button, cx: &Context<Self>) -> impl IntoElement {

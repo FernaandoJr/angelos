@@ -4,31 +4,23 @@ impl Workspace {
     pub(super) fn local_profile_settings(&self, cx: &Context<Self>) -> Div {
         let language = Language::resolve(self.layout.language);
         section(crate::i18n::message!(language, "profile"))
-            .child(
-                setting_row(
-                    cx,
-                    crate::i18n::message!(language, "profileName"),
-                    crate::i18n::message!(language, "profileNameHelp"),
-                )
-                .child(
-                    div().w(rems(12.)).child(
-                        Input::new(&self.local_profile_name)
-                            .aria_label(crate::i18n::message!(language, "profileName")),
+            .children(
+                [
+                    (&self.local_profile_name, "profileName", "profileNameHelp"),
+                    (
+                        &self.local_profile_email,
+                        "profileEmail",
+                        "profileEmailHelp",
                     ),
-                ),
-            )
-            .child(
-                setting_row(
-                    cx,
-                    crate::i18n::message!(language, "profileEmail"),
-                    crate::i18n::message!(language, "profileEmailHelp"),
-                )
-                .child(
-                    div().w(rems(12.)).child(
-                        Input::new(&self.local_profile_email)
-                            .aria_label(crate::i18n::message!(language, "profileEmail")),
-                    ),
-                ),
+                ]
+                .map(|(input, title, help)| {
+                    let title = translate(language, title, None);
+                    setting_row(cx, title.clone(), translate(language, help, None)).child(
+                        div()
+                            .w(rems(12.))
+                            .child(Input::new(input).aria_label(title)),
+                    )
+                }),
             )
             .child(
                 setting_row(

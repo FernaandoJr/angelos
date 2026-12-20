@@ -240,6 +240,7 @@ impl Workspace {
             .child(
                 field().label(message!(language, "accountName")).child(
                     Input::new(&self.account_name)
+                        .disabled(self.saving_account)
                         .aria_label(crate::i18n::message!(language, "accountName")),
                 ),
             )

@@ -484,6 +484,7 @@ impl Workspace {
                             .child(
                                 div().w(crate::theme::ui_rem(180.)).min_w_0().child(
                                     Input::new(&self.rename_account_name)
+                                        .disabled(self.saving_account)
                                         .aria_label(crate::i18n::message!(language, "accountName"))
                                         .small(),
                                 ),
@@ -491,6 +492,7 @@ impl Workspace {
                             .child(
                                 control("save-provider-account-name", message!(language, "save"))
                                     .primary()
+                                    .disabled(self.saving_account)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.save_account_name(&id, window, cx)
                                     })),

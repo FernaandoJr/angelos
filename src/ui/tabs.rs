@@ -48,8 +48,14 @@ impl Workspace {
                 let selected = self.active.as_ref() == Some(tab);
                 let select = tab.clone();
                 let close = tab.clone();
-                let name =
-                    SharedString::from(name.split_whitespace().collect::<Vec<_>>().join(" "));
+                let mut title = String::with_capacity(name.len());
+                for word in name.split_whitespace() {
+                    if !title.is_empty() {
+                        title.push(' ');
+                    }
+                    title.push_str(word);
+                }
+                let name = SharedString::from(title);
                 let run = TextRun {
                     len: name.len(),
                     font: font.clone(),
