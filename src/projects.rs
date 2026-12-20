@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -524,6 +525,7 @@ impl Project {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn archive_preview(&self, data: &Path, path: &Path) -> io::Result<ManagedCheckout> {
         let path = path.canonicalize()?;
         let mut record = self.managed_checkout_at(data, &path)?
@@ -549,34 +551,28 @@ impl Project {
     pub(crate) fn archive_candidates(&self, data: &Path) -> io::Result<Vec<ArchiveCandidate>> {
         // Only the final archive needs an exclusive lock during Git operations.
         let idle = ActivityGuard::exclusive(self.open_activity_lock(data)?).is_ok();
-        self.visible_checkouts(data).map(|rows| {
-            rows.into_iter()
-                .enumerate()
-                .map(|(index, row)| {
-                    let title = row
-                        .name
-                        .or_else(|| {
-                            row.branch
-                                .map(|branch| branch.trim_start_matches("refs/heads/").to_owned())
-                        })
-                        .unwrap_or_else(|| "HEAD".into());
-                    let result = if index == 0 {
-                        Err(crate::i18n::io_message(io::ErrorKind::Other, "primaryCheckoutPreserved"))
-                    } else if !idle {
-                        Err(crate::i18n::io_message(io::ErrorKind::Other, "projectActivityInProgress"))
-                    } else {
-                        self.archive_preview(data, &row.path)
-                    };
-                    ArchiveCandidate {
-                        title,
-                        path: row.path,
-                        status: match result {
-                            Ok(preview) => ArchiveStatus::Ready(preview),
-                            Err(error) => ArchiveStatus::Blocked(error.into()),
-                        },
-                    }
-                })
-                .collect()
+        let repo = self.repository()?;
+        self.map_visible_checkouts(data, repo.checkouts()?, |row, managed| {
+            let result = match managed {
+                None => Err(crate::i18n::io_message(io::ErrorKind::Other, "primaryCheckoutPreserved")),
+                Some(_) if !idle => Err(crate::i18n::io_message(io::ErrorKind::Other, "projectActivityInProgress")),
+                Some(record) => record.and_then(|record| {
+                    Self::verify_archive_target(&repo, &row, record)?.verify_clean_for_archive()?;
+                    let mut preview = record.clone();
+                    preview.head = row.head.clone();
+                    Ok(preview)
+                }),
+            };
+            ArchiveCandidate {
+                title: row.name.or_else(|| {
+                    row.branch.map(|branch| branch.trim_start_matches("refs/heads/").to_owned())
+                }).unwrap_or_else(|| "HEAD".into()),
+                path: row.path,
+                status: match result {
+                    Ok(preview) => ArchiveStatus::Ready(preview),
+                    Err(error) => ArchiveStatus::Blocked(error.into()),
+                },
+            }
         })
     }
 
@@ -606,6 +602,15 @@ impl Project {
                     .is_ok_and(|path| path == record.path)
             })
             .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "linkedCheckoutUnavailable"))?;
+        let link = Self::verify_archive_target(&repo, &row, record)?;
+        Ok((repo, row, link))
+    }
+
+    fn verify_archive_target(
+        repo: &Repository,
+        row: &Checkout,
+        record: &ManagedCheckout,
+    ) -> io::Result<Repository> {
         if row.bare
             || row.locked
             || row.prunable
@@ -622,7 +627,7 @@ impl Project {
         {
             return Err(crate::i18n::io_message(io::ErrorKind::Other, "checkoutIdentityChanged"));
         }
-        Ok((repo, row, link))
+        Ok(link)
     }
 
     pub(crate) fn archive_checkout(
@@ -817,28 +822,42 @@ impl Project {
     }
 
     pub(crate) fn visible_checkouts(&self, data: &Path) -> io::Result<Vec<Checkout>> {
-        self.filter_checkouts(data, self.checkouts()?)
+        self.map_visible_checkouts(data, self.checkouts()?, |row, _| row)
     }
 
-    fn filter_checkouts(&self, data: &Path, mut rows: Vec<Checkout>) -> io::Result<Vec<Checkout>> {
+    // The primary row has no classification. A linked row carries its managed
+    // record or the reason it could not be resolved for archive preview.
+    fn map_visible_checkouts<T>(
+        &self,
+        data: &Path,
+        rows: Vec<Checkout>,
+        mut map: impl FnMut(Checkout, Option<io::Result<&ManagedCheckout>>) -> T,
+    ) -> io::Result<Vec<T>> {
         let records = self.managed_checkouts(data)?;
-        let linked = rows.split_off(1);
-        for mut row in linked {
-            let canonical = row.path.canonicalize().ok();
-            let managed = records.iter().find(|record| {
-                record.phase == CheckoutPhase::Ready && canonical.as_ref() == Some(&record.path)
-            });
-            let imported = canonical
-                .as_ref()
-                .is_some_and(|path| self.imported_checkouts.contains(path));
+        let mut ready = HashMap::new();
+        for record in records.iter().filter(|record| record.phase == CheckoutPhase::Ready) {
+            ready.entry(record.path.as_path()).or_insert(record);
+        }
+        let mut visible = Vec::with_capacity(rows.len());
+        let mut rows = rows.into_iter();
+        if let Some(primary) = rows.next() {
+            visible.push(map(primary, None));
+        }
+        for mut row in rows {
+            let canonical = row.path.canonicalize();
+            let managed = canonical.as_deref().ok().and_then(|path| ready.get(path).copied());
+            let imported = canonical.as_ref().is_ok_and(|path| self.imported_checkouts.contains(path));
             if !self.preferences.hide_external.unwrap_or(false) || managed.is_some() || imported {
                 row.managed = managed.is_some();
                 row.imported = imported;
-                row.name = managed.and_then(|managed| managed.name.clone());
-                rows.push(row);
+                row.name = managed.and_then(|record| record.name.clone());
+                let record = canonical.and_then(|_| managed.ok_or_else(|| {
+                    crate::i18n::io_message(io::ErrorKind::Other, "checkoutNotManaged")
+                }));
+                visible.push(map(row, Some(record)));
             }
         }
-        Ok(rows)
+        Ok(visible)
     }
 
     pub(crate) fn apply_reviewed_change(

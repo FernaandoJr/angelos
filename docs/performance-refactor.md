@@ -126,3 +126,21 @@ Rust Skills applied: `perf-profile-first`, `perf-black-box-bench`, and `perf-ite
 
 - [x] Run and record the optimized-profile comparison.
 - [x] Verify the locked app suites on Windows (159 passed, 13 ignored) and Linux under WSL (160 passed, 12 ignored). Run the ignored benchmark separately in release mode on Windows.
+
+## Batch archive preview
+
+Baseline: `d17b355`. The batch dialog and background archive counter both use `Project::archive_candidates`. The previous path read the worktree list and managed catalog to determine visibility, then rediscovered the primary repository and reread both lists for each eligible linked checkout. The preview now joins one Git worktree listing with one catalog read and canonicalizes each worktree path once for that join. Each eligible link still gets its own identity and cleanliness checks.
+
+The final archive takes the same exclusive locks and reloads the managed record and Git state for each selected worktree. It verifies the path, branch, repository identity, reviewed HEAD, and clean working tree before removal.
+
+Reproduce with `cargo test --locked --bin angelos benchmark_archive_preview -- --ignored --nocapture`. The fixture uses 24 real, clean managed worktrees in a temporary repository. The timer excludes fixture creation and one warm-up preview. To compare with the baseline, apply only the benchmark test to the baseline checkout. The command measures the advisory count through the same preview path used by the dialog.
+
+Rust Skills applied: `perf-profile-first` for the before/after fixture, `perf-entry-api` to keep the first matching managed record in the index, and `own-borrow-over-clone` to borrow from the catalog until an owned preview record is needed.
+
+Windows x64, Intel Core i5-10400F, Rust 1.100.1, Cargo test profile. Median over three runs: **11.48 s → 5.46 s** (2.10× faster, 52.5% less time). Each timed call now reads the managed catalog once and runs one primary-repository worktree listing. The previous code did each 25 times for this fixture. The elapsed result includes the remaining per-worktree Git checks.
+
+- [x] Record the baseline using three timed previews.
+- [x] Reuse a single managed catalog and Git worktree listing per preview.
+- [x] Preserve the confirmation path and its fresh checks.
+- [x] Record the optimized timing using the same fixture and build profile.
+- [x] Run the locked test suites on Windows (159 passed, 14 ignored) and Linux under WSL (160 passed, 13 ignored). The batch regression verifies that the primary checkout, an external worktree, and a managed worktree changed after review are preserved while a clean managed worktree is archived.

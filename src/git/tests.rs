@@ -90,6 +90,26 @@ fn archived_branch_requires_merge_and_can_be_restored_after_removal() -> io::Res
     Ok(())
 }
 
+#[test]
+#[ignore = "timing comparison using real Git worktrees"]
+fn benchmark_archive_preview() -> io::Result<()> {
+    use std::time::Instant;
+
+    let fixture = tempfile::tempdir()?;
+    let data = fixture.path().join("data");
+    let project = fixture_project(fixture.path())?;
+    for index in 0..24 {
+        project.create_checkout_in(&data, &format!("preview-{index}"), Some("HEAD"), None)?;
+    }
+    assert_eq!(project.archive_count(&data)?, 24);
+    for _ in 0..3 {
+        let start = Instant::now();
+        assert_eq!(project.archive_count(&data)?, 24);
+        println!("24 managed worktrees: {:?}", start.elapsed());
+    }
+    Ok(())
+}
+
 fn fixture_project(root: &Path) -> io::Result<crate::projects::Project> {
     let repo = root.join("repository");
     std::fs::create_dir(&repo)?;
@@ -500,7 +520,19 @@ fn batch_archive_revalidates_each_workspace_after_review() -> io::Result<()> {
     let project = crate::projects::register_in(&data, &repo)?;
     project.create_checkout_in(&data, "keep", Some("HEAD"), Some("keep"))?;
     project.create_checkout_in(&data, "archive", Some("HEAD"), Some("archive"))?;
+    let external = root.join("external");
+    run(
+        &repo,
+        &[OsStr::new("worktree"), OsStr::new("add"), OsStr::new("--detach"), external.as_os_str()],
+    )?;
     let mut rows = project.archive_candidates(&data)?;
+    assert_eq!(rows.len(), 4);
+    assert!(matches!(rows[0].status, ArchiveStatus::Blocked(_)));
+    let external = external.canonicalize()?;
+    assert!(rows.iter().any(|row| {
+        row.path.canonicalize().is_ok_and(|path| path == external)
+            && matches!(row.status, ArchiveStatus::Blocked(_))
+    }));
     assert_eq!(
         rows.iter()
             .filter(|row| matches!(row.status, ArchiveStatus::Ready(_)))
@@ -526,6 +558,7 @@ fn batch_archive_revalidates_each_workspace_after_review() -> io::Result<()> {
             .any(|row| row.title == "keep" && matches!(row.status, ArchiveStatus::Blocked(_)))
     );
     assert_eq!(std::fs::read_to_string(keep.join("late.txt"))?, "keep");
+    assert!(external.is_dir());
     assert_eq!(project.recovery_list(&data)?.len(), 1);
     Ok(())
 }
