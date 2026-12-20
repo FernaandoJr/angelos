@@ -575,3 +575,98 @@ fn theme_tools_stage_a_validated_draft_without_touching_workspace_settings()
     assert!(child.wait()?.success());
     Ok(())
 }
+
+#[test]
+fn get_usage_refreshes_rotation_threshold_and_waits_for_desktop_evaluation()
+    -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = tempfile::tempdir()?;
+    let (variable, app_dir) = if cfg!(windows) { ("LOCALAPPDATA", "Angelos") } else { ("XDG_DATA_HOME", "angelos") };
+    let data = fixture.path().join(app_dir);
+    let accounts = data.join("accounts");
+    let home = accounts.join("source");
+    fs::create_dir_all(&home)?;
+    fs::write(home.join("account.json"), json!({
+        "name":"Source", "home":home, "provider":"codex"
+    }).to_string())?;
+    fs::write(accounts.join("workspace.json"), json!({
+        "account_rotation":{"codex":{"enabled":true, "queue":["source","reserve"], "remaining":25}}
+    }).to_string())?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let snapshot = move |used| json!({
+        "primary":{"usedPercent":used,"windowDurationMins":300,"resetsAt":now+3600}
+    });
+    let cache = home.join("angelos-rate-limits.json");
+    fs::write(&cache, json!({"observed_at":now,"pair":snapshot(74)}).to_string())?;
+
+    let provider = TcpListener::bind(("127.0.0.1", 0))?;
+    let desktop = TcpListener::bind(("127.0.0.1", 0))?;
+    let desktop_token = uuid::Uuid::new_v4();
+    let token_path = home.join("token");
+    fs::write(&token_path, "fixture")?;
+    fs::write(home.join("active-thread"), "current")?;
+    fs::write(home.join("angelos-live.json"), json!({
+        "address":format!("ws://{}",provider.local_addr()?), "token_file":token_path
+    }).to_string())?;
+    fs::write(data.join("account-rotation-endpoint.json"), json!({
+        "address":desktop.local_addr()?.to_string(), "token":desktop_token
+    }).to_string())?;
+
+    let provider_worker = std::thread::spawn(move || {
+        let (stream, _) = provider.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        loop {
+            let request: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "account/rateLimits/read" => json!({"rateLimits":snapshot(75)}),
+                method => panic!("unexpected provider request: {method}"),
+            };
+            ws.send(tungstenite::Message::Text(json!({"id":request["id"],"result":result}).to_string().into())).unwrap();
+            if request["method"] == "account/rateLimits/read" { break; }
+        }
+    });
+    let desktop_worker = std::thread::spawn(move || {
+        let (mut stream, _) = desktop.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["account"], "source");
+        assert_eq!(request["token"], desktop_token.to_string());
+        let saved: Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+        assert_eq!(saved["pair"]["primary"]["usedPercent"], 75);
+        writeln!(stream, "{}", json!({"chats":[{"status":"waiting_for_turn"}]})).unwrap();
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(variable, fixture.path()).env("ANGELOS_AGENT", &home).env_remove("ANGELOS_PROJECT_CHAT")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for (refresh, remaining) in [(false, 26), (true, 25)] {
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"get_usage","arguments":{"scope":"self","refresh":refresh}
+        }}))?;
+        let mut line = String::new();
+        output.read_line(&mut line)?;
+        let packet: Value = serde_json::from_str(&line)?;
+        let result = &packet["result"];
+        assert!(result.get("isError").is_none(), "{result}");
+        let report: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(report["profiles"][0]["limits"]["groups"][0]["windows"][0]["remaining_percent"], remaining);
+        if refresh {
+            assert_eq!(report["rotation"][0]["evaluation"]["chats"][0]["status"], "waiting_for_turn");
+        } else {
+            assert!(report.get("rotation").is_none());
+        }
+    }
+    drop(input);
+    assert!(child.wait()?.success());
+    provider_worker.join().unwrap();
+    desktop_worker.join().unwrap();
+    Ok(())
+}
