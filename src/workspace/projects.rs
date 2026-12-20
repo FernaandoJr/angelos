@@ -238,10 +238,10 @@ impl Workspace {
                 );
             self.layout.selected_checkout = Some(checkout.clone());
             self.git_panel.preview = None;
+            self.git_panel.diff_file = None;
             if self.git_panel.open {
                 self.refresh_git_preview(project.clone(), checkout, None, window, cx);
             }
-            self.git_panel.diff_file = None;
             self.terminal_find_target = None;
             self.terminal_match = None;
         }
