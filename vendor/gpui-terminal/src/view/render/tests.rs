@@ -1,10 +1,41 @@
 //! A cell's colours: inverse, the cursor and the selection.
 
-use super::{cell_colors, glyph_fit_scale};
+use super::{cell_colors, glyph_fit_scale, is_prompt_border};
 use crate::TerminalPalette;
 
 const FG: u32 = 0x111111;
 const BG: u32 = 0xEEEEEE;
+
+#[test]
+#[ignore = "timing benchmark of terminal row preparation"]
+fn benchmark_terminal_row_preparation() {
+    use std::{hint::black_box, time::Instant};
+    use crate::{Grid, GridSize, TerminalStyle};
+    use gpui_kit::px;
+
+    let mut grid = Grid::new(GridSize { columns: 160, rows: 60 });
+    for _ in 0..58 {
+        grid.feed(b"\x1b[34;47minfo\x1b[0m continued \x1b[33;47mwarning\x1b[0m working tree updated -- local fixture\r\n");
+    }
+    let mut style = TerminalStyle::new("monospace", px(13.));
+    style.ensure_text_contrast = true;
+    for _ in 0..3 {
+        let started = Instant::now();
+        for _ in 0..400 {
+            black_box(super::rows(black_box(&grid), true, &style.palette, None, None, None, &style));
+        }
+        println!("400 terminal frames of spans: {:?}", started.elapsed());
+    }
+}
+
+#[test]
+fn prompt_border_accepts_only_eight_or_more_contiguous_rule_cells() {
+    assert!(is_prompt_border(" \t─────────\u{2003} ".chars()));
+    assert!(is_prompt_border("────────".chars()));
+    for row in ["", "       ", "─────── ", "────────x", "──────── ─"] {
+        assert!(!is_prompt_border(row.chars()), "{row:?}");
+    }
+}
 
 #[test]
 fn a_one_cell_glyph_keeps_its_font_size() {

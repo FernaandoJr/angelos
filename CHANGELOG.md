@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## v0.9.0
+
+Angelos 0.9.0 speeds up local conversation history and batch archive previews, and makes desktop navigation saves more responsive.
+
+### Improved
+
+- Reuse conversation metadata when refreshing large Codex histories. On Windows, the benchmark for 50,000 rollout files fell from 6.57 s to 3.02 s on the initial scan and 361 ms on a refresh with a populated index.
+- Prepare batch archive previews with fewer Git subprocesses. Confirmation still revalidates each worktree before removal and preserves branches and conversation history.
+- Move routine navigation saves off the desktop thread and reduce copying when staging tab changes.
+- Wake idle usage polling on demand and refresh up to four profiles concurrently.
+
+### Fixed
+
+- Coordinate quota snapshot writes across processes and report unreadable snapshots.
+- Keep the MCP server responsive to subsequent requests after rejecting an oversized input line.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
 ## v0.8.0
 
 ### Added

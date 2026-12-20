@@ -433,7 +433,7 @@ impl Render for ThemeBrief {
         let can_send = selected.is_some() && valid_brief(&self.brief.read(cx).value());
         let account_label = selected.map_or_else(
             || t(language, "themeAiAgent"),
-            |account| account.name.clone().into(),
+            |account| account.name.clone(),
         );
         let owner = cx.weak_entity();
         let agent_owner = owner.clone();

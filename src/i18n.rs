@@ -305,6 +305,18 @@ pub(crate) fn io_message(kind: std::io::ErrorKind, key: &'static str) -> std::io
     std::io::Error::new(kind, UiError::message(key))
 }
 
+pub(crate) fn fold_search(text: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.nfd()
+        .filter(|character| !is_combining_mark(*character))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};

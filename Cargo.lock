@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "angelos"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "dunce",
@@ -284,6 +284,7 @@ dependencies = [
  "fontdb 0.23.0",
  "futures-channel",
  "futures-core",
+ "futures-util",
  "gpui-icons",
  "gpui-kit",
  "gpui-pre-reqwest",
@@ -291,7 +292,9 @@ dependencies = [
  "icu_decimal",
  "icu_locale_core",
  "image",
+ "memchr",
  "raw-window-handle",
+ "rayon",
  "rustix",
  "semver",
  "serde",

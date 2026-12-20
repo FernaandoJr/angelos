@@ -1,34 +1,33 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
-mod accounts;
 mod account_rotation;
+mod accounts;
 mod app_icon;
-mod automatic_window;
-mod local_profile;
 mod assets;
-mod chat;
+mod automatic_window;
+mod custom_themes;
 mod delegations;
 mod diagnostics;
 mod git;
-mod live;
 mod i18n;
+mod live;
+mod local_profile;
 mod mcp;
 mod platform;
-mod provider;
 mod project_dialog;
 mod project_identity;
 mod project_sessions;
 mod projects;
+mod provider;
 mod settings;
 mod theme;
-mod custom_themes;
-mod theme_editor;
 mod theme_ai;
 mod theme_ai_ui;
-mod ui;
-mod updates;
+mod theme_editor;
 #[cfg(windows)]
 mod tray;
+mod ui;
+mod updates;
 mod usage;
 mod usage_ui;
 mod welcome;
@@ -94,8 +93,10 @@ fn attach_agent_console() {
 
     // Keep redirected output intact. A GUI process launched from Explorer
     // has no parent console to attach to.
+    // SAFETY: STD_OUTPUT_HANDLE is a valid selector. The returned handle is borrowed.
     let stdout = unsafe { GetStdHandle(STD_OUTPUT_HANDLE) };
     if stdout.is_null() || stdout == INVALID_HANDLE_VALUE {
+        // SAFETY: ATTACH_PARENT_PROCESS is the documented parent-process selector.
         unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
 }
@@ -154,6 +155,21 @@ fn run_desktop(
             if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("Angelos");
                 let workspace = Workspace::new(homes, window, cx);
+                let navigation_writes = workspace.read(cx).navigation_writes();
+                cx.on_app_quit(move |cx| {
+                    let writes = navigation_writes.clone();
+                    cx.background_executor().spawn(async move {
+                        if let Err(error) = writes.flush() {
+                            diagnostics::event(
+                                "workspace.navigation.quit_save_failed",
+                                serde_json::json!({
+                                    "kind": format!("{:?}", error.kind()),
+                                }),
+                            );
+                        }
+                    })
+                })
+                .detach();
                 workspace.update(cx, |workspace, _| {
                     workspace.update_restart_args = launch_args
                 });

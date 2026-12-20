@@ -56,7 +56,10 @@ pub(super) fn configure(
         // Recover by recognizing the current executable and exact arguments.
         let owned = matches(&desired) || previous.as_ref().is_some_and(matches);
         if !owned {
-            return Err(crate::i18n::io_message(io::ErrorKind::AlreadyExists, "renameConflictingMcpConfiguration"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::AlreadyExists,
+                "renameConflictingMcpConfiguration",
+            ));
         }
         if previous.as_ref() == Some(&desired) && matches(&desired) {
             return Ok(());

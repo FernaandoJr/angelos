@@ -1,4 +1,10 @@
-use super::*;
+#[cfg(test)]
+use super::delivery::QueueTicket;
+use super::{
+    delivery::{queue_directory, queue_head},
+    profile_usage::account_identity,
+    *,
+};
 
 impl LiveSession {
     pub(super) fn verify_resume(rpc: &mut Rpc<'_>, thread: &str, cwd: &Path) -> io::Result<()> {
@@ -22,7 +28,11 @@ impl LiveSession {
 
     fn idle_binding(&self) -> io::Result<Option<fs::File>> {
         let binding = self.endpoint.binding_lock()?;
-        let busy = self.relay_state.quota_fallback.turn_pending.load(Ordering::Acquire)
+        let busy = self
+            .relay_state
+            .quota_fallback
+            .turn_pending
+            .load(Ordering::Acquire)
             || self.turn_status() == TurnStatus::Working
             || has_delegation(&self.endpoint)?;
         Ok((!busy).then_some(binding))

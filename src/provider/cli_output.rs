@@ -76,7 +76,10 @@ fn capture_output(
                     input.read_to_end(&mut output)?;
                 }
                 if output.len() as u64 > MAX_OUTPUT {
-                    return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "cliOutputTooLarge"));
+                    return Err(crate::i18n::io_message(
+                        io::ErrorKind::InvalidData,
+                        "cliOutputTooLarge",
+                    ));
                 }
                 Ok((false, output))
             })();

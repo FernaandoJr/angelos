@@ -137,7 +137,7 @@ impl Workspace {
             .iter()
             .flat_map(|state| &state.projects)
         {
-            for (chat, binding) in &session.chats {
+            for (chat, binding) in session.chats() {
                 if &binding.account != id {
                     continue;
                 }
@@ -295,6 +295,7 @@ impl Workspace {
                     Some(_) => UsageRefresh::All,
                 });
                 self.usage_refreshing = true;
+                self.wake_usage_poll();
             }
             Err(error) => self.set_io_error(error),
         }

@@ -14,7 +14,12 @@ fn provider_capabilities_and_reasons_resolve_in_each_locale() {
                 if let Support::Unsupported(reason) = adapter.support(capability) {
                     let explanation = translate(language, reason, None);
                     assert_ne!(explanation, reason);
-                    assert!(adapter.unsupported(capability).localized(language).contains(&explanation));
+                    assert!(
+                        adapter
+                            .unsupported(capability)
+                            .localized(language)
+                            .contains(&explanation)
+                    );
                 }
             }
         }
@@ -68,12 +73,13 @@ pub(super) fn assert_capabilities_are_honest(adapter: &dyn ProviderAdapter) {
                 .login_command(Path::new("/x"), Path::new(adapter.executable()))
                 .is_ok(),
             Capability::ListConversations => adapter
-                .list_conversations(Path::new("/definitely/missing"), None)
+                .open_history(Path::new("/definitely/missing"))
                 .as_ref()
                 .map_or_else(|error| unavailable_in(error).is_none(), |_| true),
-            // Launch-time resume has no separate interface to probe.
-            Capability::ResumeConversation | Capability::McpTools => continue,
-            Capability::Activity => adapter.activity().is_some(),
+            // These capabilities are observed through a running agent session.
+            Capability::ResumeConversation | Capability::McpTools | Capability::Activity => {
+                continue;
+            }
             Capability::Usage => adapter.usage().is_some(),
             Capability::AutomaticUsageWindow => adapter.automatic_window().is_some(),
             Capability::Delegation => adapter.delegation().is_some(),
