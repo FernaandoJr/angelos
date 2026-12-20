@@ -27,6 +27,9 @@ pub(crate) struct LimitWindow {
 }
 
 impl LimitWindow {
+    pub(crate) fn remaining_percent(&self) -> f64 {
+        100.0 - self.precise_used_percent.unwrap_or(f64::from(self.used_percent)).clamp(0.0, 100.0)
+    }
     pub(crate) fn is_idle_estimate(&self, observed_at: u64) -> bool {
         self.used_percent == 0
             && self
@@ -125,6 +128,33 @@ impl Limits {
                 .windows()
                 .any(|window| window.resets_at.is_some_and(|reset| reset <= now))
     }
+
+    pub(crate) fn exhausted(&self, now: u64) -> bool {
+        self.observed_at > 0 && !self.stale(now) && self.windows().any(|window| {
+            window.resets_at.is_some_and(|reset| reset > now)
+                && window.precise_used_percent.unwrap_or(f64::from(window.used_percent)) >= 100.0
+        })
+    }
+}
+
+#[test]
+fn exhaustion_requires_a_fresh_snapshot_and_an_unexpired_window() {
+    let limits = |used_percent, resets_at, observed_at| Limits {
+        pair: LimitPair {
+            primary: Some(LimitWindow {
+                used_percent,
+                resets_at: Some(resets_at),
+                ..Default::default()
+            }),
+            secondary: None,
+        },
+        observed_at,
+        ..Default::default()
+    };
+    assert!(limits(100, 500, 200).exhausted(201));
+    assert!(!limits(99, 500, 200).exhausted(201));
+    assert!(!limits(100, 201, 200).exhausted(201));
+    assert!(!limits(100, 500, 200).exhausted(320));
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -183,6 +213,28 @@ pub(crate) fn read(home: &Path, thread: Option<&str>) -> ProfileUsage {
             .and_then(|id| read_file::<BTreeMap<String, TokenUsage>>(home, TOKEN_FILE)?.remove(id)),
         error: None,
     }
+}
+
+pub(crate) fn invalidate_limits(home: &Path) -> io::Result<()> {
+    match fs::remove_file(home.join(LIMIT_FILE)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+pub(crate) fn refresh_for_rotation(home: &Path, refresh: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    let snapshot = home.join(LIMIT_FILE);
+    let modified = || fs::metadata(&snapshot).and_then(|metadata| metadata.modified()).ok();
+    let before = modified();
+    let lock = fs::OpenOptions::new().write(true).create(true).truncate(false)
+        .open(home.join("angelos-rotation-refresh.lock"))?;
+    lock.lock()?;
+    if modified().is_some_and(|after| Some(after) != before)
+        && read(home, None).limits.is_some_and(|limits| !limits.stale(now()))
+    {
+        return Ok(());
+    }
+    refresh()
 }
 
 fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> Option<T> {

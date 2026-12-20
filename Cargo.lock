@@ -273,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "angelos"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "dunce",
@@ -282,6 +282,8 @@ dependencies = [
  "fluent-bundle",
  "fluent-syntax",
  "fontdb 0.23.0",
+ "futures-channel",
+ "futures-core",
  "gpui-icons",
  "gpui-kit",
  "gpui-pre-reqwest",
@@ -298,6 +300,7 @@ dependencies = [
  "sys-locale",
  "tar",
  "tempfile",
+ "toml 0.8.23",
  "tray-icon",
  "tungstenite",
  "unicode-normalization",

@@ -1,3 +1,5 @@
+mod account_rotation;
+
 use crate::i18n::{Language, message};
 use gpui_icons::LucideIcon;
 use gpui_kit::component::{
@@ -328,7 +330,7 @@ impl Workspace {
                         div().w(RAIL_WIDTH).h_full().flex_shrink_0().flex()
                             .items_center().justify_center()
                             .border_r_1().border_color(rgb(colors(cx).border))
-                            .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(16.))),
+                            .child(crate::app_icon::preview(crate::app_icon::selected(self.layout.app_icon), crate::theme::ui_rem(24.))),
                     )
                     .when(self.settings_page.is_none(), |bar| {
                         bar.when(!compact, |bar| {
@@ -669,9 +671,11 @@ impl Workspace {
             strikethrough: None,
         };
         let card_inset = spacing::SIDEBAR_INSET * 0.5;
+        let row_inset = card_inset * 0.5;
         let icon_size = rems(1.5);
-        let title_width = (crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.) - 115.)
-            - card_inset * 2.)
+        let title_width = (crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.) - 99.)
+            - card_inset * 2.
+            - row_inset * 2.)
             .to_pixels(window.rem_size())
             - (icon_size - rems(1.)).to_pixels(window.rem_size());
         let truncated = window
@@ -706,8 +710,7 @@ impl Workspace {
                         row.tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
                     })
                     .cursor_pointer()
-                    .min_h(rems(1.75))
-                    .px(spacing::SIDEBAR_INSET)
+                    .p(row_inset)
                     .text_sm()
                     .rounded(rems(0.625))
                     .child(
@@ -1024,10 +1027,18 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
-        let bound = self.project_sessions.as_ref()
+        let binding = self.project_sessions.as_ref()
             .and_then(|state| state.projects.get(&project))
-            .and_then(|session| session.chats.get(&chat))
-            .and_then(|binding| binding.worktree);
+            .and_then(|session| session.chats.get(&chat));
+        let bound = binding.and_then(|binding| binding.worktree);
+        let reserve = binding.and_then(|binding| binding.fallback_account.clone());
+        let rotation_disabled = binding.is_some_and(|binding| binding.rotation_disabled);
+        let codex = account.provider == ProviderId::CODEX;
+        let backups: Vec<_> = self.accounts.iter()
+            .filter(|candidate| account.provider == crate::provider::ProviderId::CODEX
+                && candidate.provider == account.provider && candidate.id != account.id)
+            .map(|candidate| (candidate.id.clone(), candidate.name.clone()))
+            .collect();
         let mut worktrees: Vec<_> = self.project_worktrees.get(&project).into_iter().flatten()
             .filter(|worktree| worktree.phase == crate::projects::CheckoutPhase::Ready)
             .map(|worktree| {
@@ -1053,6 +1064,8 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, window, cx| this.open_project_chat(project, chat, window, cx)))
             .suffix(move |_, cx| {
                 let worktrees = worktrees.clone();
+                let backups = backups.clone();
+                let reserve = reserve.clone();
                 let target = target.clone();
                 div().id(SharedString::from(format!("project-chat-worktree-menu-{chat}")))
                     .on_click(|_, _, cx| cx.stop_propagation())
@@ -1094,6 +1107,36 @@ impl Workspace {
                                             }))
                                         })
                                     }
+                                })
+                            };
+                            let menu = if !codex {
+                                menu
+                            } else {
+                                let backups = backups.clone();
+                                let reserve = reserve.clone();
+                                let fallback = target.clone();
+                                menu.submenu(message!(language, "projectChatFallbackMenu"), window, cx, move |menu, _, _| {
+                                    let disable = fallback.clone();
+                                    let inherit = fallback.clone();
+                                    let menu = menu.item(PopupMenuItem::new(message!(language, "rotationInherit"))
+                                        .checked(reserve.is_none() && !rotation_disabled)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = inherit.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, None, false, cx));
+                                        })).item(PopupMenuItem::new(message!(language, "projectChatFallbackOff"))
+                                        .checked(rotation_disabled)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = disable.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, None, true, cx));
+                                        }));
+                                    backups.iter().fold(menu, |menu, (id, name)| {
+                                        let fallback = fallback.clone();
+                                        let checked = reserve.as_ref() == Some(id);
+                                        let id = id.clone();
+                                        menu.item(PopupMenuItem::new(name.clone()).checked(checked)
+                                            .on_click(move |_, _, cx| {
+                                                let id = id.clone();
+                                                let _ = fallback.update(cx, |this, cx| this.set_project_chat_fallback(project, chat, Some(id), false, cx));
+                                            }))
+                                    })
                                 })
                             };
                             let hide = target.clone();
@@ -1856,6 +1899,9 @@ impl Workspace {
                         card.child(self.provider_accounts(&provider, &accounts, cx))
                     }),
             )
+            .when(provider == ProviderId::CODEX, |section| {
+                section.child(self.rotation_settings(&accounts, cx))
+            })
     }
 
     fn unavailable_provider_accounts(&self, cx: &App, accounts: &[&Account]) -> Div {
@@ -2055,11 +2101,15 @@ impl Workspace {
             let open = self.expanded_provider_account.as_ref() == Some(&account.id);
             let first = index == 0;
             let last = index + 1 == accounts.len();
-            let status = self.browser_logins.get(&account.id).map(|status| match status {
-                None => (message!(language, "waitingForSignIn"), colors(cx).muted),
-                Some(true) => (message!(language, "connected"), colors(cx).success),
-                Some(false) => (message!(language, "signInIncomplete"), colors(cx).error),
-            });
+            let status = if self.codex_sign_ins.contains_key(&account.id) {
+                Some((message!(language, "waitingForSignIn"), colors(cx).muted))
+            } else {
+                self.browser_logins.get(&account.id).map(|status| match status {
+                    None => (message!(language, "waitingForSignIn"), colors(cx).muted),
+                    Some(true) => (message!(language, "connected"), colors(cx).success),
+                    Some(false) => (message!(language, "signInIncomplete"), colors(cx).error),
+                })
+            };
             let id = account.id.clone();
             let email = self.usage.get(&id)
                 .and_then(|usage| usage.identity.as_ref())
@@ -2148,7 +2198,11 @@ impl Workspace {
         let language = Language::resolve(self.layout.language);
         let id = account.id.clone();
         div().flex().flex_col().gap_3()
-            .when(self.browser_logins.get(&id) == Some(&Some(false)), |panel| {
+            .when(account.provider == crate::provider::ProviderId::CODEX, |panel| {
+                panel.child(self.codex_sign_in_controls(account, cx))
+            })
+            .when(account.provider != crate::provider::ProviderId::CODEX
+                && self.browser_logins.get(&id) == Some(&Some(false)), |panel| {
                 let id = id.clone();
                 panel.child(
                     div().flex().child(
@@ -2174,8 +2228,57 @@ impl Workspace {
             })
     }
 
+    fn codex_sign_in_controls(&self, account: &Account, cx: &Context<Self>) -> Div {
+        use crate::workspace::CodexSignIn;
+
+        let language = Language::resolve(self.layout.language);
+        let id = account.id.clone();
+        if let Some(attempt) = self.codex_sign_ins.get(&id) {
+            let cancel_id = id.clone();
+            let panel = div().flex().flex_col().gap_2();
+            let panel = match attempt {
+                CodexSignIn::Confirm(replacement) => {
+                    let label = if replacement.changes_account() {
+                        message!(language, "codexSignInConfirmChange",
+                            previous = replacement.previous_email.as_deref().unwrap_or_default(),
+                            account = replacement.email.as_str())
+                    } else {
+                        message!(language, "codexSignInConfirm", account = replacement.email.as_str())
+                    };
+                    panel.child(div().text_sm().child(label))
+                        .child(control("apply-codex-sign-in", message!(language, "codexSignInApply"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.confirm_codex_sign_in(id.clone(), window, cx);
+                            })))
+                }
+                CodexSignIn::Browser { url, .. } => panel
+                    .child(div().text_sm().child(message!(language, "codexSignInAwaitBrowser")))
+                    .when_some(url.clone(), |panel, url| {
+                        panel.child(control("reopen-codex-browser-sign-in", message!(language, "codexSignInBrowser"))
+                            .on_click(move |_, _, cx| cx.open_url(&url)))
+                    }),
+                CodexSignIn::Applying => return panel.child(div().text_sm().child(message!(language, "codexSignInApplying"))),
+            };
+            return panel
+                .child(control("cancel-codex-sign-in", message!(language, "cancel"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.cancel_codex_sign_in(&cancel_id, cx))));
+        }
+        let identity = self.usage.get(&id).and_then(|usage| usage.identity.as_ref());
+        let signed_in = identity.is_some() || self.browser_logins.get(&id) == Some(&Some(true));
+        div().child(control("codex-browser-sign-in", if signed_in {
+                message!(language, "codexSignInAgain")
+            } else {
+                message!(language, "codexSignInBrowser")
+            }).on_click(cx.listener(move |this, _, window, cx| this.login(&id, window, cx))))
+    }
+
     fn confirm_provider_account_deletion(&mut self, id: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
         if self.agent(id).is_none() { return; }
+        if self.codex_sign_ins.contains_key(id) {
+            self.error = Some(crate::i18n::UiError::message("codexSignInInProgress"));
+            cx.notify();
+            return;
+        }
         self.error = None;
         let id = id.clone();
         let owner = cx.weak_entity();

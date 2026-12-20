@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod accounts;
+mod account_rotation;
 mod app_icon;
 mod automatic_window;
 mod local_profile;
