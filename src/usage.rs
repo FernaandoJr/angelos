@@ -384,32 +384,136 @@ pub(crate) fn save_tokens(home: &Path, id: &str, tokens: TokenUsage) -> io::Resu
 }
 
 pub(crate) fn seed_tokens(home: &Path, id: &str, rollout: &Path) -> io::Result<()> {
+    if let Some(snapshot) = latest_rollout_tokens(&read_rollout_tail(rollout)?) {
+        save_tokens(home, id, snapshot)?;
+    }
+    Ok(())
+}
+
+fn read_rollout_tail(rollout: &Path) -> io::Result<Vec<u8>> {
     let mut file = fs::File::open(rollout)?;
     let size = file.metadata()?.len();
     let offset = size.saturating_sub(512 * 1024);
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
     file.take(size - offset).read_to_end(&mut bytes)?;
-    let snapshot = bytes.rsplit(|byte| *byte == b'\n').find_map(|line| {
-        if !line.windows(11).any(|window| window == b"token_count") {
-            return None;
-        }
-        let entry: Value = serde_json::from_slice(line).ok()?;
-        if entry["type"] != "event_msg" || entry["payload"]["type"] != "token_count" {
-            return None;
-        }
-        serde_json::from_value::<TokenUsage>(entry["payload"]["info"].clone()).ok()
-    });
-    if let Some(snapshot) = snapshot {
-        save_tokens(home, id, snapshot)?;
+    Ok(bytes)
+}
+
+fn latest_rollout_tokens(bytes: &[u8]) -> Option<TokenUsage> {
+    let finder = memchr::memmem::Finder::new(b"token_count");
+    let mut end = bytes.len();
+    memchr::memrchr_iter(b'\n', bytes)
+        .map(|separator| separator + 1)
+        .chain(std::iter::once(0))
+        .find_map(|start| {
+            let line = &bytes[start..end];
+            end = start.saturating_sub(1);
+            finder.find(line)?;
+            decode_rollout_tokens(line)
+        })
+}
+
+fn decode_rollout_tokens(line: &[u8]) -> Option<TokenUsage> {
+    let entry: Value = serde_json::from_slice(line).ok()?;
+    if entry["type"] != "event_msg" || entry["payload"]["type"] != "token_count" {
+        return None;
     }
-    Ok(())
+    serde_json::from_value(entry["payload"]["info"].clone()).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn token_event(total_tokens: u64) -> String {
+        let counts = TokenCounts { total_tokens, ..TokenCounts::default() };
+        json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": TokenUsage {
+                    total: counts.clone(),
+                    last: counts,
+                    model_context_window: None,
+                },
+            },
+        }).to_string()
+    }
+
+    #[test]
+    fn seed_tokens_uses_the_last_valid_event_in_the_rollout_tail() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let rollout = fixture.path().join("rollout.jsonl");
+        let old = token_event(1);
+        let latest = token_event(23);
+        fs::write(&rollout, format!(
+            "{old}\n{latest}\r\n{{\"type\":\"other\",\"payload\":\"token_count\"}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":"
+        ))?;
+        seed_tokens(fixture.path(), "thread", &rollout)?;
+        assert_eq!(read(fixture.path(), Some("thread")).tokens.unwrap().total.total_tokens, 23);
+
+        fs::write(&rollout, format!("{old}\n{}", "x".repeat(512 * 1024)))?;
+        seed_tokens(fixture.path(), "thread", &rollout)?;
+        assert_eq!(read(fixture.path(), Some("thread")).tokens.unwrap().total.total_tokens, 23);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "comparative benchmark, run with --release --ignored --nocapture"]
+    fn benchmark_rollout_token_scan() -> io::Result<()> {
+        use std::{hint::black_box, time::Instant};
+
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("rollout.jsonl");
+        let output = "folder/file.rs regular output ".repeat(900);
+        let tool_event = json!({
+            "type": "response_item",
+            "payload": { "type": "function_call_output", "output": output },
+        }).to_string();
+        let tail = format!("{tool_event}\n").repeat(22);
+        let recent = token_event(23);
+        let original = |bytes: &[u8]| {
+            bytes.rsplit(|byte| *byte == b'\n').find_map(|line| {
+                line.windows(11)
+                    .any(|window| window == b"token_count")
+                    .then(|| decode_rollout_tokens(line))
+                    .flatten()
+            })
+        };
+        for (label, data) in [
+            ("no event in tail", tail.clone()),
+            ("recent event", format!("{tail}{recent}\n")),
+        ] {
+            let tail = &data.as_bytes()[data.len().saturating_sub(512 * 1024)..];
+            assert_eq!(original(tail), latest_rollout_tokens(tail));
+            fs::write(&path, &data)?;
+            let scan = |read_tokens: &dyn Fn(&[u8]) -> Option<TokenUsage>| {
+                let start = Instant::now();
+                for _ in 0..400 {
+                    black_box(read_tokens(black_box(tail)));
+                }
+                start.elapsed()
+            };
+            let read_and_scan = |read_tokens: &dyn Fn(&[u8]) -> Option<TokenUsage>| -> io::Result<_> {
+                let start = Instant::now();
+                for _ in 0..400 {
+                    black_box(read_tokens(black_box(&read_rollout_tail(&path)?)));
+                }
+                Ok(start.elapsed())
+            };
+            for _ in 0..3 {
+                let before = scan(&original);
+                let after = scan(&latest_rollout_tokens);
+                println!("{label}, scan: {before:?} -> {after:?}");
+                let before = read_and_scan(&original)?;
+                let after = read_and_scan(&latest_rollout_tokens)?;
+                println!("{label}, read and scan: {before:?} -> {after:?}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn idle_estimate_requires_zero_usage_and_a_full_window_from_the_observation() {

@@ -101,3 +101,28 @@ The Windows fixture verifies native console output and handles the ConPTY cursor
 - [ ] Complete maintainer review before moving the PR out of draft.
 
 See the [untangle decision log](untangle-refactor.md) for the second pass and its source-size measurements.
+
+## Codex rollout token recovery
+
+Baseline: `2d6cf99`. The Codex relay looks for the latest token-usage event when it opens or resumes a saved conversation. A search of the last 512 KiB can encounter long tool output and response events before it finds a token-usage event. The previous lookup checked every byte position on the intervening lines. This pass uses the existing locked `memchr` version for newline traversal and literal search, then decodes only candidate lines. The scan still picks the last valid event, and the rollout read and snapshot write follow the existing workflow.
+
+Reproduce the comparison with `cargo test --locked --release --bin angelos benchmark_rollout_token_scan -- --ignored --nocapture`. It compares the previous search and the current search on the same synthetic Codex JSONL, with 400 lookups per sample and three samples per case. One fixture fills the scanned tail with tool output. The other appends a recent token count. The file measurement includes open, seek, and read. The benchmark ends before writing the token snapshot.
+
+- [x] Identify the hot scan with an optimized baseline and a 512 KiB fixture.
+- [x] Preserve reverse ordering, the 512 KiB read limit, and rejection of malformed or unrelated events.
+- [x] Exercise the production seeding path with a valid token event followed by unrelated and truncated events.
+Medians on Windows x64 with an Intel Core i5-10400F and Rust 1.100.1, release profile:
+
+| Fixture and operation | Baseline | Optimized |
+| --- | ---: | ---: |
+| No token event, scan | 268.0 ms | 11.6 ms |
+| No token event, read and scan | 419.4 ms | 179.5 ms |
+| Recent token event, scan | 1.88 ms | 1.85 ms |
+| Recent token event, read and scan | 159.0 ms | 167.4 ms |
+
+The scan is 23.1× faster when there is no event in the tail. Including file I/O, that case is 2.34× faster. The recent-event case already short-circuits and the three samples do not establish a speedup. These measurements cover token recovery, with session launch and provider calls outside the timed region.
+
+Rust Skills applied: `perf-profile-first`, `perf-black-box-bench`, and `perf-iter-lazy`. The dependency was already present in the lockfile and its locked version is unchanged.
+
+- [x] Run and record the optimized-profile comparison.
+- [x] Verify the locked app suites on Windows (159 passed, 13 ignored) and Linux under WSL (160 passed, 12 ignored). Run the ignored benchmark separately in release mode on Windows.
