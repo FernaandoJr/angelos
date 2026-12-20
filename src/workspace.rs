@@ -171,13 +171,12 @@ pub(crate) struct Workspace {
     pub(crate) hide_external_worktrees: Option<bool>,
     pub(crate) project_scan: Option<bool>,
     pub(crate) project_agent: Option<AccountId>,
-    pub(crate) archive_counts: std::collections::HashMap<Uuid, usize>,
+    archive_counts: std::collections::HashMap<Uuid, usize>,
     scan_task: Option<Task<()>>,
     project_refreshes: std::collections::HashMap<Uuid, Uuid>,
     pub(crate) project_worktrees:
         std::collections::HashMap<Uuid, Vec<crate::projects::ManagedCheckout>>,
-    pub(crate) project_checkouts:
-        std::collections::HashMap<Uuid, Result<Vec<crate::git::Checkout>, String>>,
+    project_checkouts: std::collections::HashMap<Uuid, Result<Vec<crate::git::Checkout>, String>>,
     pub(crate) history_search: Entity<InputState>,
     history: history::HistoryState,
     pub(crate) settings_page: Option<SettingsPage>,
@@ -244,7 +243,7 @@ pub(crate) struct Workspace {
     pub(crate) search: Entity<InputState>,
     pub(crate) rename_account_name: Entity<InputState>,
     /// Provider chosen for the account being added.
-    pub(crate) adding_provider: Option<ProviderId>,
+    adding_provider: Option<ProviderId>,
     pub(crate) provider_cli:
         std::collections::HashMap<ProviderId, Result<(PathBuf, Option<String>), UiError>>,
     pub(crate) installing_cli: std::collections::HashSet<ProviderId>,

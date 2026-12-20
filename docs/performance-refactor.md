@@ -255,3 +255,86 @@ The executable was 9.0% smaller. The startup probe ran `angelos.exe agent serve`
 | Standalone vendored terminal | 95 passed | 102 passed |
 
 Both application suites passed the explicit-discovery batch archive fixture with `GIT_TRACE_SETUP=0`. The regular tests cover clean, dirty, and untracked worktrees and dirty submodules, cross-process quota persistence, malformed snapshot reporting, MCP framing recovery, and exact conversation routing. The terminal suites exercise native ConPTY console output and POSIX exit and resize handling. Timing fixtures are run separately.
+
+## Next pass: verify user-facing runtime speedups
+
+The archive preview is the measured operation with a 10.7× improvement. The same Windows fixture with 24 clean managed worktrees took 11.48 s at `d17b355`, 5.46 s at `893f840`, and 511.3 ms at `4d00f6f`. The benchmark starts after fixture setup and a warm-up and measures the work that prepares eligible rows. The surrounding dialog and confirmed Git changes have their own timings. See [batch archive preview](#batch-archive-preview).
+
+The published `v0.8.0` source uses the earlier archive preview. The optimized preview is in [draft PR #37](https://github.com/FernaandoJr/angelos/pull/37).
+
+The other double-digit ratios are for sharing a changed title index across 24 lookups and coalescing 64 pre-encoded navigation saves. The desktop tab-switch probe measured 113.08 ms to 89.32 ms at p95 and 67.49 ms to 68.89 ms at the median. These measurements describe the specific operations and fixtures listed above.
+
+A Windows x64 rerun at `904bb7c` with Rust 1.100.1 in the test profile measured **788.4 ms** median for archive preview (610.2–1,222.0 ms, three samples). The historical 5.46 s baseline comes from a different run. The paired title-index fixture in this rerun went from **1.446 s to 56.4 ms**, a **25.6×** improvement for its 24 lookups.
+
+### Measurement checklist
+
+- [ ] Record the installed release version and commit alongside the draft head. Build paired binaries with the same Rust toolchain and release profile. Use the same Git version, dataset, and machine within each platform comparison.
+- [x] Measure history opening and refresh to a correct rendered result, and tab switching to the changed frame. Record when the active tab appears on disk.
+- [x] Alternate binaries and record median and p95 where practical. The exploratory Linux desktop probes used 36 history refreshes and 60 tab changes per fixture and binary.
+- [x] Compare Git preview eligibility with the explicit path, including dirty files and submodules. Confirm separately and verify that changed worktrees are preserved.
+- [x] Rerun the Windows archive operation at 1, 8, and 24 clean managed worktrees. The medians were 305, 314, and 597 ms, respectively. Each size used three timed calls after a warm-up.
+- [ ] Capture click-to-render time for archive review on a native Windows desktop to complement the operation benchmark.
+
+### Implementation candidates
+
+- [x] Profile the Windows history path at 1,000, 10,000, and 50,000 rollouts, with an empty index and a warm index.
+- [x] Separate history scanning from rendering and reuse unchanged rollout metadata across refreshes. Check that edited results reach the screen.
+- [x] Extract tab navigation state and compare copy-on-write staging with full snapshots. Verify independent snapshots, retry, existing file compatibility, and visible tab changes with 250 and 2,000 saved bindings.
+- [x] Apply Rust Skills and report speedups within their measured scope.
+
+### Modularization and navigation results
+
+Baseline `904bb7c`. Count physical lines in application-owned `src/**/*.rs`, including inline tests. The number of files at or above 1,000 lines fell from ten to zero.
+
+The source grew from 79 to 107 files, including the new tests and implementation. Total physical lines increased about 2%. The root `Workspace` now owns separate navigation and history state objects, and the Codex provider depends on delegation state directly instead of reaching through the MCP protocol module.
+
+| Original file | Before | After |
+| --- | ---: | ---: |
+| `settings.rs` | 1,935 | 919 |
+| `workspace.rs` | 1,911 | 982 |
+| `projects.rs` | 1,886 | 844 |
+| `live.rs` | 1,848 | 871 |
+| `ui.rs` | 1,414 | 522 |
+| `git/tests.rs` | 1,248 | 766 |
+| `mcp.rs` | 1,173 | 640 |
+| `ui/provider_settings.rs` | 1,164 | 769 |
+| `project_identity.rs` | 1,143 | 701 |
+| `theme_editor.rs` | 1,096 | 691 |
+
+- [x] Give tab history, conversation history, settings pages, profile runtime, and desktop initialization their own modules.
+- [x] Separate project catalog, checkout creation, and archive workflows and move archive fixtures into their own test module.
+- [x] Separate Codex delivery, profile usage, conversation history, and RPC. Move delegation state and destination revalidation to the delegation module.
+- [x] Split the desktop shell, tabs, terminal views, provider dialogs, identity form, and theme library.
+- [x] Use copy-on-write chat maps for navigation snapshots. A write still serializes the existing JSON structure, and changes to saved bindings still go through the confirmed write path.
+- [x] Prepare normalized history text in the background, index openable bindings once per render, and resolve the latest binding again at click time.
+- [x] Reject stale profile results and verify cache invalidation for added, rewritten, renamed, removed, and repaired rollout files.
+- [x] Compare visual tab changes and observable save completion across 250 and 2,000 bindings.
+
+The Windows test-profile fixture with 2,000 bindings measured **759.7 ms → 489 μs** for preparing 1,000 snapshots. The baseline fixture forces the deep copy previously performed by the normal snapshot operation. This isolates the clone and excludes paint, serialization, and disk writes. Run `cargo test --locked --bin angelos benchmark_navigation_snapshot_clone -- --ignored --nocapture`.
+
+Linux under WSL, Xvfb with software rendering, paired debug binaries at `904bb7c` and `aa8e0f4`. Each test alternated two open terminals and gathered 60 switches per binary and fixture. The probe checks for the expected tab on disk after sampling the changed frame.
+
+| Bindings | Paint median | Paint p95 | Save observed median | Save observed p95 |
+| ---: | ---: | ---: | ---: | ---: |
+| 250 | 94.57 → 93.17 ms | 137.22 → 130.74 ms | 101.34 → 94.60 ms | 142.68 → 131.16 ms |
+| 2,000 | 72.46 → 69.28 ms | 116.74 → 98.98 ms | 102.88 → 91.77 ms | 161.86 → 124.12 ms |
+
+The 2,000-binding result reduced click-to-paint p95 by 15.2% and click-to-observed-save p95 by 23.3% in this fixture. Timing includes X11 input, sampling, and scheduling.
+
+### History refresh and first load
+
+A profile's reader rechecks the directory and metadata on each refresh and reopens changed rollouts. It keeps the cache in memory for the desktop session. A Windows experiment reading 10,000 rollout headers compared one, two, four, and eight workers. Median elapsed times for that isolated stage were 997, 560, 347, and 248 ms. The desktop uses a separate pool capped at four workers for changed Windows files, with batches limited to 256 and serial processing for small batches. Linux uses serial reads and includes inode and change time in its cache stamp. Existing profile isolation and checkout verification remain part of the read path.
+
+An exploratory Linux Xvfb comparison of `904bb7c` and `aa8e0f4` opened a synthetic profile with 10,000 rollouts and checked for the correct changed title in the rendered list after refresh. The first-open medians from three launches per version were 645.5 and 693.2 ms. Across 36 changed-title refreshes per version, median was 358.8 and 359.1 ms, and p95 was 644.6 and 535.0 ms. The paired probe establishes that a title edit reaches the UI and gives an exploratory tail-latency result. The clear double-digit gain is for the Windows scan with cached rollout metadata.
+
+Windows x64, Rust 1.100.1, test profile. Run `cargo test --locked --bin angelos benchmark_rollout_history -- --ignored --nocapture`. These are the medians of three samples per size. The earlier `904bb7c` baseline was collected separately on the same fixture. In the current run, the empty-index scan and warm-index refresh ran in pairs and returned identical rows.
+
+| Rollouts | Earlier full scan | Current empty index | Current warm index |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 151.7 ms | 46.0 ms | 5.09 ms |
+| 10,000 | 1.306 s | 448.2 ms | 49.6 ms |
+| 50,000 | 6.571 s | 3.016 s | 360.7 ms |
+
+At 50,000 files, the cold index and the subsequent refresh differed by 8.36× within the current run, and the warm result took 18.2× less time than the earlier full scan. A separate paired run before parallel first reads measured 7.008 s to 347.1 ms at this size, establishing the cache gain in isolation. The new initial scan was 2.18× faster than the earlier full-scan measurement. Here an empty index means an empty application cache with a warmed filesystem. The benchmark measures file discovery through sorted, filtered results, before GPUI display.
+
+Rust Skills applied: `perf-profile-first`, `perf-black-box-bench`, `own-borrow-over-clone`, `async-spawn-blocking`, and `api-no-glob-reexports`. The Windows rollout pool is scoped to blocking filesystem reads and parsing with limited concurrency. The desktop work runs off the foreground executor.

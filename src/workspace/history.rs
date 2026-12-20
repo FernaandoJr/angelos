@@ -9,6 +9,7 @@ use crate::{
     accounts::{Account, AccountId},
     i18n::{UiError, fold_search},
     live::ConversationHistory,
+    project_sessions::ProjectSessions,
     provider::{self, Capability, ProviderId},
 };
 use gpui_kit::{AppContext, Context, Window};
@@ -148,26 +149,10 @@ impl Workspace {
     }
 
     pub(crate) fn history_bindings(&self) -> HistoryBindings<'_> {
-        let mut index = HistoryBindings::new();
         let Some(sessions) = self.project_sessions.as_ref() else {
-            return index;
+            return HistoryBindings::new();
         };
-        let visible: HashSet<_> = self.projects.iter().map(|project| project.id).collect();
-        for (project, session) in sessions
-            .projects
-            .iter()
-            .filter(|(id, _)| visible.contains(*id))
-        {
-            for (chat, binding) in session.chats() {
-                if let Some(thread) = binding.thread.as_deref().filter(|_| binding.enabled) {
-                    index
-                        .entry((binding.account.as_str(), thread))
-                        .and_modify(|match_| *match_ = None)
-                        .or_insert(Some((*project, *chat)));
-                }
-            }
-        }
-        index
+        index_bindings(sessions, self.projects.iter().map(|project| project.id))
     }
 
     pub(crate) fn open_history(
@@ -185,5 +170,62 @@ impl Workspace {
         if let Some((project, chat)) = target {
             self.open_project_chat(project, chat, window, cx);
         }
+    }
+}
+
+fn index_bindings(
+    sessions: &ProjectSessions,
+    projects: impl Iterator<Item = Uuid>,
+) -> HistoryBindings<'_> {
+    let visible: HashSet<_> = projects.collect();
+    let mut index = HistoryBindings::new();
+    for (project, session) in sessions
+        .projects
+        .iter()
+        .filter(|(id, _)| visible.contains(*id))
+    {
+        for (chat, binding) in session.chats() {
+            if let Some(thread) = binding.thread.as_deref().filter(|_| binding.enabled) {
+                index
+                    .entry((binding.account.as_str(), thread))
+                    .and_modify(|target| *target = None)
+                    .or_insert(Some((*project, *chat)));
+            }
+        }
+    }
+    index
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_rejects_ambiguous_routes_and_ignores_hidden_or_disabled_bindings() {
+        let mut sessions = ProjectSessions::default();
+        let visible = Uuid::new_v4();
+        let hidden = Uuid::new_v4();
+        let mut add = |project, account: &str, enabled| {
+            let session = sessions.projects.entry(project).or_default();
+            let chat = session.new_chat(account.into(), None);
+            let binding = session.chat_mut(&chat).unwrap();
+            binding.thread = Some("shared-thread".into());
+            binding.enabled = enabled;
+            chat
+        };
+        let unique = add(visible, "first", true);
+        add(visible, "first", false);
+        add(hidden, "first", true);
+        add(visible, "second", true);
+        add(visible, "second", true);
+        add(hidden, "third", true);
+
+        let found = index_bindings(&sessions, [visible].into_iter());
+        assert_eq!(
+            found.get(&("first", "shared-thread")),
+            Some(&Some((visible, unique)))
+        );
+        assert_eq!(found.get(&("second", "shared-thread")), Some(&None));
+        assert!(!found.contains_key(&("third", "shared-thread")));
     }
 }
