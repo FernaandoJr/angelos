@@ -173,47 +173,36 @@ mod tests {
     #[test]
     #[ignore = "measures notification polling on synthetic logs"]
     fn benchmark_delegation_poll() -> std::io::Result<()> {
-        use std::{
-            hint::black_box,
-            io::Write,
-            time::{Instant, UNIX_EPOCH},
-        };
+        use std::{hint::black_box, io::Write, time::UNIX_EPOCH};
         for calls in [100, 10_000] {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("angelos-fixture.log");
             let mut log = std::io::BufWriter::new(std::fs::File::create(&path)?);
             for trace in 0..calls {
                 let trace = trace.to_string();
-                writeln!(
-                    log,
-                    "{}",
-                    json!({
-                        "trace": trace, "unix_ms": 1, "event": "mcp.request",
-                        "fields": {"tool": "send_to_agent", "recipient": "fixture"}
-                    })
-                )?;
-                writeln!(
-                    log,
-                    "{}",
-                    json!({
-                        "trace": trace, "unix_ms": 2, "event": "mcp.result", "fields": {"ok": true}
-                    })
-                )?;
+                for (unix_ms, event, fields) in [
+                    (
+                        1,
+                        "mcp.request",
+                        json!({"tool": "send_to_agent", "recipient": "fixture"}),
+                    ),
+                    (2, "mcp.result", json!({"ok": true})),
+                ] {
+                    writeln!(
+                        log,
+                        "{}",
+                        json!({"trace": trace, "unix_ms": unix_ms, "event": event, "fields": fields})
+                    )?;
+                }
             }
             log.flush()?;
             let bytes = std::fs::metadata(path)?.len();
-            let mut samples = Vec::new();
-            for _ in 0..20 {
-                let start = Instant::now();
+            let (median, p95) = crate::test_support::measure_samples::<20>(|| {
                 let rows = super::load_since(dir.path(), UNIX_EPOCH)?;
                 assert_eq!(black_box(rows).len(), calls);
-                samples.push(start.elapsed());
-            }
-            samples.sort_unstable();
-            println!(
-                "{calls} calls ({bytes} bytes): median {:?}, p95 {:?}",
-                samples[10], samples[18]
-            );
+                Ok(())
+            })?;
+            println!("{calls} calls ({bytes} bytes): median {median:?}, p95 {p95:?}");
         }
         Ok(())
     }

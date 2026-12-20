@@ -14,16 +14,13 @@ fn report_read_error<T>(
     result: io::Result<T>,
 ) -> Option<T> {
     let failure = result.as_ref().err().map(io::Error::kind);
-    if *previous != failure {
-        if let Some(kind) = failure
-            && kind != io::ErrorKind::NotFound
-        {
-            diagnostics::event(
-                operation,
-                json!({"chat": chat, "kind": format!("{kind:?}")}),
-            );
-        }
-        *previous = failure;
+    if std::mem::replace(previous, failure) != failure
+        && let Some(kind) = failure.filter(|kind| *kind != io::ErrorKind::NotFound)
+    {
+        diagnostics::event(
+            operation,
+            json!({"chat": chat, "kind": format!("{kind:?}")}),
+        );
     }
     result.ok()
 }
@@ -66,8 +63,6 @@ impl Workspace {
                         }
                         if changed {
                             this.evaluate_cached_rotation(window, cx);
-                        }
-                        if changed {
                             cx.notify();
                         }
                     })
@@ -126,7 +121,8 @@ impl Workspace {
                                 &mut snapshot.title_error,
                                 title,
                             );
-                            let identity = identity.map_or(Ok(None), |source| source.read());
+                            let identity =
+                                identity.map_or(Ok(None), live::ConversationIdentity::read);
                             let thread = report_read_error(
                                 "workspace.identity.read_failed",
                                 chat,
@@ -163,10 +159,7 @@ impl Workspace {
                             }
                             if let Some(thread) = thread
                                 && this
-                                    .project_sessions
-                                    .as_ref()
-                                    .and_then(|state| state.projects.get(&project))
-                                    .and_then(|session| session.chats().get(&chat))
+                                    .project_chat_binding(project, chat)
                                     .is_some_and(|binding| binding.thread.as_ref() != Some(&thread))
                             {
                                 changes.push((project, chat, thread));

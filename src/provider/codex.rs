@@ -32,27 +32,18 @@ impl ProviderAdapter for CodexAdapter {
         true
     }
 
-    fn id(&self) -> ProviderId {
-        ProviderId::CODEX
-    }
-
-    fn name(&self) -> &'static str {
-        "Codex"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "codexDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-openai.svg",
-            bytes: Some(include_bytes!("../../assets/openai.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ProviderId::CODEX,
+            name: "Codex",
+            description_key: "codexDescription",
+            icon_path: "icons/angelos-openai.svg",
+            icon_bytes: Some(include_bytes!("../../assets/openai.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://learn.chatgpt.com/docs/codex/cli"),
+            setup: Some("https://github.com/openai/codex#install-and-run-codex-cli"),
+        };
+        &METADATA
     }
 
     fn support(&self, _capability: Capability) -> Support {

@@ -20,6 +20,8 @@ mod project_sessions;
 mod projects;
 mod provider;
 mod settings;
+#[cfg(test)]
+mod test_support;
 mod theme;
 mod theme_ai;
 mod theme_ai_ui;

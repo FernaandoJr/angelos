@@ -35,14 +35,14 @@ impl Workspace {
     ) -> Stateful<Div> {
         let language = Language::resolve(self.layout.language);
         use crate::provider::{Capability, Support};
+        let metadata = adapter.metadata();
         let provider = adapter.id();
         let accounts: Vec<_> = self
             .accounts
             .iter()
             .filter(|account| account.provider == provider)
             .collect();
-        let missing = self.provider_cli.get(&provider).is_some_and(Result::is_err);
-        let installing = self.installing_cli.contains(&provider);
+        let (missing, installing) = self.provider_cli_status(&provider);
         div()
             .id(SharedString::from(format!("provider-{provider}")))
             .flex()
@@ -64,25 +64,20 @@ impl Workspace {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(adapter.name()),
+                            .child(metadata.name),
                     )
-                    .when_some(
-                        crate::provider::catalog::CANDIDATES
-                            .iter()
-                            .find(|candidate| candidate.id == provider),
-                        |heading, candidate| {
-                            heading.child(
-                                icon_control(
-                                    SharedString::from(format!("provider-docs-{provider}")),
-                                    LucideIcon::ExternalLink,
-                                    message!(language, "documentation"),
-                                )
-                                .ml_auto()
-                                .tooltip(message!(language, "documentation"))
-                                .on_click(move |_, _, cx| cx.open_url(candidate.documentation)),
+                    .when_some(metadata.documentation, |heading, url| {
+                        heading.child(
+                            icon_control(
+                                SharedString::from(format!("provider-docs-{provider}")),
+                                LucideIcon::ExternalLink,
+                                message!(language, "documentation"),
                             )
-                        },
-                    ),
+                            .ml_auto()
+                            .tooltip(message!(language, "documentation"))
+                            .on_click(move |_, _, cx| cx.open_url(url)),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -90,7 +85,7 @@ impl Workspace {
                     .text_color(rgb(colors(cx).muted))
                     .child(crate::i18n::translate(
                         language,
-                        adapter.description_key(),
+                        metadata.description_key,
                         None,
                     )),
             )
@@ -117,22 +112,17 @@ impl Workspace {
                         ),
                     )
                 } else {
-                    section.when_some(
-                        crate::provider::catalog::CANDIDATES
-                            .iter()
-                            .find(|entry| entry.id == id),
-                        |section, entry| {
-                            section.child(
-                                row.child(
-                                    control(
-                                        SharedString::from(format!("install-guide-{id}")),
-                                        message!(language, "installationGuide"),
-                                    )
-                                    .on_click(move |_, _, cx| cx.open_url(entry.setup)),
-                                ),
-                            )
-                        },
-                    )
+                    section.when_some(metadata.setup, |section, url| {
+                        section.child(
+                            row.child(
+                                control(
+                                    SharedString::from(format!("install-guide-{id}")),
+                                    message!(language, "installationGuide"),
+                                )
+                                .on_click(move |_, _, cx| cx.open_url(url)),
+                            ),
+                        )
+                    })
                 }
             })
             .child(

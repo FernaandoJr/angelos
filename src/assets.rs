@@ -99,8 +99,8 @@ impl AssetSource for AngelosAssets {
         }
         // Providers ship their own icons, so new adapters need no change here.
         for adapter in crate::provider::registry().adapters() {
-            let icon = adapter.icon();
-            if let Some(bytes) = icon.bytes.filter(|_| icon.path == path) {
+            let metadata = adapter.metadata();
+            if let Some(bytes) = metadata.icon_bytes.filter(|_| metadata.icon_path == path) {
                 return Ok(Some(Cow::Borrowed(bytes)));
             }
         }

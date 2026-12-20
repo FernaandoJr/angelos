@@ -218,7 +218,7 @@ impl Workspace {
         let query = fold(self.settings_search.read(cx).value().trim());
         let provider_names = crate::provider::registry()
             .adapters()
-            .map(|adapter| adapter.name())
+            .map(|adapter| adapter.metadata().name)
             .collect::<Vec<_>>()
             .join(" ");
         let groups = GROUPS

@@ -245,10 +245,7 @@ pub(crate) struct Workspace {
     /// Provider chosen for the account being added.
     adding_provider: Option<ProviderId>,
     pub(crate) saving_account: bool,
-    pub(crate) provider_cli:
-        std::collections::HashMap<ProviderId, Result<provider::CliInfo, UiError>>,
-    provider_cli_requests: std::collections::HashMap<ProviderId, Uuid>,
-    pub(crate) installing_cli: std::collections::HashSet<ProviderId>,
+    provider_cli: std::collections::HashMap<ProviderId, profile_settings::ProviderCli>,
     pub(crate) error: Option<UiError>,
     pub(crate) focus: FocusHandle,
     pub(crate) narrow_sidebar_open: bool,
@@ -965,7 +962,7 @@ fn profile_health(provider: &ProviderId, home: &std::path::Path) -> io::Result<P
         io::Error::other(UiError::with_arg(
             "profileCliVersionUnavailable",
             "provider",
-            adapter.name().to_owned(),
+            adapter.metadata().name.to_owned(),
         ))
     })?;
     let login = adapter

@@ -234,8 +234,12 @@ pub(crate) fn read_accounts(root: &Path) -> io::Result<Vec<Account>> {
             }
         }
     }
-    accounts.sort_by_key(|account| account.name.to_lowercase());
+    sort_accounts(&mut accounts);
     Ok(accounts)
+}
+
+pub(crate) fn sort_accounts(accounts: &mut [Account]) {
+    accounts.sort_by_cached_key(|account| account.name.to_lowercase());
 }
 
 fn account_id(home: &Path) -> io::Result<AccountId> {

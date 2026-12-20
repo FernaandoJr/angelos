@@ -97,40 +97,22 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(
-                crate::i18n::message!(
-                    crate::i18n::Language::resolve(self.layout.language),
-                    "selectExistingWorktree"
-                )
-                .into(),
-            ),
-        });
+        let picker = self.pick_project_folder("selectExistingWorktree", cx);
         cx.spawn_in(window, async move |this, cx| {
-            let path = match picker.await {
-                Ok(Ok(Some(paths))) => paths.into_iter().next(),
-                Ok(Ok(None)) | Err(_) => None,
-                Ok(Err(error)) => {
-                    let _ = this.update_in(cx, |this, _, cx| {
-                        this.error = Some(UiError::with_arg(
-                            "folderPickerFailed",
-                            "detail",
-                            error.to_string(),
-                        ));
-                        cx.notify();
-                    });
-                    return;
-                }
+            let result = match picker.await {
+                Ok(Some(path)) => cx
+                    .background_spawn(async move {
+                        crate::projects::import_checkout_in(
+                            &crate::platform::data_dir()?,
+                            id,
+                            &path,
+                        )
+                    })
+                    .await
+                    .map_err(UiError::from),
+                Ok(None) => return,
+                Err(error) => Err(error),
             };
-            let Some(path) = path else { return };
-            let result = cx
-                .background_spawn(async move {
-                    crate::projects::import_checkout_in(&crate::platform::data_dir()?, id, &path)
-                })
-                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 diagnostics::event(
                     "projects.worktree.import",
@@ -138,19 +120,13 @@ impl Workspace {
                 );
                 match result {
                     Ok(projects) => {
-                        this.projects = projects;
-                        this.schedule_workspace_scans(cx);
-                        this.error = None;
-                        if let Some(project) = this
-                            .projects
-                            .iter()
-                            .find(|project| project.id == id)
-                            .cloned()
-                        {
-                            this.refresh_project(project, window, cx);
+                        if this.selected_project == Some(id) {
+                            this.error = None;
                         }
+                        this.publish_and_refresh_project(projects, id, window, cx);
                     }
-                    Err(error) => this.set_io_error(error),
+                    Err(error) if this.selected_project == Some(id) => this.error = Some(error),
+                    Err(_) => {}
                 }
                 cx.notify();
             });

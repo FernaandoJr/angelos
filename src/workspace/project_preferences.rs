@@ -86,20 +86,14 @@ impl Workspace {
                 );
                 match result {
                     Ok(projects) => {
-                        this.projects = projects;
-                        this.schedule_workspace_scans(cx);
-                        this.editing_project = None;
-                        this.error = None;
-                        if let Some(project) = this
-                            .projects
-                            .iter()
-                            .find(|project| project.id == id)
-                            .cloned()
-                        {
-                            this.refresh_project(project, window, cx);
+                        if this.editing_project == Some(id) {
+                            this.editing_project = None;
+                            this.error = None;
                         }
+                        this.publish_and_refresh_project(projects, id, window, cx);
                     }
-                    Err(error) => this.set_io_error(error),
+                    Err(error) if this.editing_project == Some(id) => this.set_io_error(error),
+                    Err(_) => {}
                 }
                 cx.notify();
             });

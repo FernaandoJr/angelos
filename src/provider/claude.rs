@@ -39,27 +39,18 @@ const NO_INBOUND: &str = "claudeNoInbound";
 pub(crate) struct ClaudeAdapter;
 
 impl ProviderAdapter for ClaudeAdapter {
-    fn id(&self) -> ProviderId {
-        ProviderId::CLAUDE
-    }
-
-    fn name(&self) -> &'static str {
-        "Claude Code"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "claudeDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-claude.svg",
-            bytes: Some(include_bytes!("../../assets/claude.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ProviderId::CLAUDE,
+            name: "Claude Code",
+            description_key: "claudeDescription",
+            icon_path: "icons/angelos-claude.svg",
+            icon_bytes: Some(include_bytes!("../../assets/claude.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://code.claude.com/docs/en/setup"),
+            setup: Some("https://code.claude.com/docs/en/setup"),
+        };
+        &METADATA
     }
 
     fn installer(&self) -> Option<install::Installer> {

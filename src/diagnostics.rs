@@ -185,17 +185,10 @@ mod tests {
     fn benchmark_diagnostic_file_writes() -> std::io::Result<()> {
         let mut file = tempfile::NamedTempFile::new()?;
         let payload = [b'x'; 256];
-        let mut samples = Vec::with_capacity(1000);
-        for _ in 0..1000 {
-            let start = Instant::now();
-            file.write_all(std::hint::black_box(&payload))?;
-            samples.push(start.elapsed());
-        }
-        samples.sort_unstable();
-        println!(
-            "1,000 × 256-byte writes: median {:?}, p95 {:?}",
-            samples[500], samples[949]
-        );
+        let (median, p95) = crate::test_support::measure_samples::<1000>(|| {
+            file.write_all(std::hint::black_box(&payload))
+        })?;
+        println!("1,000 × 256-byte writes: median {median:?}, p95 {p95:?}");
         Ok(())
     }
 

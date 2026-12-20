@@ -4,6 +4,7 @@
 
 - Keep Git file filters and commit drafts scoped to the current checkout.
 - Save ordinary desktop preferences and create or rename profiles in the background.
+- Publish a newly saved provider profile without rereading the profile directory.
 - Remove the Open in settings panel for the retired workspace editor menu. Saved editor preferences remain in the layout file.
 
 ## v0.9.0

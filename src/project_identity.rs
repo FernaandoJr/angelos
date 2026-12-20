@@ -64,6 +64,7 @@ struct GithubAvatars(std::collections::HashMap<Uuid, PathBuf>);
 impl Global for GithubAvatars {}
 
 pub(crate) fn watch_github_avatars(window: &Window, cx: &mut Context<Workspace>) {
+    use std::collections::hash_map::Entry;
     cx.set_global(GithubAvatars::default());
     cx.spawn_in(window, async move |workspace, cx| {
         let mut checked = std::collections::HashMap::new();
@@ -83,27 +84,30 @@ pub(crate) fn watch_github_avatars(window: &Window, cx: &mut Context<Workspace>)
                     .any(|(project, checkout)| project == id && checkout == path)
             });
             for (id, checkout) in projects {
-                if checked.contains_key(&id) {
+                let Entry::Vacant(entry) = checked.entry(id) else {
                     continue;
-                }
-                checked.insert(id, checkout.clone());
-                let expected = checkout.clone();
-                let path = cx
-                    .background_spawn(async move { cached_github_avatar(&checkout) })
+                };
+                entry.insert(checkout.clone());
+                let (checkout, path) = cx
+                    .background_spawn(async move {
+                        let path = cached_github_avatar(&checkout);
+                        (checkout, path)
+                    })
                     .await;
                 if workspace
                     .update_in(cx, |this, _, cx| {
                         if !this.projects.iter().any(|project| {
                             project.id == id
-                                && project.primary_checkout == expected
+                                && project.primary_checkout == checkout
                                 && project.identity.icon.is_none()
                         }) {
                             return;
                         }
                         cx.update_global::<GithubAvatars, _>(|avatars, _| {
-                            avatars.0.remove(&id);
                             if let Some(path) = path {
                                 avatars.0.insert(id, path);
+                            } else {
+                                avatars.0.remove(&id);
                             }
                         });
                         cx.notify();
@@ -346,9 +350,7 @@ fn search_emojis(query: &str) -> Vec<(&'static str, &'static str)> {
         })
         .iter()
         .filter(|entry| {
-            words.is_empty()
-                || entry.emoji == query.trim()
-                || words.iter().all(|word| entry.folded.contains(word))
+            entry.emoji == query.trim() || words.iter().all(|word| entry.folded.contains(word))
         })
         .map(|entry| (entry.emoji, entry.name))
         .collect()

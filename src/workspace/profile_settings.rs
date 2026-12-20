@@ -1,6 +1,44 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CliRequest {
+    Detect(Uuid),
+    Install,
+}
+
+#[derive(Default)]
+pub(super) struct ProviderCli {
+    result: Option<Result<provider::CliInfo, UiError>>,
+    request: Option<CliRequest>,
+}
+
+impl ProviderCli {
+    fn finish(&mut self, request: CliRequest, result: Result<provider::CliInfo, UiError>) -> bool {
+        if self.request != Some(request) {
+            return false;
+        }
+        self.request = None;
+        let changed = self.result.as_ref() != Some(&result);
+        self.result = Some(result);
+        changed
+    }
+}
+
+enum AccountEdit {
+    Add(ProviderId),
+    Rename(Account),
+}
+
 impl Workspace {
+    pub(crate) fn provider_cli_status(&self, id: &ProviderId) -> (bool, bool) {
+        self.provider_cli.get(id).map_or((false, false), |cli| {
+            (
+                cli.result.as_ref().is_some_and(Result::is_err),
+                cli.request == Some(CliRequest::Install),
+            )
+        })
+    }
+
     pub(crate) fn begin_account(
         &mut self,
         provider: ProviderId,
@@ -30,10 +68,11 @@ impl Workspace {
         let Some(installer) = adapter.installer() else {
             return;
         };
-        if !self.installing_cli.insert(id.clone()) {
+        let cli = self.provider_cli.entry(id.clone()).or_default();
+        if cli.request == Some(CliRequest::Install) {
             return;
         }
-        self.provider_cli_requests.remove(&id);
+        cli.request = Some(CliRequest::Install);
         diagnostics::event("provider.cli.install", json!({"provider": id}));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -58,9 +97,11 @@ impl Workspace {
                         "error": result.as_ref().err().map(ToString::to_string),
                     }),
                 );
-                this.installing_cli.remove(&id);
                 this.error = result.as_ref().err().cloned();
-                this.provider_cli.insert(id, result);
+                this.provider_cli
+                    .entry(id)
+                    .or_default()
+                    .finish(CliRequest::Install, result);
                 cx.notify();
             });
         })
@@ -70,21 +111,23 @@ impl Workspace {
     pub(crate) fn refresh_provider_cli(&mut self, window: &Window, cx: &mut Context<Self>) {
         for adapter in provider::registry().adapters() {
             let id = adapter.id();
-            if self.installing_cli.contains(&id) {
+            let cli = self.provider_cli.entry(id.clone()).or_default();
+            if cli.request == Some(CliRequest::Install) {
                 continue;
             }
-            let request = Uuid::new_v4();
-            self.provider_cli_requests.insert(id.clone(), request);
+            let request = CliRequest::Detect(Uuid::new_v4());
+            cli.request = Some(request);
             cx.spawn_in(window, async move |this, cx| {
                 let found = cx
                     .background_spawn(async { adapter.detect().map_err(UiError::Provider) })
                     .await;
                 let _ = this.update_in(cx, |this, _, cx| {
-                    if !finish_detection(&mut this.provider_cli_requests, &id, request) {
-                        return;
-                    }
-                    if this.provider_cli.get(&id) != Some(&found) {
-                        this.provider_cli.insert(id, found);
+                    if this
+                        .provider_cli
+                        .entry(id)
+                        .or_default()
+                        .finish(request, found)
+                    {
                         cx.notify();
                     }
                 });
@@ -255,103 +298,90 @@ impl Workspace {
     pub(crate) fn save_account_name(
         &mut self,
         id: &AccountId,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving_account
-            || self.deleting_provider_account.is_some()
-            || self.expanded_provider_account.as_ref() != Some(id)
+        if self.expanded_provider_account.as_ref() == Some(id)
+            && let Some(account) = self.agent(id).cloned()
         {
-            return;
+            self.save_profile(AccountEdit::Rename(account), window, cx);
         }
-        let Some(account) = self.agent(id).cloned() else {
-            return;
-        };
-        let name = self.rename_account_name.read(cx).value().to_string();
-        self.saving_account = true;
-        cx.notify();
-        diagnostics::event(
-            "workspace.save_account",
-            json!({"renaming": true, "profile": id}),
-        );
-        let id = id.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { accounts::rename_account(&account, &name) })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.saving_account = false;
-                let selected = this.expanded_provider_account.as_ref() == Some(&id);
-                match result {
-                    Ok(updated) => {
-                        if selected {
-                            this.error = None;
-                            this.rename_account_name.update(cx, |input, cx| {
-                                input.set_value(updated.name.clone(), window, cx);
-                            });
-                        }
-                        if let Some(account) =
-                            this.accounts.iter_mut().find(|account| account.id == id)
-                        {
-                            *account = updated;
-                        }
-                    }
-                    Err(error) if selected => this.set_io_error(error),
-                    Err(_) => {}
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
-    pub(crate) fn save_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_account(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(provider) = self.adding_provider.clone() {
+            self.save_profile(AccountEdit::Add(provider), window, cx);
+        }
+    }
+
+    fn save_profile(&mut self, edit: AccountEdit, window: &Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
         if self.saving_account || self.deleting_provider_account.is_some() {
             return;
         }
-        let Some(provider) = self.adding_provider.clone() else {
-            return;
+        let (field, event) = match &edit {
+            AccountEdit::Add(_) => (&self.account_name, json!({"renaming": false})),
+            AccountEdit::Rename(account) => (
+                &self.rename_account_name,
+                json!({"renaming": true, "profile": account.id}),
+            ),
         };
-        let name = self.account_name.read(cx).value().to_string();
+        let name = field.read(cx).value().to_string();
         self.saving_account = true;
+        diagnostics::event("workspace.save_account", event);
         cx.notify();
-        diagnostics::event("workspace.save_account", json!({"renaming": false}));
         cx.spawn_in(window, async move |this, cx| {
-            let creating = provider.clone();
-            let result = cx
+            let (edit, result) = cx
                 .background_spawn(async move {
-                    accounts::new_account(&creating, &name)
-                        .and_then(|account| Ok((account, accounts::accounts()?)))
+                    let result = match &edit {
+                        AccountEdit::Add(provider) => accounts::new_account(provider, &name),
+                        AccountEdit::Rename(account) => accounts::rename_account(account, &name),
+                    };
+                    (edit, result)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.saving_account = false;
-                let editing = this.adding_provider.as_ref() == Some(&provider);
+                let current = match &edit {
+                    AccountEdit::Add(provider) => this.adding_provider.as_ref() == Some(provider),
+                    AccountEdit::Rename(account) => {
+                        this.expanded_provider_account.as_ref() == Some(&account.id)
+                    }
+                };
                 match result {
-                    Ok((account, list)) => {
-                        this.accounts = list;
-                        if editing {
+                    Ok(account) => {
+                        let id = account.id.clone();
+                        if current && matches!(edit, AccountEdit::Rename(_)) {
+                            this.rename_account_name.update(cx, |input, cx| {
+                                input.set_value(account.name.clone(), window, cx);
+                            });
+                        }
+                        if let Some(existing) = this.accounts.iter_mut().find(|row| row.id == id) {
+                            *existing = account;
+                        } else {
+                            this.accounts.push(account);
+                        }
+                        accounts::sort_accounts(&mut this.accounts);
+                        if current {
                             this.error = None;
-                            this.clear_account_edit(window, cx);
-                            window.close_dialog(cx);
-                            this.set_expanded_provider_account(
-                                Some(account.id.clone()),
-                                window,
-                                cx,
-                            );
-                            if provider::registry().supports(&account.provider, Capability::SignIn)
-                            {
-                                this.login(&account.id, window, cx);
+                            if let AccountEdit::Add(provider) = edit {
+                                this.clear_account_edit(window, cx);
+                                window.close_dialog(cx);
+                                this.set_expanded_provider_account(Some(id.clone()), window, cx);
+                                if provider::registry().supports(&provider, Capability::SignIn) {
+                                    this.login(&id, window, cx);
+                                }
                             }
                         }
                     }
                     Err(error) => {
-                        diagnostics::event(
-                            "workspace.account.error",
-                            json!({"kind": format!("{:?}", error.kind())}),
-                        );
-                        if editing {
+                        if matches!(edit, AccountEdit::Add(_)) {
+                            diagnostics::event(
+                                "workspace.account.error",
+                                json!({"kind": format!("{:?}", error.kind())}),
+                            );
+                        }
+                        if current {
                             this.set_io_error(error);
                         }
                     }
@@ -363,35 +393,25 @@ impl Workspace {
     }
 }
 
-fn finish_detection(
-    pending: &mut std::collections::HashMap<ProviderId, Uuid>,
-    provider: &ProviderId,
-    request: Uuid,
-) -> bool {
-    if pending.get(provider) != Some(&request) {
-        return false;
-    }
-    pending.remove(provider);
-    true
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{ProviderId, Uuid, finish_detection};
+    use super::{CliRequest, ProviderCli, UiError, Uuid};
 
     #[test]
     fn cli_detection_cannot_replace_a_finished_install_or_a_newer_detection() {
-        use std::collections::HashMap;
-        let provider = ProviderId::CODEX;
-        let old = Uuid::new_v4();
-        let mut pending = HashMap::from([(provider.clone(), old)]);
-        pending.remove(&provider);
-        assert!(!finish_detection(&mut pending, &provider, old));
-
-        let newer = Uuid::new_v4();
-        pending.insert(provider.clone(), newer);
-        assert!(!finish_detection(&mut pending, &provider, old));
-        assert!(finish_detection(&mut pending, &provider, newer));
-        assert!(!finish_detection(&mut pending, &provider, newer));
+        let error = || Err(UiError::message("cliVersionCheckFailed"));
+        let old = CliRequest::Detect(Uuid::new_v4());
+        let newer = CliRequest::Detect(Uuid::new_v4());
+        let mut cli = ProviderCli {
+            request: Some(CliRequest::Install),
+            result: None,
+        };
+        assert!(!cli.finish(old, error()));
+        assert!(cli.finish(CliRequest::Install, error()));
+        assert!(!cli.finish(old, error()));
+        cli.request = Some(newer);
+        assert!(!cli.finish(old, error()));
+        assert!(cli.finish(newer, Err(UiError::message("providerActionUnavailable"))));
+        assert!(!cli.finish(newer, error()));
     }
 }

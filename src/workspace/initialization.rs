@@ -244,8 +244,6 @@ impl Workspace {
                 adding_provider: None,
                 saving_account: false,
                 provider_cli: Default::default(),
-                installing_cli: Default::default(),
-                provider_cli_requests: Default::default(),
                 error,
             }
         });
@@ -383,7 +381,7 @@ impl Workspace {
                 && let Ok(program) = adapter.locate()
             {
                 self.open_terminal(
-                    TerminalTitle::Named(format!("{} {}", adapter.name(), index + 1)),
+                    TerminalTitle::Named(format!("{} {}", adapter.metadata().name, index + 1)),
                     adapter.interactive_terminal(home, &program),
                     window,
                     cx,
