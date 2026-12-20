@@ -187,7 +187,8 @@ impl Workspace {
                 let mut next_state = HashMap::new();
                 let mut codex = Vec::with_capacity(codex_left);
                 while let Some(completed) = work.next().await {
-                    let cohort = if completed.profile.provider == ProviderId::CODEX {
+                    let publishes_codex = completed.profile.provider == ProviderId::CODEX;
+                    let cohort = if publishes_codex {
                         codex.push(completed);
                         codex_left -= 1;
                         if codex_left != 0 {
@@ -228,7 +229,9 @@ impl Workspace {
                             }
                             if changed {
                                 this.usage_now = usage::now();
-                                this.evaluate_cached_rotation(window, cx);
+                                if publishes_codex {
+                                    this.evaluate_cached_rotation(window, cx);
+                                }
                                 cx.notify();
                             }
                         })
