@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 tag=${1:-}
-version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml)
+version=$(sed -n 's/^version = "\([^"]*\)"[[:space:]]*$/\1/p' Cargo.toml)
 if [[ -z $version || ( -n $tag && $tag != "v$version" ) ]]; then
     echo "Expected release tag v$version, received '$tag'." >&2
     exit 1
