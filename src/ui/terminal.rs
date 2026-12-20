@@ -10,7 +10,7 @@ impl Workspace {
             Tab::Terminal(id) => self.terminals.iter().find(|row| row.0 == *id).map_or_else(
                 || div().into_any_element(),
                 |row| match &row.2 {
-                    Ok(terminal) => self.terminal_surface(terminal).into_any_element(),
+                    Ok(terminal) => self.terminal_surface(terminal, cx).into_any_element(),
                     Err(error) => message(cx, error.localized(language)).into_any_element(),
                 },
             ),
@@ -170,7 +170,7 @@ impl Workspace {
                                 .min_w_0()
                                 .min_h_0()
                                 .overflow_hidden()
-                                .child(self.terminal_surface(view))
+                                .child(self.terminal_surface(view, cx))
                                 .child(
                                     controls(Some(view))
                                         .when(main.is_none() || expanded == Some(true), |bar| {
@@ -302,21 +302,26 @@ impl Workspace {
             })
     }
 
-    fn terminal_surface(&self, terminal: &Entity<crate::workspace::Terminal>) -> impl IntoElement {
-        let language = crate::i18n::Language::resolve(self.layout.language);
-        let snippets = self
-            .layout
-            .terminal_snippets
-            .iter()
-            .filter(|item| item.project.is_none() || item.project == self.selected_project)
-            .cloned()
-            .collect::<Vec<_>>();
+    fn terminal_surface(
+        &self,
+        terminal: &Entity<crate::workspace::Terminal>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let owner = cx.weak_entity();
         let target = terminal.clone();
         div()
             .size_full()
             .child(terminal.clone())
-            .context_menu(move |menu, _, _| {
-                let menu = snippets.iter().fold(menu, |menu, snippet| {
+            .context_menu(move |menu, _, cx| {
+                let Some(owner) = owner.upgrade() else {
+                    return menu;
+                };
+                let workspace = owner.read(cx);
+                let language = crate::i18n::Language::resolve(workspace.layout.language);
+                let snippets = workspace.layout.terminal_snippets.iter().filter(|item| {
+                    item.project.is_none() || item.project == workspace.selected_project
+                });
+                let menu = snippets.fold(menu, |menu, snippet| {
                     let text = snippet.text.clone();
                     let target = target.clone();
                     menu.item(
@@ -355,7 +360,7 @@ impl Workspace {
         let language = crate::i18n::Language::resolve(self.layout.language);
         let content = match self.project_agents.get(&chat) {
             Some(AgentState::Ready { terminal, .. }) => {
-                self.terminal_surface(terminal).into_any_element()
+                self.terminal_surface(terminal, cx).into_any_element()
             }
             Some(AgentState::Failed(error)) => message(cx, error.localized(language))
                 .child(

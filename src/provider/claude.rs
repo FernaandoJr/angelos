@@ -39,27 +39,18 @@ const NO_INBOUND: &str = "claudeNoInbound";
 pub(crate) struct ClaudeAdapter;
 
 impl ProviderAdapter for ClaudeAdapter {
-    fn id(&self) -> ProviderId {
-        ProviderId::CLAUDE
-    }
-
-    fn name(&self) -> &'static str {
-        "Claude Code"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "claudeDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-claude.svg",
-            bytes: Some(include_bytes!("../../assets/claude.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ProviderId::CLAUDE,
+            name: "Claude Code",
+            description_key: "claudeDescription",
+            icon_path: "icons/angelos-claude.svg",
+            icon_bytes: Some(include_bytes!("../../assets/claude.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://code.claude.com/docs/en/setup"),
+            setup: Some("https://code.claude.com/docs/en/setup"),
+        };
+        &METADATA
     }
 
     fn installer(&self) -> Option<install::Installer> {
@@ -579,19 +570,58 @@ mod tests {
     }
 
     #[test]
+    fn unscoped_session_uses_the_platform_home_as_its_working_directory() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let account = account(home.path());
+        let expected = std::env::home_dir()
+            .unwrap_or_else(|| home.path().to_owned())
+            .canonicalize()?;
+        let session = ClaudeAdapter.start_session(
+            SessionRequest {
+                permission_mode: Default::default(),
+                account: &account,
+                conversation: None,
+                checkout: None,
+                executable: Path::new("/opt/angelos"),
+            },
+            Path::new(PROGRAM),
+        )?;
+        let cwd = crate::platform::terminal_directory(&expected);
+        assert!(format!("{:?}", session.terminal()).contains(&format!("{:?}", cwd.as_os_str())));
+        Ok(())
+    }
+
+    #[test]
     fn a_profile_runs_one_session_at_a_time() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let account = account(home.path());
+        let work = tempfile::tempdir()?;
+        let checkout = uuid::Uuid::new_v4();
         let request = || SessionRequest {
             permission_mode: Default::default(),
             account: &account,
             conversation: None,
-            checkout: None,
+            checkout: Some(crate::provider::CheckoutRequest {
+                path: work.path(),
+                id: checkout,
+                previous: &[],
+            }),
             executable: Path::new("/opt/angelos"),
         };
         let program = Path::new(PROGRAM);
         let first = ClaudeAdapter.start_session(request(), program)?;
-        assert!(ClaudeAdapter.start_session(request(), program).is_err());
+        let Err(error) = ClaudeAdapter.start_session(request(), program) else {
+            panic!("a second session opened for the same profile");
+        };
+        assert!(matches!(
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<crate::i18n::UiError>()),
+            Some(crate::i18n::UiError::Message {
+                key: "profileSessionLocked",
+                ..
+            })
+        ));
         drop(first);
         // A parallel test's fork can hold the released lock until its exec.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

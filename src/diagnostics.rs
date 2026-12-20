@@ -1,9 +1,9 @@
 use std::{
     cell::RefCell,
     fs::{self, OpenOptions},
-    io::Write,
-    sync::{Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
+    io::{ErrorKind, Write},
+    sync::Mutex,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::Serialize;
@@ -26,47 +26,78 @@ pub(crate) fn correlated<R>(trace: String, operation: impl FnOnce() -> R) -> R {
     result
 }
 
+struct LogSink {
+    file: Option<fs::File>,
+    failure: Option<(ErrorKind, Instant)>,
+}
+
+impl LogSink {
+    fn write(&mut self, line: &[u8], unix_ms: u128) {
+        let now = Instant::now();
+        if self.failure.is_some_and(|(_, retry)| now < retry) {
+            return;
+        }
+        let result = (|| -> std::io::Result<()> {
+            if self.file.is_none() {
+                let directory = directory()?;
+                crate::platform::create_data_dir(&directory)?;
+                self.file = Some(OpenOptions::new().create(true).append(true).open(
+                    directory.join(format!("angelos-{unix_ms}-{}.log", std::process::id())),
+                )?);
+            }
+            if let Some(file) = self.file.as_mut() {
+                file.write_all(line)?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.failure = None,
+            Err(error) => {
+                self.file = None;
+                let kind = error.kind();
+                if self.failure.is_none_or(|(previous, _)| previous != kind) {
+                    // The diagnostic sink itself failed. Standard error is best effort here.
+                    let _ = writeln!(std::io::stderr().lock(), "Angelos diagnostic log: {kind:?}");
+                }
+                self.failure = Some((kind, now + Duration::from_secs(30)));
+            }
+        }
+    }
+}
+
 pub(crate) fn event(name: &str, fields: Value) {
-    static FILE: OnceLock<Mutex<Option<fs::File>>> = OnceLock::new();
+    static LOG: Mutex<LogSink> = Mutex::new(LogSink {
+        file: None,
+        failure: None,
+    });
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let file = FILE.get_or_init(|| {
-        let file = (|| {
-            let directory = directory().ok()?;
-            crate::platform::create_data_dir(&directory).ok()?;
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(directory.join(format!(
-                    "angelos-{}-{}.log",
-                    elapsed.as_millis(),
-                    std::process::id()
-                )))
-                .ok()
-        })();
-        Mutex::new(file)
-    });
-    let trace = TRACE
-        .with(|slot| slot.borrow().clone())
-        .or_else(|| std::env::var(TRACE_ENV).ok());
-    let record = EventRecord {
-        unix_ms: elapsed.as_millis(),
-        pid: std::process::id(),
-        version: env!("CARGO_PKG_VERSION"),
-        trace: trace.as_deref(),
-        event: name,
-        fields: &fields,
-    };
     let mut line = Vec::with_capacity(256);
-    if serde_json::to_writer(&mut line, &record).is_err() {
+    let encoded = TRACE.with(|slot| {
+        let trace = slot.borrow();
+        let fallback = trace
+            .is_none()
+            .then(|| std::env::var(TRACE_ENV).ok())
+            .flatten();
+        serde_json::to_writer(
+            &mut line,
+            &EventRecord {
+                unix_ms: elapsed.as_millis(),
+                pid: std::process::id(),
+                version: env!("CARGO_PKG_VERSION"),
+                trace: trace.as_deref().or(fallback.as_deref()),
+                event: name,
+                fields: &fields,
+            },
+        )
+    });
+    if encoded.is_err() {
         return;
     }
     line.push(b'\n');
-    if let Ok(mut guard) = file.lock()
-        && let Some(file) = guard.as_mut()
-    {
-        let _ = file.write_all(&line);
+    if let Ok(mut log) = LOG.lock() {
+        log.write(&line, elapsed.as_millis());
     }
 }
 
@@ -150,9 +181,22 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "measures foreground diagnostic file writes"]
+    fn benchmark_diagnostic_file_writes() -> std::io::Result<()> {
+        let mut file = tempfile::NamedTempFile::new()?;
+        let payload = [b'x'; 256];
+        let (median, p95) = crate::test_support::measure_samples::<1000>(|| {
+            file.write_all(std::hint::black_box(&payload))
+        })?;
+        println!("1,000 × 256-byte writes: median {median:?}, p95 {p95:?}");
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "timing comparison of diagnostic envelope encoding"]
-    fn benchmark_diagnostic_envelope() {
-        use std::{hint::black_box, time::Instant};
+    fn benchmark_diagnostic_envelope() -> std::io::Result<()> {
+        use crate::test_support::measure_samples;
+        use std::hint::black_box;
 
         let fields = json!({"profile":"fixture", "method":"item/agentMessage/delta", "bytes":256});
         let encode_old = || {
@@ -182,20 +226,15 @@ mod tests {
             serde_json::from_str::<Value>(&encode_old()).unwrap(),
             serde_json::from_slice::<Value>(&encode_new()).unwrap(),
         );
-        for _ in 0..3 {
-            let start = Instant::now();
-            for _ in 0..10_000 {
-                black_box(encode_old());
-            }
-            let old = start.elapsed();
-            let start = Instant::now();
-            for _ in 0..10_000 {
-                black_box(encode_new());
-            }
-            println!(
-                "10,000 diagnostic envelopes: {old:?} -> {:?}",
-                start.elapsed()
-            );
-        }
+        let old = measure_samples::<10_000>(|| {
+            drop(black_box(encode_old()));
+            Ok(())
+        })?;
+        let new = measure_samples::<10_000>(|| {
+            drop(black_box(encode_new()));
+            Ok(())
+        })?;
+        println!("Diagnostics envelope median/p95: {old:?} -> {new:?}");
+        Ok(())
     }
 }

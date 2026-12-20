@@ -38,124 +38,55 @@ impl From<HexColor> for String {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ColorToken {
-    Canvas,
-    Chrome,
-    Surface,
-    Message,
-    Hover,
-    Selected,
-    Border,
-    Text,
-    Muted,
-    Input,
-    Primary,
-    PrimaryText,
-    PrimaryHover,
-    PrimaryActive,
-    Focus,
-    Success,
-    Warning,
-    Error,
-    Link,
+macro_rules! color_tokens {
+    ($($token:ident => ($field:ident, $key:literal, $label:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        pub(crate) enum ColorToken {
+            $(#[serde(rename = $key)] $token),+
+        }
+
+        impl ColorToken {
+            pub const ALL: [Self; 19] = [$(Self::$token),+];
+
+            pub const fn label(self) -> &'static str {
+                match self { $(Self::$token => $label),+ }
+            }
+
+            pub const fn key(self) -> &'static str {
+                match self { $(Self::$token => $key),+ }
+            }
+
+            pub fn get(self, colors: &Colors) -> u32 {
+                match self { $(Self::$token => colors.$field),+ }
+            }
+
+            fn set(self, colors: &mut Colors, value: u32) {
+                match self { $(Self::$token => colors.$field = value),+ }
+            }
+        }
+    };
 }
 
-impl ColorToken {
-    pub const ALL: [Self; 19] = [
-        Self::Canvas,
-        Self::Chrome,
-        Self::Surface,
-        Self::Message,
-        Self::Hover,
-        Self::Selected,
-        Self::Border,
-        Self::Text,
-        Self::Muted,
-        Self::Input,
-        Self::Primary,
-        Self::PrimaryText,
-        Self::PrimaryHover,
-        Self::PrimaryActive,
-        Self::Focus,
-        Self::Success,
-        Self::Warning,
-        Self::Error,
-        Self::Link,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Canvas => "themeColorCanvas",
-            Self::Chrome => "themeColorChrome",
-            Self::Surface => "themeColorSurface",
-            Self::Message => "themeColorMessage",
-            Self::Hover => "themeColorHover",
-            Self::Selected => "themeColorSelected",
-            Self::Border => "themeColorBorder",
-            Self::Text => "themeColorText",
-            Self::Muted => "themeColorMuted",
-            Self::Input => "themeColorInput",
-            Self::Primary => "themeColorPrimary",
-            Self::PrimaryText => "themeColorPrimaryText",
-            Self::PrimaryHover => "themeColorPrimaryHover",
-            Self::PrimaryActive => "themeColorPrimaryActive",
-            Self::Focus => "themeColorFocus",
-            Self::Success => "themeColorSuccess",
-            Self::Warning => "themeColorWarning",
-            Self::Error => "themeColorError",
-            Self::Link => "themeColorLink",
-        }
-    }
-
-    pub fn get(self, colors: &Colors) -> u32 {
-        match self {
-            Self::Canvas => colors.canvas,
-            Self::Chrome => colors.chrome,
-            Self::Surface => colors.surface,
-            Self::Message => colors.message,
-            Self::Hover => colors.hover,
-            Self::Selected => colors.selected,
-            Self::Border => colors.border,
-            Self::Text => colors.text,
-            Self::Muted => colors.muted,
-            Self::Input => colors.input,
-            Self::Primary => colors.primary,
-            Self::PrimaryText => colors.primary_text,
-            Self::PrimaryHover => colors.primary_hover,
-            Self::PrimaryActive => colors.primary_active,
-            Self::Focus => colors.focus,
-            Self::Success => colors.success,
-            Self::Warning => colors.warning,
-            Self::Error => colors.error,
-            Self::Link => colors.link,
-        }
-    }
-
-    fn set(self, colors: &mut Colors, value: u32) {
-        match self {
-            Self::Canvas => colors.canvas = value,
-            Self::Chrome => colors.chrome = value,
-            Self::Surface => colors.surface = value,
-            Self::Message => colors.message = value,
-            Self::Hover => colors.hover = value,
-            Self::Selected => colors.selected = value,
-            Self::Border => colors.border = value,
-            Self::Text => colors.text = value,
-            Self::Muted => colors.muted = value,
-            Self::Input => colors.input = value,
-            Self::Primary => colors.primary = value,
-            Self::PrimaryText => colors.primary_text = value,
-            Self::PrimaryHover => colors.primary_hover = value,
-            Self::PrimaryActive => colors.primary_active = value,
-            Self::Focus => colors.focus = value,
-            Self::Success => colors.success = value,
-            Self::Warning => colors.warning = value,
-            Self::Error => colors.error = value,
-            Self::Link => colors.link = value,
-        }
-    }
+color_tokens! {
+    Canvas => (canvas, "canvas", "themeColorCanvas"),
+    Chrome => (chrome, "chrome", "themeColorChrome"),
+    Surface => (surface, "surface", "themeColorSurface"),
+    Message => (message, "message", "themeColorMessage"),
+    Hover => (hover, "hover", "themeColorHover"),
+    Selected => (selected, "selected", "themeColorSelected"),
+    Border => (border, "border", "themeColorBorder"),
+    Text => (text, "text", "themeColorText"),
+    Muted => (muted, "muted", "themeColorMuted"),
+    Input => (input, "input", "themeColorInput"),
+    Primary => (primary, "primary", "themeColorPrimary"),
+    PrimaryText => (primary_text, "primary_text", "themeColorPrimaryText"),
+    PrimaryHover => (primary_hover, "primary_hover", "themeColorPrimaryHover"),
+    PrimaryActive => (primary_active, "primary_active", "themeColorPrimaryActive"),
+    Focus => (focus, "focus", "themeColorFocus"),
+    Success => (success, "success", "themeColorSuccess"),
+    Warning => (warning, "warning", "themeColorWarning"),
+    Error => (error, "error", "themeColorError"),
+    Link => (link, "link", "themeColorLink"),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -45,6 +45,7 @@ impl Workspace {
                 let (account, limits, reply) = match event {
                     Event::Reading(account, limits, reply) => (account, limits, reply),
                     Event::Provider(account) => {
+                        crate::account_rotation::desktop::received_notification(&account);
                         let Ok(home) = this.update_in(cx, |this, _, _| {
                             let policy = this.layout.account_rotation.get(&ProviderId::CODEX);
                             policy

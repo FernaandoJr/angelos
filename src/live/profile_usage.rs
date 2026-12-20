@@ -56,8 +56,17 @@ pub(super) fn with_cancellable_profile_server<T: Send + 'static>(
     action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
 ) -> io::Result<T> {
     let mut command = codex::profile_command(&CodexAdapter.locate()?, home);
+    command.args(["app-server", "--listen", "stdio://"]);
+    exchange_with_profile_server(command, timeout, cancelled, action)
+}
+
+fn exchange_with_profile_server<T: Send + 'static>(
+    mut command: std::process::Command,
+    timeout: Duration,
+    cancelled: Option<&AtomicBool>,
+    action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
+) -> io::Result<T> {
     command
-        .args(["app-server", "--listen", "stdio://"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -67,9 +76,14 @@ pub(super) fn with_cancellable_profile_server<T: Send + 'static>(
         command.creation_flags(0x08000000);
     }
     let mut child = command.spawn()?;
+    #[cfg(windows)]
+    let mut job = None;
+    let mut worker = None;
     let result = (|| {
         #[cfg(windows)]
-        let job = crate::platform::attach_kill_on_close_job(&child)?;
+        {
+            job = Some(crate::platform::attach_kill_on_close_job(&child)?);
+        }
         let input = child
             .stdin
             .take()
@@ -79,16 +93,21 @@ pub(super) fn with_cancellable_profile_server<T: Send + 'static>(
             .take()
             .ok_or_else(|| io::Error::other("Saída do Codex indisponível."))?;
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let worker = std::thread::Builder::new()
-            .name("angelos-background-codex".into())
-            .spawn(move || {
-                let result =
-                    Rpc::over_stdio(input, io::BufReader::new(output), Instant::now() + timeout)
-                        .and_then(|mut rpc| action(&mut rpc));
-                let _ = sender.send(result);
-            })?;
+        worker = Some(
+            std::thread::Builder::new()
+                .name("angelos-background-codex".into())
+                .spawn(move || {
+                    let result = Rpc::over_stdio(
+                        input,
+                        io::BufReader::new(output),
+                        Instant::now() + timeout,
+                    )
+                    .and_then(|mut rpc| action(&mut rpc));
+                    let _ = sender.send(result);
+                })?,
+        );
         let deadline = Instant::now() + timeout;
-        let result = loop {
+        loop {
             if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 break Err(io::ErrorKind::Interrupted.into());
             }
@@ -106,16 +125,15 @@ pub(super) fn with_cancellable_profile_server<T: Send + 'static>(
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(error) => break Err(io::Error::other(error)),
             }
-        };
-        let _ = child.kill();
-        let _ = child.wait();
-        #[cfg(windows)]
-        drop(job);
-        let _ = worker.join();
-        result
+        }
     })();
     let _ = child.kill();
     let _ = child.wait();
+    #[cfg(windows)]
+    drop(job);
+    if let Some(worker) = worker {
+        let _ = worker.join();
+    }
     result
 }
 
@@ -270,4 +288,59 @@ pub(crate) fn project_usage_thread(home: &Path, chat: Uuid) -> Option<String> {
         .ok()?
         .active_thread()
         .ok()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn profile_server_completes_rpc_with_a_local_stdio_fixture() -> io::Result<()> {
+        let command = shell(
+            r#"read -r request
+            printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'
+            read -r initialized
+            read -r end"#,
+        );
+        let result =
+            exchange_with_profile_server(command, Duration::from_secs(2), None, |_| Ok(17))?;
+        assert_eq!(result, 17);
+        Ok(())
+    }
+
+    #[test]
+    fn profile_server_stops_when_initialization_times_out_or_is_cancelled() {
+        let command = || shell("read -r initialization; read -r message");
+        let error =
+            exchange_with_profile_server(command(), Duration::from_millis(30), None, |_| Ok(()))
+                .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+        let cancelled = AtomicBool::new(true);
+        let error = exchange_with_profile_server(
+            command(),
+            Duration::from_secs(2),
+            Some(&cancelled),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn profile_server_preserves_failure_to_launch() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let command = Command::new(fixture.path().join("no executable"));
+        let error = exchange_with_profile_server(command, Duration::from_secs(2), None, |_| Ok(()))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        Ok(())
+    }
 }

@@ -210,7 +210,7 @@ fn queue_delegation(
     let control = DelegationControl::new(route);
     let control = Arc::new(control);
     let sender = source.name.clone();
-    let source_id = source.id.clone();
+    let source_id = source.id;
     let request_id = id.clone();
     std::thread::Builder::new().name("angelos-delegation".into()).spawn({
         let control = control.clone();
@@ -312,7 +312,7 @@ mod tests {
 
 fn audited_invoke(id: &Value, params: &Value) -> io::Result<String> {
     let trace = uuid::Uuid::new_v4().to_string();
-    diagnostics::correlated(trace.clone(), || {
+    diagnostics::correlated(trace, || {
         let started = std::time::Instant::now();
         diagnostics::event(
             "mcp.request",

@@ -84,7 +84,7 @@ pub(super) fn configure(
         .arg(executable)
         .args(["agent", "serve"]);
     command_output(add)?;
-    accounts::write_atomic(&marker, &serde_json::to_vec(&desired)?)
+    accounts::write_json_atomic(&marker, &desired)
 }
 
 #[cfg(test)]

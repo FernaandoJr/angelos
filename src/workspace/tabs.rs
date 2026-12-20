@@ -28,10 +28,7 @@ impl TabNavigation {
 
 impl Workspace {
     pub(crate) fn activate(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.contains(&tab) {
-            self.navigation.record(&tab);
-        }
-        self.activate_tab(tab, window, cx);
+        self.activate_tab(tab, true, window, cx);
     }
 
     pub(crate) fn tab_history_index(&self, forward: bool) -> Option<usize> {
@@ -54,21 +51,24 @@ impl Workspace {
     ) {
         if let Some(index) = self.tab_history_index(forward) {
             self.navigation.cursor = index;
-            self.activate_tab(self.navigation.entries[index].clone(), window, cx);
+            self.activate_tab(self.navigation.entries[index].clone(), false, window, cx);
         }
     }
 
-    fn activate_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.clone_open = false;
-        self.editing_project = None;
-        self.worktree_form = None;
-        self.worktree_review = None;
-        self.show_archived = false;
-        self.archive_batch = None;
-        self.branch_removal = None;
+    fn activate_tab(
+        &mut self,
+        tab: Tab,
+        record_history: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reset_project_dialog();
         diagnostics::event("workspace.activate", json!({"tab": format!("{tab:?}")}));
         if !self.tabs.contains(&tab) {
             return;
+        }
+        if record_history {
+            self.navigation.record(&tab);
         }
         self.settings_page = None;
         self.terminal_find_target = None;
@@ -107,7 +107,7 @@ impl Workspace {
         } else {
             self.focus.focus(window, cx);
         }
-        self.queue_navigation_save(window, cx);
+        self.queue_navigation_save(true, cx);
     }
 
     pub(super) fn tab_checkout(&self, tab: &Tab) -> Option<(Uuid, &std::path::Path)> {
@@ -146,16 +146,11 @@ impl Workspace {
 
     pub(super) fn sync_active_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let binding = self.active.as_ref().and_then(|tab| self.tab_checkout(tab));
-        if matches!(self.active, Some(Tab::ProjectChat { .. })) && binding.is_none() {
+        if self.active.is_none()
+            || matches!(self.active, Some(Tab::ProjectChat { .. })) && binding.is_none()
+        {
             self.layout.selected_checkout = None;
-            self.git_panel.preview = None;
-            self.git_panel.diff_file = None;
-            return;
-        }
-        if self.active.is_none() {
-            self.layout.selected_checkout = None;
-            self.git_panel.preview = None;
-            self.git_panel.diff_file = None;
+            self.reset_git_destination(window, cx);
             return;
         }
         let Some((project, path)) = binding.and_then(|(id, path)| {
@@ -170,8 +165,7 @@ impl Workspace {
         }) else {
             self.selected_project = None;
             self.layout.selected_checkout = None;
-            self.git_panel.preview = None;
-            self.git_panel.diff_file = None;
+            self.reset_git_destination(window, cx);
             return;
         };
         self.selected_project = Some(project.id);
@@ -201,27 +195,24 @@ impl Workspace {
             .retain(|_, active| active != &tab);
         self.split_terminals.retain(|split| split.owner != tab);
         if let Tab::ProjectChat { project, chat } = &tab {
-            self.edit_project_sessions(|state| {
-                if let Some(session) = state.projects.get_mut(project)
-                    && let Some(id) = session.tabs.iter().find_map(|tab| {
-                        (tab.content
-                            == crate::project_sessions::ProjectTabContent::Chat { chat: *chat })
-                        .then_some(tab.id)
-                    })
-                {
-                    session.close_tab(id);
-                }
-            });
+            if let Some(session) = self
+                .project_sessions
+                .as_mut()
+                .and_then(|state| state.projects.get_mut(project))
+            {
+                session.close_chat_tab(*chat);
+            }
             self.stop_project_chat(*chat, cx);
         }
         if let Tab::Terminal(id) = tab {
             self.terminals.retain(|row| row.0 != id);
-            if let Some(terminal) = self.terminal_checkout_guards.remove(&id) {
-                self.edit_project_sessions(|state| {
-                    if let Some(session) = state.projects.get_mut(&terminal.project) {
-                        session.close_tab(id);
-                    }
-                });
+            if let Some(terminal) = self.terminal_checkout_guards.remove(&id)
+                && let Some(session) = self
+                    .project_sessions
+                    .as_mut()
+                    .and_then(|state| state.projects.get_mut(&terminal.project))
+            {
+                session.close_tab(id);
             }
         }
         if self.active.as_ref() == Some(&tab) {
@@ -234,6 +225,6 @@ impl Workspace {
             self.sync_active_checkout(window, cx);
             self.focus.focus(window, cx);
         }
-        self.persist(cx);
+        self.queue_navigation_save(true, cx);
     }
 }

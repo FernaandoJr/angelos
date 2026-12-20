@@ -175,7 +175,7 @@ impl Client {
                 continue;
             }
             if let Some(result) = message.get("result") {
-                return serde_json::from_value(result.clone()).map_err(io::Error::other);
+                return serde::Deserialize::deserialize(result).map_err(io::Error::other);
             }
             let code = message["error"]["code"].as_i64().unwrap_or(-32603);
             if code == -32000 {

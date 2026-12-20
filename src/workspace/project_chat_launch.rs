@@ -141,6 +141,15 @@ enum ChatLaunch {
     },
 }
 
+impl ChatLaunch {
+    fn target(&self) -> Option<Uuid> {
+        match self {
+            Self::Move(worktree) => Some(*worktree),
+            Self::Open | Self::Fallback { .. } => None,
+        }
+    }
+}
+
 struct PreparedChat {
     worktree: Uuid,
     path: PathBuf,
@@ -152,7 +161,6 @@ struct ChatPreparation {
     repository: crate::projects::Project,
     account: Account,
     chat: Uuid,
-    target: Option<Uuid>,
     saved_worktree: Option<Uuid>,
     permissions: accounts::AgentPermissionMode,
     launch: ChatLaunch,
@@ -165,12 +173,12 @@ impl ChatPreparation {
             repository,
             account,
             chat,
-            target,
             saved_worktree,
             permissions,
             launch,
             mut previous_live,
         } = self;
+        let target = launch.target();
         let result = (|| {
             let data = crate::platform::data_dir()?;
             let guard = repository.session_guard(&data)?;
@@ -255,10 +263,11 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let (target, is_fallback, failure_key) = match &launch {
-            ChatLaunch::Open => (None, false, None),
-            ChatLaunch::Move(worktree) => (Some(*worktree), false, Some("projectChatMoveFailed")),
-            ChatLaunch::Fallback { .. } => (None, true, Some("projectChatFallbackFailed")),
+        let target = launch.target();
+        let (is_fallback, failure_key) = match &launch {
+            ChatLaunch::Open => (false, None),
+            ChatLaunch::Move(_) => (false, Some("projectChatMoveFailed")),
+            ChatLaunch::Fallback { .. } => (true, Some("projectChatFallbackFailed")),
         };
         let busy = match self.project_agents.get(&chat) {
             Some(AgentState::Starting { .. }) => true,
@@ -335,7 +344,6 @@ impl Workspace {
                 repository,
                 account,
                 chat,
-                target,
                 saved_worktree: binding.worktree,
                 permissions,
                 launch,

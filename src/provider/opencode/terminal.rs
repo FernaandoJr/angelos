@@ -73,7 +73,7 @@ impl Terminal {
             .env("ANGELOS_OPENCODE_DIRECTORY", directory)
             .env("OPENCODE_SERVER_PASSWORD", &server.password);
         let active = home.join(ACTIVE);
-        crate::accounts::write_atomic(&active, &serde_json::to_vec(&address)?)?;
+        crate::accounts::write_json_atomic(&active, &address)?;
         Ok((
             terminal,
             Self {

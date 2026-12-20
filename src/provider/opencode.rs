@@ -20,27 +20,18 @@ const ID: ProviderId = ProviderId::from_static("opencode");
 pub(super) struct OpenCode;
 
 impl ProviderAdapter for OpenCode {
-    fn id(&self) -> ProviderId {
-        ID
-    }
-
-    fn name(&self) -> &'static str {
-        "OpenCode"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "opencodeDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-opencode.svg",
-            bytes: Some(include_bytes!("../../assets/opencode.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ID,
+            name: "OpenCode",
+            description_key: "opencodeDescription",
+            icon_path: "icons/angelos-opencode.svg",
+            icon_bytes: Some(include_bytes!("../../assets/opencode.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://opencode.ai/docs/providers/"),
+            setup: Some("https://opencode.ai/docs/#install"),
+        };
+        &METADATA
     }
 
     fn support(&self, capability: Capability) -> Support {

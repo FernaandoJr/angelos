@@ -194,7 +194,7 @@ impl Workspace {
             .children(PALETTE.into_iter().map(|color| {
                 let label = format!("#{color:06X}");
                 div()
-                    .id(SharedString::from(label.clone()))
+                    .id(SharedString::from(label))
                     .size_6()
                     .rounded_md()
                     .bg(rgb(color))

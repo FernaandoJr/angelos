@@ -682,17 +682,7 @@ impl Repository {
     }
 
     pub(crate) fn remove_checkout(&self, path: &Path) -> io::Result<()> {
-        let path = git_argument_path(path);
-        run(
-            &self.root,
-            &[
-                OsStr::new("worktree"),
-                OsStr::new("remove"),
-                OsStr::new("--"),
-                path.as_os_str(),
-            ],
-        )?;
-        Ok(())
+        self.worktree_path_command("remove", path)
     }
 
     pub(crate) fn resolve_creation(&self, branch: &str, base: Option<&str>) -> io::Result<String> {
@@ -805,17 +795,21 @@ impl Repository {
     }
 
     pub(crate) fn unlock_checkout(&self, path: &Path) -> io::Result<()> {
+        self.worktree_path_command("unlock", path)
+    }
+
+    fn worktree_path_command(&self, action: &str, path: &Path) -> io::Result<()> {
         let path = git_argument_path(path);
         run(
             &self.root,
             &[
                 OsStr::new("worktree"),
-                OsStr::new("unlock"),
+                OsStr::new(action),
                 OsStr::new("--"),
                 path.as_os_str(),
             ],
-        )?;
-        Ok(())
+        )
+        .map(drop)
     }
 }
 

@@ -240,6 +240,7 @@ impl Workspace {
             .child(
                 field().label(message!(language, "accountName")).child(
                     Input::new(&self.account_name)
+                        .disabled(self.saving_account)
                         .aria_label(crate::i18n::message!(language, "accountName")),
                 ),
             )
@@ -251,6 +252,7 @@ impl Workspace {
                     .child(
                         control("save-account", message!(language, "add"))
                             .primary()
+                            .disabled(self.saving_account)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.save_account(window, cx)),
                             ),

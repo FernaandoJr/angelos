@@ -64,15 +64,17 @@ impl Workspace {
                             Ok((path, guard)),
                             cx,
                         );
-                        this.edit_project_sessions(|state| {
+                        if let Some(state) = this.project_sessions.as_mut() {
                             state
                                 .projects
                                 .entry(project_id)
                                 .or_default()
                                 .record_terminal(id, worktree, Some(checkout));
-                        });
+                        }
                         if take_focus {
                             this.activate(Tab::Terminal(id), window, cx);
+                        } else {
+                            this.queue_navigation_save(true, cx);
                         }
                     }
                     Ok(_) => {}

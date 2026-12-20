@@ -7,7 +7,7 @@
 | Navigation, tabs, and settings | [ui.rs](../src/ui.rs), [settings.rs](../src/settings.rs), [workspace.rs](../src/workspace.rs), and [project_dialog.rs](../src/project_dialog.rs) |
 | Profiles, login, and saved state | [accounts.rs](../src/accounts.rs), [workspace.rs](../src/workspace.rs), and [platform.rs](../src/platform.rs) |
 | Providers (contract, registry, adapters) | [provider/mod.rs](../src/provider/mod.rs), [codex.rs](../src/provider/codex.rs), and [claude.rs](../src/provider/claude.rs) |
-| Codex conversations and history | [live.rs](../src/live.rs) and [chat.rs](../src/chat.rs) |
+| Codex conversations and history | [live.rs](../src/live.rs) and [history.rs](../src/live/history.rs) |
 | MCP and usage | [mcp.rs](../src/mcp.rs), [delegations.rs](../src/delegations.rs), [usage.rs](../src/usage.rs), and [usage_ui.rs](../src/usage_ui.rs) |
 | Projects, Git, and worktrees | [projects.rs](../src/projects.rs), [git.rs](../src/git.rs), and the [workspace design notes](projects-workspaces-git-plan.md) |
 | Terminal | [The vendored GPUI terminal](../vendor/gpui-terminal), [theme.rs](../src/theme.rs), and [welcome.rs](../src/welcome.rs) for chords reserved for the host |
@@ -43,7 +43,7 @@ Implement `ProviderAdapter` in `src/provider/<name>.rs` and add it to `Registry:
 
 `Delegation` describes whether the provider can receive a task in its open conversation. Claude Code can use the Angelos MCP tools as a sender. Its terminal does not provide a verified delivery and reply protocol for incoming tasks. Use a supported native channel for future inbound delivery, and test session identity and reply correlation before advertising the capability. [Claude Code channels](https://code.claude.com/docs/en/channels-reference)
 
-Claude activity hooks use explicit argument vectors and a bounded per-launch snapshot. The main session's `SessionStart` updates the saved binding for its working directory. Prompts and replies in that snapshot belong to the live inspector, while diagnostic logs contain operation metadata. Test authentication through the installed CLI using disposable configuration directories. [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
+Claude activity hooks use explicit argument vectors and a bounded per-launch snapshot. The main session's `SessionStart` updates the saved binding for its working directory. The snapshot records the current turn status and session binding. Diagnostic logs contain operation metadata. Test authentication through the installed CLI using disposable configuration directories. [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Authentication and credential use](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use)
 
 ## Isolated desktop runs
 

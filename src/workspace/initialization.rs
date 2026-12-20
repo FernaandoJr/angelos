@@ -11,14 +11,15 @@ impl Workspace {
                     Some(UiError::context("workspaceLoadFailed", error)),
                 ),
             },
-            Err(error) => (
-                Vec::new(),
-                WorkspaceState {
-                    language: accounts::saved_language(),
-                    ..WorkspaceState::default()
-                },
-                Some(UiError::context("accountsLoadFailed", error)),
-            ),
+            Err(error) => {
+                let mut layout = WorkspaceState::default();
+                layout.language = accounts::saved_language();
+                (
+                    Vec::new(),
+                    layout,
+                    Some(UiError::context("accountsLoadFailed", error)),
+                )
+            }
         };
         crate::theme::install(
             layout
@@ -241,8 +242,8 @@ impl Workspace {
                 search,
                 rename_account_name,
                 adding_provider: None,
+                saving_account: false,
                 provider_cli: Default::default(),
-                installing_cli: Default::default(),
                 error,
             }
         });
@@ -380,7 +381,7 @@ impl Workspace {
                 && let Ok(program) = adapter.locate()
             {
                 self.open_terminal(
-                    TerminalTitle::Named(format!("{} {}", adapter.name(), index + 1)),
+                    TerminalTitle::Named(format!("{} {}", adapter.metadata().name, index + 1)),
                     adapter.interactive_terminal(home, &program),
                     window,
                     cx,

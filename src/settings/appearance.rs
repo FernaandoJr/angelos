@@ -4,31 +4,23 @@ impl Workspace {
     pub(super) fn local_profile_settings(&self, cx: &Context<Self>) -> Div {
         let language = Language::resolve(self.layout.language);
         section(crate::i18n::message!(language, "profile"))
-            .child(
-                setting_row(
-                    cx,
-                    crate::i18n::message!(language, "profileName"),
-                    crate::i18n::message!(language, "profileNameHelp"),
-                )
-                .child(
-                    div().w(rems(12.)).child(
-                        Input::new(&self.local_profile_name)
-                            .aria_label(crate::i18n::message!(language, "profileName")),
+            .children(
+                [
+                    (&self.local_profile_name, "profileName", "profileNameHelp"),
+                    (
+                        &self.local_profile_email,
+                        "profileEmail",
+                        "profileEmailHelp",
                     ),
-                ),
-            )
-            .child(
-                setting_row(
-                    cx,
-                    crate::i18n::message!(language, "profileEmail"),
-                    crate::i18n::message!(language, "profileEmailHelp"),
-                )
-                .child(
-                    div().w(rems(12.)).child(
-                        Input::new(&self.local_profile_email)
-                            .aria_label(crate::i18n::message!(language, "profileEmail")),
-                    ),
-                ),
+                ]
+                .map(|(input, title, help)| {
+                    let title = translate(language, title, None);
+                    setting_row(cx, title.clone(), translate(language, help, None)).child(
+                        div()
+                            .w(rems(12.))
+                            .child(Input::new(input).aria_label(title)),
+                    )
+                }),
             )
             .child(
                 setting_row(
@@ -112,17 +104,10 @@ impl Workspace {
             }
             return;
         }
-        let previous_name = std::mem::replace(&mut self.layout.local_profile_name, name);
-        let previous_email = std::mem::replace(&mut self.layout.local_profile_email, email);
-        self.local_profile_error = match self.save_workspace_layout() {
-            Ok(()) => None,
-            Err(error) => {
-                self.layout.local_profile_name = previous_name;
-                self.layout.local_profile_email = previous_email;
-                Some(crate::local_profile::ProfileError::Save(error))
-            }
-        };
-        cx.notify();
+        self.layout.local_profile_name = name;
+        self.layout.local_profile_email = email;
+        self.local_profile_error = None;
+        self.persist(cx);
     }
 
     fn choose_local_profile_photo(&mut self, window: &Window, cx: &mut Context<Self>) {

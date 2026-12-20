@@ -4,7 +4,7 @@ impl Workspace {
     pub(crate) fn review_archive_batch(
         &mut self,
         project: crate::projects::Project,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let project = project.with_defaults(&self.layout.project_defaults);

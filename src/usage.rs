@@ -274,13 +274,7 @@ fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> io::Res
 }
 
 fn lock_snapshot(home: &Path, file: &str) -> io::Result<fs::File> {
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(home.join(file))?;
-    lock.lock()?;
-    Ok(lock)
+    crate::platform::lock_file(&home.join(file))
 }
 
 pub(crate) fn refresh_with(
@@ -356,15 +350,15 @@ pub(crate) fn save_limits(
             "O provedor não informou limites para este perfil.",
         ));
     }
-    accounts::write_atomic(
+    accounts::write_json_atomic(
         &home.join(LIMIT_FILE),
-        &serde_json::to_vec(&Limits {
+        &Limits {
             pair,
             primary_limit_id: Some(primary_id),
             observed_at,
             other_limits,
             last_active_resets,
-        })?,
+        },
     )
 }
 
@@ -416,7 +410,7 @@ pub(crate) fn save_tokens(home: &Path, id: &str, tokens: TokenUsage) -> io::Resu
     let mut entries: BTreeMap<String, TokenUsage> =
         read_file(home, TOKEN_FILE)?.unwrap_or_default();
     entries.insert(id.to_owned(), tokens);
-    accounts::write_atomic(&home.join(TOKEN_FILE), &serde_json::to_vec(&entries)?)
+    accounts::write_json_atomic(&home.join(TOKEN_FILE), &entries)
 }
 
 pub(crate) fn seed_tokens(home: &Path, id: &str, rollout: &Path) -> io::Result<()> {
@@ -503,13 +497,13 @@ mod tests {
             "primary": {"usedPercent": 12, "windowDurationMins": 300},
         }))?;
         let sample = now();
-        accounts::write_atomic(
+        accounts::write_json_atomic(
             &home.path().join(LIMIT_FILE),
-            &serde_json::to_vec(&Limits {
+            &Limits {
                 pair: observation.pair,
                 observed_at: sample,
                 ..Limits::default()
-            })?,
+            },
         )?;
         drop(guard);
         assert!(writer.wait()?.success());
