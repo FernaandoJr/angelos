@@ -57,10 +57,12 @@ pub(crate) fn event(name: &str, fields: Value) {
         "event": name,
         "fields": fields,
     });
+    let mut line = record.to_string();
+    line.push('\n');
     if let Ok(mut guard) = file.lock()
         && let Some(file) = guard.as_mut()
     {
-        let _ = writeln!(file, "{record}");
+        let _ = file.write_all(line.as_bytes());
     }
 }
 

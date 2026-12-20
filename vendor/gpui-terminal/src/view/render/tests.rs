@@ -1,10 +1,19 @@
 //! A cell's colours: inverse, the cursor and the selection.
 
-use super::{cell_colors, glyph_fit_scale};
+use super::{cell_colors, glyph_fit_scale, is_prompt_border};
 use crate::TerminalPalette;
 
 const FG: u32 = 0x111111;
 const BG: u32 = 0xEEEEEE;
+
+#[test]
+fn prompt_border_accepts_only_eight_or_more_contiguous_rule_cells() {
+    assert!(is_prompt_border(" \t─────────\u{2003} ".chars()));
+    assert!(is_prompt_border("────────".chars()));
+    for row in ["", "       ", "─────── ", "────────x", "──────── ─"] {
+        assert!(!is_prompt_border(row.chars()), "{row:?}");
+    }
+}
 
 #[test]
 fn a_one_cell_glyph_keeps_its_font_size() {

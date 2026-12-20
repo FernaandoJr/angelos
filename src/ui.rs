@@ -1,4 +1,5 @@
 mod account_rotation;
+mod git_panel;
 
 use crate::i18n::{Language, message};
 use gpui_icons::LucideIcon;

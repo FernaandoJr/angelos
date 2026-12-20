@@ -14,9 +14,13 @@ use crate::{Terminal, TerminalBuilder};
 const PTY_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn shell(builder: TerminalBuilder) -> Terminal<PtyTransport> {
-    let command = PtyCommand::new("/bin/sh").cwd(std::env::temp_dir());
+    #[cfg(windows)]
+    let command = PtyCommand::new("cmd.exe").arg("/D").arg("/Q");
+    #[cfg(unix)]
+    let command = PtyCommand::new("/bin/sh");
+    let command = command.cwd(std::env::temp_dir());
     builder.connect(|sink| PtyTransport::spawn(&command, sink))
-           .expect("/bin/sh spawns on a pty")
+           .expect("the shell spawns on a PTY")
 }
 
 #[test]
@@ -75,8 +79,11 @@ fn output_and_exit_status_reach_the_terminal() {
                                                    let _ = exit_tx.send(report);
                                                }));
 
-    terminal.write(b"printf ready; exit 3\n")
-            .expect("the shell takes input");
+    #[cfg(windows)]
+    let command = b"echo ready&exit 3\r";
+    #[cfg(unix)]
+    let command = b"printf ready; exit 3\n";
+    terminal.write(command).expect("the shell takes input");
     let report = exit_rx.recv_timeout(PTY_TIMEOUT).expect("the shell exits");
     let output = output_rx.try_iter().flatten().collect::<Vec<_>>();
 
@@ -96,7 +103,7 @@ fn process_id_names_the_child_until_it_exits() {
                       .expect("a running shell has a process");
     assert!(pid > 1, "got {pid}");
 
-    terminal.write(b"exit 0\n").expect("the shell takes input");
+    terminal.write(b"exit 0\r").expect("the shell takes input");
     exit_rx.recv_timeout(PTY_TIMEOUT).expect("the shell exits");
 
     assert_eq!(terminal.process_id(),
@@ -104,6 +111,7 @@ fn process_id_names_the_child_until_it_exits() {
                "the process is gone once it exits");
 }
 
+#[cfg(unix)]
 #[test]
 fn resize_reaches_the_pty() {
     let terminal = shell(TerminalBuilder::new());
