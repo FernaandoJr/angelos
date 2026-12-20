@@ -163,9 +163,6 @@ impl ProviderAdapter for ClaudeAdapter {
         }))
     }
 
-    fn activity(&self) -> Option<&dyn ActivityFeed> {
-        Some(&ClaudeActivity)
-    }
 
     fn handle_hook(&self, input: &mut dyn io::Read) -> io::Result<()> {
         claude_live::run_hook(input)

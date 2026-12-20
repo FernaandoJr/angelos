@@ -99,3 +99,5 @@ The Windows fixture verifies native console output and handles the ConPTY cursor
 - [x] Verify the remote diff and link this checklist from the PR.
 - [x] Record the completed checks and the deferred two-account validation.
 - [ ] Complete maintainer review before moving the PR out of draft.
+
+See the [untangle decision log](untangle-refactor.md) for the second pass and its source-size measurements.

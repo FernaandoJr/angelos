@@ -6,7 +6,6 @@ mod app_icon;
 mod automatic_window;
 mod local_profile;
 mod assets;
-mod chat;
 mod delegations;
 mod diagnostics;
 mod git;

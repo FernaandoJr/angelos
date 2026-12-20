@@ -114,15 +114,6 @@ impl ProviderAdapter for CodexAdapter {
         live::list_conversations(home, checkout)
     }
 
-    fn prepare_conversation_switch(
-        &self,
-        home: &Path,
-        target: &str,
-        checkout: Option<&Path>,
-    ) -> io::Result<bool> {
-        live::prepare_history_switch(home, target, checkout)
-    }
-
     fn usage(&self) -> Option<&dyn UsageSource> {
         Some(&CodexUsage)
     }
@@ -135,9 +126,6 @@ impl ProviderAdapter for CodexAdapter {
         Some(&CodexDelegation)
     }
 
-    fn activity(&self) -> Option<&dyn ActivityFeed> {
-        Some(&CodexActivity)
-    }
 }
 
 pub(crate) fn profile_command(program: &Path, home: &Path) -> Command {
@@ -375,36 +363,6 @@ impl DelegationTarget for CodexTarget {
         control: Option<&DelegationControl>,
     ) -> io::Result<Vec<String>> {
         live::send_to(self.0, sender, body, control)
-    }
-}
-
-struct CodexActivity;
-
-fn load_activity(home: &Path, chat: uuid::Uuid, cursor: Option<(&str, &str)>) -> io::Result<Timeline> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Page {
-        data: Vec<crate::chat::Turn>,
-        next_cursor: Option<String>,
-    }
-
-    let (thread, response) = live::chat_page(home, chat, cursor)?;
-    let mut page: Page = serde_json::from_value(response)?;
-    page.data.reverse();
-    Ok(Timeline::new(thread, page.data, page.next_cursor))
-}
-
-impl ActivityFeed for CodexActivity {
-    fn stamp(&self, home: &Path, chat: uuid::Uuid) -> io::Result<std::time::SystemTime> {
-        live::activity_stamp(home, chat)
-    }
-
-    fn load(&self, home: &Path, chat: uuid::Uuid) -> io::Result<Timeline> {
-        load_activity(home, chat, None)
-    }
-
-    fn load_older(&self, home: &Path, chat: uuid::Uuid, conversation: &str, cursor: &str) -> io::Result<Timeline> {
-        load_activity(home, chat, Some((conversation, cursor)))
     }
 }
 

@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     accounts::Account,
     automatic_window::Connector,
-    chat::Timeline,
     live::{Conversation, ConversationTitleSource, TurnStatus},
     mcp::DelegationControl,
     projects::ActivityGuard,
@@ -339,12 +338,6 @@ pub trait DelegationEndpoint: Send + Sync {
     }
 }
 
-pub trait ActivityFeed: Send + Sync {
-    fn stamp(&self, home: &Path, chat: uuid::Uuid) -> io::Result<std::time::SystemTime>;
-    fn load(&self, home: &Path, chat: uuid::Uuid) -> io::Result<Timeline>;
-    fn load_older(&self, home: &Path, chat: uuid::Uuid, conversation: &str, cursor: &str) -> io::Result<Timeline>;
-}
-
 pub trait ProviderAdapter: Send + Sync {
     fn can_move_conversation(&self) -> bool {
         false
@@ -388,17 +381,6 @@ pub trait ProviderAdapter: Send + Sync {
         Err(self.unsupported(Capability::ListConversations).into())
     }
 
-    /// Prepares the live session for switching to `target`; `true` means restart it.
-    /// Part of the conversation history feature (`ListConversations`).
-    fn prepare_conversation_switch(
-        &self,
-        _home: &Path,
-        _target: &str,
-        _checkout: Option<&Path>,
-    ) -> io::Result<bool> {
-        Err(self.unsupported(Capability::ResumeConversation).into())
-    }
-
     fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
         self.usage().map_or(Ok(None), |source| source.identity(home))
     }
@@ -415,9 +397,6 @@ pub trait ProviderAdapter: Send + Sync {
         None
     }
 
-    fn activity(&self) -> Option<&dyn ActivityFeed> {
-        None
-    }
 
     /// Handles a CLI hook invocation (`angelos agent hook <provider>`).
     fn handle_hook(&self, _input: &mut dyn io::Read) -> io::Result<()> {

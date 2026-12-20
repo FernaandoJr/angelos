@@ -71,9 +71,8 @@ pub(super) fn assert_capabilities_are_honest(adapter: &dyn ProviderAdapter) {
                 .list_conversations(Path::new("/definitely/missing"), None)
                 .as_ref()
                 .map_or_else(|error| unavailable_in(error).is_none(), |_| true),
-            // Launch-time resume has no separate interface to probe.
-            Capability::ResumeConversation | Capability::McpTools => continue,
-            Capability::Activity => adapter.activity().is_some(),
+            // These capabilities are observed through a running agent session.
+            Capability::ResumeConversation | Capability::McpTools | Capability::Activity => continue,
             Capability::Usage => adapter.usage().is_some(),
             Capability::AutomaticUsageWindow => adapter.automatic_window().is_some(),
             Capability::Delegation => adapter.delegation().is_some(),

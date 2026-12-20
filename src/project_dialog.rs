@@ -20,8 +20,6 @@ impl Workspace {
             Some("createWorkspace")
         } else if self.editing_project.is_some() {
             Some("projectPreferences")
-        } else if self.archive_confirmation.is_some() {
-            Some("archiveWorkspace")
         } else if self.archive_batch.is_some() {
             Some("batchArchive")
         } else if self.show_archived {
@@ -36,7 +34,6 @@ impl Workspace {
         self.worktree_form = None;
         self.worktree_review = None;
         self.editing_project = None;
-        self.archive_confirmation = None;
         self.archive_batch = None;
         self.branch_removal = None;
         self.show_archived = false;
