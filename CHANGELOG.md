@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Experimental WhatsApp self-chat integration in builds with the optional `whatsapp` feature. Explicit `/angelos` requests can reach a bound, open Codex project chat and return its reply to Message yourself.
+
 ## v0.10.0
 
 Angelos 0.10.0 makes routine profile and project changes less disruptive and keeps Git panel state tied to the current checkout. It includes the conversation history and batch archive improvements documented in 0.9.0.

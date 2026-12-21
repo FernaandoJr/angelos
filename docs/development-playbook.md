@@ -77,6 +77,14 @@ The agent's file and screenshot actions insert paths in the prompt. A clipboard 
 
 Run `pwsh -File scripts/test-terminal-repaint.ps1 -AppProcessId <pid> -EraseTestInput` and focus an empty prompt in a disposable shell or Codex session. The probe sends native text events and samples the window while input is active. It never presses Enter. Report the number of text events, samples, and visual updates. Keep the window uncovered and avoid other activity during the sample. To reproduce sustained macro input, add `-Pattern 123456789 -IntervalMs 5`. The Codex launcher disables paste-burst detection because the terminal explicitly frames clipboard paste. This detects stalls during simulated repeat. For regressions involving the physical keyboard, repeat the check by holding a key in the same prompt.
 
+## Experimental WhatsApp self-chat
+
+Build with `cargo build --locked --features whatsapp`. Use a fresh Angelos data root, a dedicated test number, and a disposable Codex profile and repository. Open a Codex project chat and send a local prompt to establish its thread. Open **Settings → WhatsApp**, read the disclosure before pairing, and bind the current chat. In **Message yourself**, send `/angelos` followed by a short test request. Verify the reply appears once and the matching turn is visible in the existing Codex conversation.
+
+Repeat after restarting the desktop. A message sent while the desktop was disconnected, an echo of the reply, a direct conversation with someone else, and a message without the command must leave the bound agent untouched. Switch the thread or check out another branch in the same worktree and confirm that delivery is refused. Pause or clear the binding during a running turn and verify that the result stays in the desktop chat. Check **Unlink device** on desktop and verify the device is gone in WhatsApp. Remove it on the phone if desktop revocation is unconfirmed.
+
+Use `cargo test --locked --features whatsapp whatsapp` for gateway regression tests and `cargo test --locked --test mcp_workspace` for the shared delegation path. Live qualification uses real phones on Windows and Linux. Keep the QR, phone number, prompt contents, and session files out of screenshots, test output, and issue comments.
+
 ## Diagnose from logs
 
 Each desktop and MCP process writes structured events under the app data directory's `logs` folder. Match the time and PID to the reproduction. Search for an action event and its result before assuming where the workflow failed.

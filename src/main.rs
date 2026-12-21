@@ -33,6 +33,8 @@ mod updates;
 mod usage;
 mod usage_ui;
 mod welcome;
+#[cfg(feature = "whatsapp")]
+mod whatsapp;
 mod workspace;
 
 use std::{env, io, io::Write, path::PathBuf};
@@ -159,8 +161,22 @@ fn run_desktop(
                 window.set_window_title("Angelos");
                 let workspace = Workspace::new(homes, window, cx);
                 let navigation_writes = workspace.read(cx).navigation_writes();
+                #[cfg(feature = "whatsapp")]
+                let whatsapp = workspace.downgrade();
                 cx.on_app_quit(move |cx| {
                     let writes = navigation_writes.clone();
+                    #[cfg(feature = "whatsapp")]
+                    let shutdown_whatsapp = whatsapp.upgrade().and_then(|workspace| {
+                        workspace
+                            .read(cx)
+                            .whatsapp
+                            .as_ref()
+                            .map(whatsapp::Bridge::shutdown)
+                    });
+                    #[cfg(feature = "whatsapp")]
+                    let whatsapp_timeout = cx
+                        .background_executor()
+                        .timer(std::time::Duration::from_secs(2));
                     cx.background_executor().spawn(async move {
                         if let Err(error) = writes.flush() {
                             diagnostics::event(
@@ -169,6 +185,15 @@ fn run_desktop(
                                     "kind": format!("{:?}", error.kind()),
                                 }),
                             );
+                        }
+                        #[cfg(feature = "whatsapp")]
+                        if let Some(shutdown) = shutdown_whatsapp {
+                            use std::pin::pin;
+                            let _ = futures_util::future::select(
+                                pin!(shutdown),
+                                pin!(whatsapp_timeout),
+                            )
+                            .await;
                         }
                     })
                 })
