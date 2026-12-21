@@ -9,25 +9,18 @@ use std::{
         atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread::{self, JoinHandle},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::ActivityFeed;
-use crate::{
-    accounts,
-    chat::{self, Timeline},
-    live::TurnStatus,
-};
+use crate::{accounts, live::TurnStatus};
 
 pub(super) const LIVE_ENV: &str = "ANGELOS_CLAUDE_LIVE";
 const REGISTRATION: &str = "angelos-claude-active.json";
 const SNAPSHOT: &str = "activity.json";
-const MAX_TURNS: usize = 40;
-const MAX_TEXT: usize = 24 * 1024;
 const MAX_HOOK_INPUT: u64 = 1024 * 1024;
 const EVENTS: [&str; 6] = [
     "SessionStart",
@@ -68,12 +61,8 @@ struct Hook {
 #[serde(tag = "hook_event_name")]
 enum HookEvent {
     SessionStart,
-    UserPromptSubmit {
-        prompt: String,
-    },
-    Stop {
-        last_assistant_message: Option<String>,
-    },
+    UserPromptSubmit,
+    Stop,
     StopFailure,
     Interrupt,
     SessionEnd,
@@ -81,31 +70,12 @@ enum HookEvent {
     Other,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum TurnState {
-    InProgress,
-    Completed,
-    Failed,
-    Interrupted,
-}
-
-#[derive(Deserialize, Serialize)]
-struct RecordedTurn {
-    id: Uuid,
-    prompt: String,
-    response: Option<String>,
-    state: TurnState,
-}
-
 #[derive(Deserialize, Serialize)]
 struct Activity {
     conversation: Uuid,
     cwd: PathBuf,
     binding: PathBuf,
-    #[serde(default)]
-    restored_status: TurnStatus,
-    turns: Vec<RecordedTurn>,
+    status: TurnStatus,
 }
 
 impl Activity {
@@ -113,24 +83,6 @@ impl Activity {
         match TurnStatus::restore(home, &conversation.to_string()) {
             Some(TurnStatus::Completed) => TurnStatus::Completed,
             _ => TurnStatus::Idle,
-        }
-    }
-
-    fn turn_status(&self) -> TurnStatus {
-        match self.turns.last().map(|turn| turn.state) {
-            Some(TurnState::InProgress) => TurnStatus::Working,
-            Some(TurnState::Completed) => TurnStatus::Completed,
-            Some(_) => TurnStatus::Idle,
-            None => self.restored_status,
-        }
-    }
-
-    fn finish(&mut self, state: TurnState, response: Option<String>) {
-        if let Some(turn) = self.turns.last_mut()
-            && matches!(turn.state, TurnState::InProgress)
-        {
-            turn.state = state;
-            turn.response = response.map(trimmed);
         }
     }
 
@@ -142,72 +94,29 @@ impl Activity {
             accounts::write_atomic(&self.binding, hook.session_id.to_string().as_bytes())?;
             if hook.session_id != self.conversation {
                 self.conversation = hook.session_id;
-                self.restored_status = Self::restore_status(home, self.conversation);
-                self.turns.clear();
+                self.status = Self::restore_status(home, self.conversation);
+            } else if self.status == TurnStatus::Working {
+                self.status = TurnStatus::Idle;
             }
-            self.finish(TurnState::Interrupted, None);
             return Ok(true);
         }
         if hook.session_id != self.conversation {
             return Ok(false);
         }
-        match hook.event {
-            HookEvent::UserPromptSubmit { prompt } => {
-                self.finish(TurnState::Interrupted, None);
-                if self.turns.len() >= MAX_TURNS {
-                    self.turns.remove(0);
-                }
-                self.turns.push(RecordedTurn {
-                    id: Uuid::new_v4(),
-                    prompt: trimmed(prompt),
-                    response: None,
-                    state: TurnState::InProgress,
-                });
+        let status = match hook.event {
+            HookEvent::UserPromptSubmit => TurnStatus::Working,
+            HookEvent::Stop if self.status == TurnStatus::Working => TurnStatus::Completed,
+            HookEvent::StopFailure | HookEvent::Interrupt | HookEvent::SessionEnd
+                if self.status == TurnStatus::Working =>
+            {
+                TurnStatus::Idle
             }
-            HookEvent::Stop {
-                last_assistant_message,
-            } => self.finish(TurnState::Completed, last_assistant_message),
-            HookEvent::StopFailure => self.finish(TurnState::Failed, None),
-            HookEvent::Interrupt | HookEvent::SessionEnd => {
-                self.finish(TurnState::Interrupted, None)
-            }
-            HookEvent::Other | HookEvent::SessionStart => return Ok(false),
-        }
-        Ok(true)
+            _ => return Ok(false),
+        };
+        let changed = self.status != status;
+        self.status = status;
+        Ok(changed)
     }
-
-    fn timeline(self) -> Timeline {
-        let turns = self
-            .turns
-            .into_iter()
-            .map(|turn| {
-                let mut items = vec![chat::Item::UserMessage {
-                    content: vec![chat::Input::Text { text: turn.prompt }],
-                }];
-                if let Some(response) = turn.response {
-                    items.push(chat::Item::AgentMessage { text: response });
-                }
-                let status = match turn.state {
-                    TurnState::Completed => chat::TurnStatus::Completed,
-                    TurnState::InProgress => chat::TurnStatus::InProgress,
-                    TurnState::Failed => chat::TurnStatus::Failed,
-                    TurnState::Interrupted => chat::TurnStatus::Interrupted,
-                };
-                chat::Turn {
-                    id: turn.id.to_string(),
-                    status,
-                    items,
-                    error: None,
-                }
-            })
-            .collect();
-        Timeline::new(self.conversation.to_string(), turns, None)
-    }
-}
-
-fn trimmed(mut text: String) -> String {
-    text.truncate(text.floor_char_boundary(MAX_TEXT));
-    text
 }
 
 fn read_snapshot(dir: &Path) -> io::Result<Activity> {
@@ -219,10 +128,6 @@ fn snapshot_lock(dir: &Path) -> io::Result<fs::File> {
         .read(true)
         .write(true)
         .open(dir.join("activity.lock"))
-}
-
-fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
-    accounts::write_atomic(path, &serde_json::to_vec(value)?)
 }
 
 fn record_hook(dir: &Path, hook: Hook) -> io::Result<()> {
@@ -237,10 +142,10 @@ fn record_hook(dir: &Path, hook: Hook) -> io::Result<()> {
         return Ok(());
     }
     let mut activity = read_snapshot(dir)?;
-    let previous = (activity.conversation, activity.turn_status());
+    let previous = (activity.conversation, activity.status);
     if activity.apply(home, hook)? {
-        write_json(&dir.join(SNAPSHOT), &activity)?;
-        let current = (activity.conversation, activity.turn_status());
+        accounts::write_json_atomic(&dir.join(SNAPSHOT), &activity)?;
+        let current = (activity.conversation, activity.status);
         if previous != current {
             current.1.save(home, &current.0.to_string());
         }
@@ -281,14 +186,13 @@ impl LiveHost {
             conversation,
             cwd: cwd.canonicalize()?,
             binding,
-            restored_status: Activity::restore_status(home, conversation),
-            turns: Vec::new(),
+            status: Activity::restore_status(home, conversation),
         };
         fs::File::create(dir.join("activity.lock"))?;
-        write_json(&dir.join(SNAPSHOT), &activity)?;
-        write_json(&dir.join("settings.json"), &settings_json(executable))?;
-        write_json(&dir.join("mcp.json"), &mcp_config_json(executable, home))?;
-        let status = Arc::new(AtomicU8::new(activity.turn_status() as u8));
+        accounts::write_json_atomic(&dir.join(SNAPSHOT), &activity)?;
+        accounts::write_json_atomic(&dir.join("settings.json"), &settings_json(executable))?;
+        accounts::write_json_atomic(&dir.join("mcp.json"), &mcp_config_json(executable, home))?;
+        let status = Arc::new(AtomicU8::new(activity.status as u8));
         let stopped = Arc::new(AtomicBool::new(false));
         let worker = thread::Builder::new()
             .name("angelos-claude-activity".into())
@@ -307,7 +211,7 @@ impl LiveHost {
                             if stamp != previous
                                 && let Ok(snapshot) = read_snapshot(&dir)
                             {
-                                status.store(snapshot.turn_status() as u8, Ordering::Relaxed);
+                                status.store(snapshot.status as u8, Ordering::Relaxed);
                                 previous = stamp;
                             }
                             let _ = lock.unlock();
@@ -323,7 +227,7 @@ impl LiveHost {
             stopped,
             worker: Some(worker),
         };
-        write_json(&host.registration, &host.dir())?;
+        accounts::write_json_atomic(&host.registration, &host.dir())?;
         Ok(host)
     }
 
@@ -369,35 +273,12 @@ fn active_dir(home: &Path) -> io::Result<PathBuf> {
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("angelos-claude-"))
     {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeActivityFolderInvalid"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "claudeActivityFolderInvalid",
+        ));
     }
     Ok(dir)
-}
-
-pub(super) struct ClaudeActivity;
-
-impl ActivityFeed for ClaudeActivity {
-    fn stamp(&self, home: &Path) -> io::Result<SystemTime> {
-        let dir = active_dir(home)?;
-        let lock = snapshot_lock(&dir)?;
-        lock.lock_shared()?;
-        let result = fs::metadata(dir.join(SNAPSHOT)).and_then(|metadata| metadata.modified());
-        let _ = lock.unlock();
-        result
-    }
-
-    fn load(&self, home: &Path) -> io::Result<Timeline> {
-        let dir = active_dir(home)?;
-        let lock = snapshot_lock(&dir)?;
-        lock.lock_shared()?;
-        let result = read_snapshot(&dir);
-        let _ = lock.unlock();
-        Ok(result?.timeline())
-    }
-
-    fn load_older(&self, _home: &Path, _conversation: &str, _cursor: &str) -> io::Result<Timeline> {
-        Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "claudeNoOlderActivity"))
-    }
 }
 
 #[cfg(test)]

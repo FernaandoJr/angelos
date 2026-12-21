@@ -24,11 +24,10 @@ alacritty_terminal = "0.26.0"
 # agnostic, so it works on GPUI's foreground executor without pulling in a
 # runtime; already in the lockfile through GPUI.
 async-channel = "2.5"
-# No default features: the view uses core GPUI only, not the component
-# library or the bundled assets. Bump together with consumers' pin - two
-# `gpui` versions in one build are two incompatible `Entity` types.
+# The terminal link confirmation uses the component library. Keep bundled
+# assets disabled and bump GPUI together with consumers to share Entity types.
 # `gpui-pre` is the GPUI engine: 0.12 fails to build without one.
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre"] }
+gpui-kit = { version = "=0.12.0", default-features = false, features = ["component", "gpui-pre"] }
 gpui-icons = "=0.8.0"
 parking_lot = "0.12.5"
 portable-pty = { version = "0.9.0", optional = true }

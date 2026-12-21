@@ -93,18 +93,13 @@ pub(crate) fn history(home: &Path) -> io::Result<Vec<CheckRecord>> {
 }
 
 fn save_record(home: &Path, record: CheckRecord) -> io::Result<Vec<CheckRecord>> {
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(home.join("angelos-window-history.lock"))?;
-    lock.lock()?;
+    let _lock = crate::platform::lock_file(&home.join("angelos-window-history.lock"))?;
     let mut records = history(home)?;
     records.retain(|entry| (entry.slot, entry.immediate) != (record.slot, record.immediate));
     records.push(record);
     records.sort_by_key(|entry| std::cmp::Reverse(entry.slot));
     records.truncate(50);
-    accounts::write_atomic(&home.join(HISTORY_FILE), &serde_json::to_vec(&records)?)?;
+    accounts::write_json_atomic(&home.join(HISTORY_FILE), &records)?;
     Ok(records)
 }
 
@@ -291,7 +286,10 @@ pub(crate) fn assess(
         (WindowCheck::Immediate(due_at), None) => due_at,
         (WindowCheck::Immediate(due_at), Some(window))
             if window.is_idle_estimate(now)
-                || (window.used_percent == 0 && window.resets_at.is_none()) => due_at,
+                || (window.used_percent == 0 && window.resets_at.is_none()) =>
+        {
+            due_at
+        }
         (_, Some(window)) => window.resets_at.ok_or(Outcome::Unconfirmed)?,
         (WindowCheck::Scheduled, None) => return Err(Outcome::Unconfirmed),
     };
@@ -318,12 +316,7 @@ fn last_attempt(home: &Path) -> io::Result<Option<u64>> {
 }
 
 pub(crate) fn reserve(home: &Path, due_at: u64, now: u64) -> io::Result<bool> {
-    let lock = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(home.join("angelos-automatic-window.lock"))?;
-    lock.lock()?;
+    let _lock = crate::platform::lock_file(&home.join("angelos-automatic-window.lock"))?;
     if last_attempt(home)?.is_some_and(|previous| previous >= due_at) {
         return Ok(false);
     }

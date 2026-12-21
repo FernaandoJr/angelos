@@ -27,6 +27,13 @@ pub(crate) struct LimitWindow {
 }
 
 impl LimitWindow {
+    pub(crate) fn remaining_percent(&self) -> f64 {
+        100.0
+            - self
+                .precise_used_percent
+                .unwrap_or(f64::from(self.used_percent))
+                .clamp(0.0, 100.0)
+    }
     pub(crate) fn is_idle_estimate(&self, observed_at: u64) -> bool {
         self.used_percent == 0
             && self
@@ -125,6 +132,38 @@ impl Limits {
                 .windows()
                 .any(|window| window.resets_at.is_some_and(|reset| reset <= now))
     }
+
+    pub(crate) fn exhausted(&self, now: u64) -> bool {
+        self.observed_at > 0
+            && !self.stale(now)
+            && self.windows().any(|window| {
+                window.resets_at.is_some_and(|reset| reset > now)
+                    && window
+                        .precise_used_percent
+                        .unwrap_or(f64::from(window.used_percent))
+                        >= 100.0
+            })
+    }
+}
+
+#[test]
+fn exhaustion_requires_a_fresh_snapshot_and_an_unexpired_window() {
+    let limits = |used_percent, resets_at, observed_at| Limits {
+        pair: LimitPair {
+            primary: Some(LimitWindow {
+                used_percent,
+                resets_at: Some(resets_at),
+                ..Default::default()
+            }),
+            secondary: None,
+        },
+        observed_at,
+        ..Default::default()
+    };
+    assert!(limits(100, 500, 200).exhausted(201));
+    assert!(!limits(99, 500, 200).exhausted(201));
+    assert!(!limits(100, 201, 200).exhausted(201));
+    assert!(!limits(100, 500, 200).exhausted(320));
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -176,19 +215,66 @@ pub(crate) fn now() -> u64 {
 }
 
 pub(crate) fn read(home: &Path, thread: Option<&str>) -> ProfileUsage {
-    ProfileUsage {
-        identity: None,
-        limits: read_file(home, LIMIT_FILE),
-        tokens: thread
-            .and_then(|id| read_file::<BTreeMap<String, TokenUsage>>(home, TOKEN_FILE)?.remove(id)),
-        error: None,
+    let mut snapshot = ProfileUsage::default();
+    match read_file(home, LIMIT_FILE) {
+        Ok(limits) => snapshot.limits = limits,
+        Err(error) => snapshot.error = Some(format!("{LIMIT_FILE}: {error}")),
+    }
+    if let Some(id) = thread {
+        match read_file::<BTreeMap<String, TokenUsage>>(home, TOKEN_FILE) {
+            Ok(entries) => snapshot.tokens = entries.and_then(|mut entries| entries.remove(id)),
+            Err(error) if snapshot.error.is_none() => {
+                snapshot.error = Some(format!("{TOKEN_FILE}: {error}"));
+            }
+            Err(_) => {}
+        }
+    }
+    snapshot
+}
+
+pub(crate) fn invalidate_limits(home: &Path) -> io::Result<()> {
+    let _guard = lock_snapshot(home, "angelos-rate-limits.lock")?;
+    match fs::remove_file(home.join(LIMIT_FILE)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
-fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> Option<T> {
-    fs::read(home.join(file))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+pub(crate) fn refresh_for_rotation(
+    home: &Path,
+    refresh: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let snapshot = home.join(LIMIT_FILE);
+    let modified = || {
+        fs::metadata(&snapshot)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    };
+    let before = modified();
+    // If both locks are needed, acquire the refresh lock before the snapshot lock.
+    let _guard = lock_snapshot(home, "angelos-rotation-refresh.lock")?;
+    if modified().is_some_and(|after| Some(after) != before)
+        && read(home, None)
+            .limits
+            .is_some_and(|limits| !limits.stale(now()))
+    {
+        return Ok(());
+    }
+    refresh()
+}
+
+fn read_file<T: serde::de::DeserializeOwned>(home: &Path, file: &str) -> io::Result<Option<T>> {
+    match fs::read(home.join(file)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(io::Error::from),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn lock_snapshot(home: &Path, file: &str) -> io::Result<fs::File> {
+    crate::platform::lock_file(&home.join(file))
 }
 
 pub(crate) fn refresh_with(
@@ -197,8 +283,9 @@ pub(crate) fn refresh_with(
     read_limits: impl FnOnce(&Path) -> io::Result<LimitObservation>,
 ) -> io::Result<()> {
     if !manual
-        && read_file::<Limits>(home, LIMIT_FILE)
-            .is_some_and(|value| now().saturating_sub(value.observed_at) < REFRESH_SECONDS)
+        && read_file::<Limits>(home, LIMIT_FILE).is_ok_and(|value| {
+            value.is_some_and(|value| now().saturating_sub(value.observed_at) < REFRESH_SECONDS)
+        })
     {
         return Ok(());
     }
@@ -226,14 +313,13 @@ pub(crate) fn save_limits(
     observation: LimitObservation,
     sparse: bool,
 ) -> io::Result<()> {
-    static SAVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = SAVE.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = lock_snapshot(home, "angelos-rate-limits.lock")?;
     let LimitObservation {
         primary_id,
         mut pair,
         mut other_limits,
     } = observation;
-    let previous = read_file::<Limits>(home, LIMIT_FILE)
+    let previous = read_file::<Limits>(home, LIMIT_FILE)?
         .filter(|value| value.primary_limit_id.as_deref().unwrap_or("codex") == primary_id)
         .unwrap_or_default();
     let sampled_at = now();
@@ -264,15 +350,15 @@ pub(crate) fn save_limits(
             "O provedor não informou limites para este perfil.",
         ));
     }
-    accounts::write_atomic(
+    accounts::write_json_atomic(
         &home.join(LIMIT_FILE),
-        &serde_json::to_vec(&Limits {
+        &Limits {
             pair,
             primary_limit_id: Some(primary_id),
             observed_at,
             other_limits,
             last_active_resets,
-        })?,
+        },
     )
 }
 
@@ -320,38 +406,253 @@ pub(super) fn observe_codex(home: &Path, packet: &Value) {
 }
 
 pub(crate) fn save_tokens(home: &Path, id: &str, tokens: TokenUsage) -> io::Result<()> {
-    let mut entries: BTreeMap<String, TokenUsage> = read_file(home, TOKEN_FILE).unwrap_or_default();
+    let _guard = lock_snapshot(home, "angelos-token-usage.lock")?;
+    let mut entries: BTreeMap<String, TokenUsage> =
+        read_file(home, TOKEN_FILE)?.unwrap_or_default();
     entries.insert(id.to_owned(), tokens);
-    accounts::write_atomic(&home.join(TOKEN_FILE), &serde_json::to_vec(&entries)?)
+    accounts::write_json_atomic(&home.join(TOKEN_FILE), &entries)
 }
 
 pub(crate) fn seed_tokens(home: &Path, id: &str, rollout: &Path) -> io::Result<()> {
+    if let Some(snapshot) = latest_rollout_tokens(&read_rollout_tail(rollout)?) {
+        save_tokens(home, id, snapshot)?;
+    }
+    Ok(())
+}
+
+fn read_rollout_tail(rollout: &Path) -> io::Result<Vec<u8>> {
     let mut file = fs::File::open(rollout)?;
     let size = file.metadata()?.len();
     let offset = size.saturating_sub(512 * 1024);
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
     file.take(size - offset).read_to_end(&mut bytes)?;
-    let snapshot = bytes.rsplit(|byte| *byte == b'\n').find_map(|line| {
-        if !line.windows(11).any(|window| window == b"token_count") {
-            return None;
-        }
-        let entry: Value = serde_json::from_slice(line).ok()?;
-        if entry["type"] != "event_msg" || entry["payload"]["type"] != "token_count" {
-            return None;
-        }
-        serde_json::from_value::<TokenUsage>(entry["payload"]["info"].clone()).ok()
-    });
-    if let Some(snapshot) = snapshot {
-        save_tokens(home, id, snapshot)?;
+    Ok(bytes)
+}
+
+fn latest_rollout_tokens(bytes: &[u8]) -> Option<TokenUsage> {
+    let finder = memchr::memmem::Finder::new(b"token_count");
+    let mut end = bytes.len();
+    memchr::memrchr_iter(b'\n', bytes)
+        .map(|separator| separator + 1)
+        .chain(std::iter::once(0))
+        .find_map(|start| {
+            let line = &bytes[start..end];
+            end = start.saturating_sub(1);
+            finder.find(line)?;
+            decode_rollout_tokens(line)
+        })
+}
+
+fn decode_rollout_tokens(line: &[u8]) -> Option<TokenUsage> {
+    let entry: Value = serde_json::from_slice(line).ok()?;
+    if entry["type"] != "event_msg" || entry["payload"]["type"] != "token_count" {
+        return None;
     }
-    Ok(())
+    serde_json::from_value(entry["payload"]["info"].clone()).ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quota_writer_child() -> io::Result<()> {
+        let Some(home) =
+            std::env::var_os("ANGELOS_QUOTA_LOCK_TEST_HOME").map(std::path::PathBuf::from)
+        else {
+            return Ok(());
+        };
+        fs::write(home.join("writer-ready"), b"")?;
+        save_limits(
+            &home,
+            crate::provider::codex::decode_sparse_usage(&json!({
+                "secondary": {"usedPercent": 31, "windowDurationMins": 10080},
+            }))?,
+            true,
+        )
+    }
+
+    #[test]
+    fn quota_merge_observes_the_snapshot_committed_by_another_process() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let guard = lock_snapshot(home.path(), "angelos-rate-limits.lock")?;
+        let mut writer = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "usage::tests::quota_writer_child"])
+            .env("ANGELOS_QUOTA_LOCK_TEST_HOME", home.path())
+            .spawn()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !home.path().join("writer-ready").exists() {
+            assert!(writer.try_wait()?.is_none());
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            writer.try_wait()?.is_none(),
+            "the writer must wait for the snapshot lock"
+        );
+        let observation = crate::provider::codex::decode_sparse_usage(&json!({
+            "primary": {"usedPercent": 12, "windowDurationMins": 300},
+        }))?;
+        let sample = now();
+        accounts::write_json_atomic(
+            &home.path().join(LIMIT_FILE),
+            &Limits {
+                pair: observation.pair,
+                observed_at: sample,
+                ..Limits::default()
+            },
+        )?;
+        drop(guard);
+        assert!(writer.wait()?.success());
+        let snapshot = read(home.path(), None).limits.unwrap();
+        assert_eq!(snapshot.pair.primary.unwrap().used_percent, 12);
+        assert_eq!(snapshot.pair.secondary.unwrap().used_percent, 31);
+        assert_eq!(snapshot.observed_at, sample);
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_token_history_is_reported_and_preserved() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join(TOKEN_FILE);
+        let corrupt = b"{\"previous\":";
+        fs::write(&path, corrupt)?;
+        let snapshot = read(home.path(), Some("new"));
+        assert!(snapshot.tokens.is_none());
+        assert!(
+            snapshot
+                .error
+                .is_some_and(|error| error.contains(TOKEN_FILE))
+        );
+        assert!(
+            save_tokens(
+                home.path(),
+                "new",
+                TokenUsage {
+                    total: TokenCounts::default(),
+                    last: TokenCounts::default(),
+                    model_context_window: None,
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(path)?, corrupt);
+        Ok(())
+    }
+
+    fn token_event(total_tokens: u64) -> String {
+        let counts = TokenCounts {
+            total_tokens,
+            ..TokenCounts::default()
+        };
+        json!({
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": TokenUsage {
+                    total: counts.clone(),
+                    last: counts,
+                    model_context_window: None,
+                },
+            },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn seed_tokens_uses_the_last_valid_event_in_the_rollout_tail() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let rollout = fixture.path().join("rollout.jsonl");
+        let old = token_event(1);
+        let latest = token_event(23);
+        fs::write(
+            &rollout,
+            format!(
+                "{old}\n{latest}\r\n{{\"type\":\"other\",\"payload\":\"token_count\"}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":"
+            ),
+        )?;
+        seed_tokens(fixture.path(), "thread", &rollout)?;
+        assert_eq!(
+            read(fixture.path(), Some("thread"))
+                .tokens
+                .unwrap()
+                .total
+                .total_tokens,
+            23
+        );
+
+        fs::write(&rollout, format!("{old}\n{}", "x".repeat(512 * 1024)))?;
+        seed_tokens(fixture.path(), "thread", &rollout)?;
+        assert_eq!(
+            read(fixture.path(), Some("thread"))
+                .tokens
+                .unwrap()
+                .total
+                .total_tokens,
+            23
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "comparative benchmark, run with --release --ignored --nocapture"]
+    fn benchmark_rollout_token_scan() -> io::Result<()> {
+        use std::{hint::black_box, time::Instant};
+
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("rollout.jsonl");
+        let output = "folder/file.rs regular output ".repeat(900);
+        let tool_event = json!({
+            "type": "response_item",
+            "payload": { "type": "function_call_output", "output": output },
+        })
+        .to_string();
+        let tail = format!("{tool_event}\n").repeat(22);
+        let recent = token_event(23);
+        let original = |bytes: &[u8]| {
+            bytes.rsplit(|byte| *byte == b'\n').find_map(|line| {
+                line.windows(11)
+                    .any(|window| window == b"token_count")
+                    .then(|| decode_rollout_tokens(line))
+                    .flatten()
+            })
+        };
+        for (label, data) in [
+            ("no event in tail", tail.clone()),
+            ("recent event", format!("{tail}{recent}\n")),
+        ] {
+            let tail = &data.as_bytes()[data.len().saturating_sub(512 * 1024)..];
+            assert_eq!(original(tail), latest_rollout_tokens(tail));
+            fs::write(&path, &data)?;
+            let scan = |read_tokens: &dyn Fn(&[u8]) -> Option<TokenUsage>| {
+                let start = Instant::now();
+                for _ in 0..400 {
+                    black_box(read_tokens(black_box(tail)));
+                }
+                start.elapsed()
+            };
+            let read_and_scan =
+                |read_tokens: &dyn Fn(&[u8]) -> Option<TokenUsage>| -> io::Result<_> {
+                    let start = Instant::now();
+                    for _ in 0..400 {
+                        black_box(read_tokens(black_box(&read_rollout_tail(&path)?)));
+                    }
+                    Ok(start.elapsed())
+                };
+            for _ in 0..3 {
+                let before = scan(&original);
+                let after = scan(&latest_rollout_tokens);
+                println!("{label}, scan: {before:?} -> {after:?}");
+                let before = read_and_scan(&original)?;
+                let after = read_and_scan(&latest_rollout_tokens)?;
+                println!("{label}, read and scan: {before:?} -> {after:?}");
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn idle_estimate_requires_zero_usage_and_a_full_window_from_the_observation() {

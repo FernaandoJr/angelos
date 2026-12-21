@@ -2,6 +2,123 @@
 
 ## Unreleased
 
+## v0.10.0
+
+Angelos 0.10.0 makes routine profile and project changes less disruptive and keeps Git panel state tied to the current checkout. It includes the conversation history and batch archive improvements documented in 0.9.0.
+
+### Improved
+
+- Save routine desktop preferences and create or rename provider profiles in the background.
+- Show a newly saved provider profile without rereading the profile directory.
+- Reuse shared project settings, icon pickers, and provider setup components.
+
+### Fixed
+
+- Keep Git file filters and commit drafts scoped to the current checkout when switching projects.
+- Remove the settings panel for the retired workspace editor menu. Saved editor preferences remain in the layout file.
+- Read the release version from Windows checkouts and keep the Linux packaging script compatible with WSL.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
+## v0.9.0
+
+Angelos 0.9.0 speeds up local conversation history and batch archive previews, and makes desktop navigation saves more responsive.
+
+### Improved
+
+- Reuse conversation metadata when refreshing large Codex histories. On Windows, the benchmark for 50,000 rollout files fell from 6.57 s to 3.02 s on the initial scan and 361 ms on a refresh with a populated index.
+- Prepare batch archive previews with fewer Git subprocesses. Confirmation still revalidates each worktree before removal and preserves branches and conversation history.
+- Move routine navigation saves off the desktop thread and reduce copying when staging tab changes.
+- Wake idle usage polling on demand and refresh up to four profiles concurrently.
+
+### Fixed
+
+- Coordinate quota snapshot writes across processes and report unreadable snapshots.
+- Keep the MCP server responsive to subsequent requests after rejecting an oversized input line.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
+## v0.8.0
+
+### Added
+
+- Configure a shared Codex rotation queue, quota threshold, and account selection strategy in Providers. Refreshing usage through MCP can evaluate the policy immediately.
+
+- Let a Codex project chat resume with a designated reserve profile when the current account reaches its usage limit.
+- Sign in to a saved Codex profile in the browser from Settings → Providers, and confirm account changes before replacing its saved credentials.
+
+### Improved
+
+- Increase the size of the app logo in the title bar.
+
+### Fixed
+
+- Allow Codex account fallback after a successful turn exhausts the active quota window.
+- Use consistent padding around project rows in the sidebar.
+
+## v0.7.1
+
+### Improved
+
+- **Readable worktree paths.** New managed checkouts use a repository folder and a generated two-word name. Private chat branches use the same name, while stable IDs continue to identify sessions internally.
+- **Project icons and navigation.** Projects use the GitHub owner's avatar by default when available. Choose from Lucide icons, search a scrollable emoji catalog, upload an image, or look up a website favicon. Expanded projects group their chats in one card. Hide and delete actions sit at the bottom of chat menus.
+- **Cross-project delegation.** MCP callers can opt in to opening a closed destination chat in the background. The chat resumes its saved conversation or starts its first one using the configured provider account and worktree.
+
+### Fixed
+
+- **Codex session isolation.** Concurrent project chats can use the same account while retaining separate conversations. Concurrent delegations to one chat receive replies from their own turns.
+- **Terminal connection on Windows.** The Codex terminal relay retries startup connections and records handshake failures with the chat ID.
+- **Project settings.** Opening the icon picker avoids a stack overflow. Scrolling the emoji grid keeps the settings page in place.
+
+## v0.7.0
+
+### Added
+
+- **Project-scoped agents and tabs.** Choose which provider accounts belong to each repository. Each project restores its own conversations, active tab, and terminal directories. Switch projects while agents keep working.
+- **Isolated Git worktrees.** New project chats start in private worktrees created on demand. Agents can share a checkout while keeping independent conversations. The sidebar shows the chats under each project.
+- **Project identity and visibility.** Rename projects, choose initials, a Lucide icon, or an emoji, and set a custom color. Use the GitHub repository owner's avatar or import a local image. Hide and restore projects from Settings, and hide or remove individual chats from their menus.
+- **Cross-project MCP delegation.** Discover projects, chats, and managed worktrees using stable IDs. Delegate to an exact chat across projects. Angelos verifies the destination conversation and checkout before sending.
+
+### Improved
+
+- **Window layout.** Session tabs share the title bar with the window controls. History arrows revisit tabs within the current project, and the title-bar button toggles source control.
+- **Project navigation.** Project actions are available next to the name, and Settings lists projects as individual sidebar items. Agent chats use compact tree indentation and rounded selection states.
+
+### Fixed
+
+- **Worktree creation on Windows.** Closing the creation dialog no longer attempts to translate an empty title. Localization diagnostics tolerate a failed write to stderr.
+- **OpenCode reply collection.** Transient polling timeouts retry the read without resubmitting the turn.
+- **Terminal rendering.** Full-screen terminal backgrounds fill the surrounding gutters. Sent Codex prompts use the same light-mode background as the composer.
+
+## v0.6.1
+
+### Maintenance
+
+- Patch release for testing in-app updates from v0.6.0 on Windows and Linux.
+
+## v0.6.0
+
+### Added
+
+- **In-app updates for Windows and Linux.** Download stable releases from Settings or the update notification, see progress, and cancel before installation. Angelos verifies the package size and SHA-256 before offering to install and restart.
+- **Portable update recovery.** Windows ZIP and Linux tar.gz installations restore the previous executable if the new version fails to start. Windows installer builds update through Inno Setup.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP
+- Linux x86-64 portable archive
+- SHA-256 checksums for all packages
+
+Install v0.6.0 manually if your current version predates the in-app updater.
+
 ## v0.5.4
 
 ### Fixed

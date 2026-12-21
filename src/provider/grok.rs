@@ -15,26 +15,18 @@ const PROGRAM: &str = if cfg!(windows) { "grok.exe" } else { "grok" };
 pub(super) struct Grok;
 
 impl ProviderAdapter for Grok {
-    fn id(&self) -> ProviderId {
-        ID
-    }
-    fn name(&self) -> &'static str {
-        "Grok Build"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "grokDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-grok.svg",
-            bytes: Some(include_bytes!("../../assets/grok.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ID,
+            name: "Grok Build",
+            description_key: "grokDescription",
+            icon_path: "icons/angelos-grok.svg",
+            icon_bytes: Some(include_bytes!("../../assets/grok.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://docs.grok.com/build/whats-new"),
+            setup: Some("https://docs.grok.com/build/agents-window/help/getting-started/install"),
+        };
+        &METADATA
     }
 
     fn installer(&self) -> Option<install::Installer> {
@@ -265,7 +257,10 @@ mod tests {
             unreachable!();
         };
         let mut state = crate::live::ConversationTitle::default();
-        source.refresh(&mut state)?;
+        source.refresh(
+            &mut state,
+            &mut crate::live::ConversationTitleIndexes::default(),
+        )?;
         assert!(state.title.is_none());
         std::fs::create_dir_all(path.parent().unwrap())?;
         for title in ["First title", "Renamed conversation"] {
@@ -275,7 +270,10 @@ mod tests {
                     "sessionId": id, "title": title
                 }))?,
             )?;
-            source.refresh(&mut state)?;
+            source.refresh(
+                &mut state,
+                &mut crate::live::ConversationTitleIndexes::default(),
+            )?;
             assert_eq!(state.title.as_deref(), Some(title));
         }
         assert!(conversation_title(home.path(), "../other").is_none());

@@ -124,7 +124,10 @@ impl Client {
             timeout,
         )?;
         if result.protocol_version != 1 {
-            return Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "incompatibleAcpVersion"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::Unsupported,
+                "incompatibleAcpVersion",
+            ));
         }
         Ok(result)
     }
@@ -142,7 +145,10 @@ impl Client {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err(crate::i18n::io_message(io::ErrorKind::TimedOut, "cliTimedOut"));
+                return Err(crate::i18n::io_message(
+                    io::ErrorKind::TimedOut,
+                    "cliTimedOut",
+                ));
             }
             let message = self
                 .frames
@@ -169,11 +175,14 @@ impl Client {
                 continue;
             }
             if let Some(result) = message.get("result") {
-                return serde_json::from_value(result.clone()).map_err(io::Error::other);
+                return serde::Deserialize::deserialize(result).map_err(io::Error::other);
             }
             let code = message["error"]["code"].as_i64().unwrap_or(-32603);
             if code == -32000 {
-                return Err(crate::i18n::io_message(io::ErrorKind::PermissionDenied, "providerSignInRequired"));
+                return Err(crate::i18n::io_message(
+                    io::ErrorKind::PermissionDenied,
+                    "providerSignInRequired",
+                ));
             }
             return Err(io::Error::other(crate::i18n::UiError::with_args(
                 "acpRequestFailed",
@@ -185,7 +194,10 @@ impl Client {
     fn write(&mut self, message: &Value) -> io::Result<()> {
         let mut frame = serde_json::to_vec(message)?;
         if frame.len() >= MAX_FRAME {
-            return Err(crate::i18n::io_message(io::ErrorKind::InvalidInput, "acpFrameTooLarge"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::InvalidInput,
+                "acpFrameTooLarge",
+            ));
         }
         frame.push(b'\n');
         self.input.write_all(&frame)
@@ -217,14 +229,23 @@ fn read_frame(input: &mut impl BufRead) -> io::Result<Value> {
     let mut line = Vec::new();
     input.take(MAX_FRAME as u64).read_until(b'\n', &mut line)?;
     if line.is_empty() {
-        return Err(crate::i18n::io_message(io::ErrorKind::UnexpectedEof, "acpSessionEnded"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::UnexpectedEof,
+            "acpSessionEnded",
+        ));
     }
     if line.last() != Some(&b'\n') {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "acpInvalidFrame"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "acpInvalidFrame",
+        ));
     }
     let message: Value = serde_json::from_slice(&line)?;
     if message["jsonrpc"] != "2.0" {
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "invalidJsonRpcVersion"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "invalidJsonRpcVersion",
+        ));
     }
     Ok(message)
 }

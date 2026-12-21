@@ -20,7 +20,6 @@ pub(crate) fn load_photo() -> Option<Arc<Image>> {
 
 pub(crate) enum ProfileError {
     InvalidEmail,
-    Save(io::Error),
     Photo(PhotoError),
 }
 
@@ -30,7 +29,6 @@ impl ProfileError {
 
         match self {
             Self::InvalidEmail => message!(language, "invalidEmail"),
-            Self::Save(error) => message!(language, "profileSaveFailed", detail = error.to_string()),
             Self::Photo(error) => error.localized(language),
         }
     }
@@ -49,22 +47,28 @@ impl From<io::Error> for PhotoError {
 }
 
 impl PhotoError {
-    fn localized(&self, language: crate::i18n::Language) -> String {
+    pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
         use crate::i18n::message;
 
         match self {
             Self::TooLarge => message!(language, "photoTooLarge"),
             Self::UnsupportedFormat => message!(language, "invalidPhotoFormat"),
-            Self::Other(detail) => message!(language, "profilePhotoFailed", detail = detail.as_str()),
+            Self::Other(detail) => {
+                message!(language, "profilePhotoFailed", detail = detail.as_str())
+            }
         }
     }
 }
 
 pub(crate) fn import_photo(path: &Path) -> Result<Arc<Image>, PhotoError> {
+    let bytes = normalize_photo(fs::File::open(path)?)?;
+    crate::accounts::write_atomic(&photo_path()?, &bytes)?;
+    Ok(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
+}
+
+pub(crate) fn normalize_photo(reader: impl Read) -> Result<Vec<u8>, PhotoError> {
     let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    reader.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(PhotoError::TooLarge);
     }
@@ -88,9 +92,7 @@ pub(crate) fn import_photo(path: &Path) -> Result<Arc<Image>, PhotoError> {
     photo
         .write_to(&mut png, image::ImageFormat::Png)
         .map_err(io::Error::other)?;
-    let bytes = png.into_inner();
-    crate::accounts::write_atomic(&photo_path()?, &bytes)?;
-    Ok(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
+    Ok(png.into_inner())
 }
 
 pub(crate) fn remove_photo() -> io::Result<()> {

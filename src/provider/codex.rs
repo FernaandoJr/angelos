@@ -7,6 +7,9 @@ use gpui_terminal::{PromptInput, PtyCommand};
 use super::*;
 use crate::{live, usage};
 
+#[path = "codex_sign_in.rs"]
+pub(crate) mod sign_in;
+
 pub(crate) const PROGRAM: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
 const SKILL_OVERRIDES: &str =
     r#"skills.config=[{name="orca-cli",enabled=false},{name="orca-computer-use",enabled=false}]"#;
@@ -14,6 +17,8 @@ const AMBIENT_CREDENTIALS: [&str; 3] = ["CODEX_API_KEY", "OPENAI_API_KEY", "CODE
 
 const PROMPT_INPUT: PromptInput = PromptInput {
     bordered_prompt_background: Some(0x3b3b3b),
+    // Codex's fallback fill for submitted prompts (also xterm color 238).
+    history_prompt_background: Some(0x444444),
     newline: if cfg!(windows) { b"\x1b\r" } else { b"\n" },
     bracket_multiline_paste: true,
     accept_file_paths: true,
@@ -23,27 +28,22 @@ const PROMPT_INPUT: PromptInput = PromptInput {
 pub(crate) struct CodexAdapter;
 
 impl ProviderAdapter for CodexAdapter {
-    fn id(&self) -> ProviderId {
-        ProviderId::CODEX
+    fn can_move_conversation(&self) -> bool {
+        true
     }
 
-    fn name(&self) -> &'static str {
-        "Codex"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "codexDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-openai.svg",
-            bytes: Some(include_bytes!("../../assets/openai.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ProviderId::CODEX,
+            name: "Codex",
+            description_key: "codexDescription",
+            icon_path: "icons/angelos-openai.svg",
+            icon_bytes: Some(include_bytes!("../../assets/openai.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://learn.chatgpt.com/docs/codex/cli"),
+            setup: Some("https://github.com/openai/codex#install-and-run-codex-cli"),
+        };
+        &METADATA
     }
 
     fn support(&self, _capability: Capability) -> Support {
@@ -59,7 +59,13 @@ impl ProviderAdapter for CodexAdapter {
         request: SessionRequest<'_>,
         program: &Path,
     ) -> io::Result<Box<dyn AgentSession>> {
-        let options = session_options(&request.account.home, request.executable)?;
+        let mut options = Vec::from(session_options(&request.account.home, request.executable)?);
+        if let Some(checkout) = &request.checkout {
+            options.push(format!(
+                "mcp_servers.angelos.env.ANGELOS_PROJECT_CHAT=\"{}\"",
+                checkout.id
+            ));
+        }
         let checkout = request
             .checkout
             .as_ref()
@@ -94,21 +100,8 @@ impl ProviderAdapter for CodexAdapter {
         })
     }
 
-    fn list_conversations(
-        &self,
-        home: &Path,
-        checkout: Option<&Path>,
-    ) -> io::Result<Vec<Conversation>> {
-        live::list_conversations(home, checkout)
-    }
-
-    fn prepare_conversation_switch(
-        &self,
-        home: &Path,
-        target: &str,
-        checkout: Option<&Path>,
-    ) -> io::Result<bool> {
-        live::prepare_history_switch(home, target, checkout)
+    fn open_history(&self, home: &Path) -> io::Result<Box<dyn ConversationHistory>> {
+        Ok(Box::new(live::RolloutHistory::new(home.to_owned())))
     }
 
     fn usage(&self) -> Option<&dyn UsageSource> {
@@ -121,10 +114,6 @@ impl ProviderAdapter for CodexAdapter {
 
     fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
         Some(&CodexDelegation)
-    }
-
-    fn activity(&self) -> Option<&dyn ActivityFeed> {
-        Some(&CodexActivity)
     }
 }
 
@@ -176,6 +165,39 @@ pub(crate) fn session_options(home: &Path, executable: &Path) -> io::Result<[Str
 }
 
 impl AgentSession for live::LiveSession {
+    fn take_quota_failure(&self) -> Option<live::QuotaFailure> {
+        live::LiveSession::take_quota_failure(self)
+    }
+
+    fn quota_witness(&self) -> Option<live::QuotaFailure> {
+        live::LiveSession::quota_witness(self)
+    }
+
+    fn prepare_account_fallback(
+        &mut self,
+        destination: &Path,
+        failure: &live::QuotaFailure,
+        policy: Option<&crate::account_rotation::Policy>,
+    ) -> io::Result<String> {
+        live::LiveSession::prepare_account_fallback(self, destination, failure, policy)
+    }
+
+    fn confirm_account_fallback(&self, email: &str) -> io::Result<()> {
+        live::LiveSession::confirm_account_fallback(self, email)
+    }
+
+    fn account_fallback_stopped(&self) -> bool {
+        live::LiveSession::account_fallback_stopped(self)
+    }
+
+    fn stop_for_sign_in(&mut self) -> io::Result<bool> {
+        live::LiveSession::stop_for_sign_in(self)
+    }
+
+    fn confirm_checkout_move(&self) -> io::Result<()> {
+        live::LiveSession::confirm_checkout_move(self)
+    }
+
     fn terminal(&self) -> PtyCommand {
         live::LiveSession::terminal(self)
     }
@@ -190,6 +212,10 @@ impl AgentSession for live::LiveSession {
 
     fn take_new_approvals(&self) -> Vec<&'static str> {
         live::LiveSession::take_new_approvals(self)
+    }
+
+    fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
+        live::LiveSession::conversation_identity(self)
     }
 
     fn conversation_title_source(&self) -> Option<ConversationTitleSource> {
@@ -220,6 +246,10 @@ impl UsageSource for CodexUsage {
         live::read_account_identity(home)
     }
 
+    fn session_open(&self, home: &Path) -> bool {
+        live::account_session_open(home)
+    }
+
     fn usage_conversation(&self, home: &Path) -> Option<String> {
         live::usage_thread(home)
     }
@@ -235,8 +265,7 @@ pub(crate) fn refresh_usage(
     usage::refresh_with(home, manual, |home| {
         let response = read(home)?;
         let groups = &response["rateLimitsByLimitId"];
-        let group = groups.get("codex").unwrap_or(&response["rateLimits"]);
-        let mut result = decode_sparse_usage(group)?;
+        let mut result = decode_sparse_usage(primary_rate_limits(&response))?;
         result.other_limits = groups
             .as_object()
             .into_iter()
@@ -252,6 +281,50 @@ pub(crate) fn refresh_usage(
     })
 }
 
+fn primary_rate_limits(response: &serde_json::Value) -> &serde_json::Value {
+    response["rateLimitsByLimitId"]
+        .get("codex")
+        .unwrap_or(&response["rateLimits"])
+}
+
+#[cfg(test)]
+fn reserve_has_quota(response: &serde_json::Value, now: u64) -> io::Result<bool> {
+    reserve_meets_policy(response, now, None)
+}
+
+pub(crate) fn reserve_meets_policy(
+    response: &serde_json::Value,
+    now: u64,
+    policy: Option<&crate::account_rotation::Policy>,
+) -> io::Result<bool> {
+    let limits = decode_sparse_usage(primary_rate_limits(response))?.pair;
+    Ok(limits.windows().next().is_some()
+        && limits.windows().all(|window| {
+            window.resets_at.is_none_or(|reset| reset > now)
+                && window
+                    .precise_used_percent
+                    .unwrap_or(f64::from(window.used_percent))
+                    < 100.0
+        })
+        && !policy.is_some_and(|policy| policy.windows_trigger(limits.windows(), now)))
+}
+
+#[test]
+fn reserve_requires_a_nonexpired_window_with_remaining_quota() -> io::Result<()> {
+    use serde_json::json;
+
+    let snapshot = |used, resets| {
+        json!({
+            "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": used, "resetsAt": resets}}}
+        })
+    };
+    assert!(reserve_has_quota(&snapshot(45, 200), 100)?);
+    assert!(!reserve_has_quota(&snapshot(100, 200), 100)?);
+    assert!(!reserve_has_quota(&snapshot(45, 100), 100)?);
+    assert!(!reserve_has_quota(&json!({"rateLimits":{}}), 100)?);
+    Ok(())
+}
+
 pub(crate) fn decode_sparse_usage(
     snapshot: &serde_json::Value,
 ) -> io::Result<usage::LimitObservation> {
@@ -264,7 +337,19 @@ pub(crate) fn decode_sparse_usage(
 
 impl DelegationEndpoint for CodexDelegation {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>> {
-        Ok(Box::new(CodexTarget(live::Destination::capture(home)?)))
+        Ok(Box::new(CodexTarget(live::Destination::capture(
+            home, None,
+        )?)))
+    }
+    fn capture_project(
+        &self,
+        home: &Path,
+        chat: uuid::Uuid,
+    ) -> io::Result<Box<dyn DelegationTarget>> {
+        Ok(Box::new(CodexTarget(live::Destination::capture(
+            home,
+            Some(chat),
+        )?)))
     }
 }
 
@@ -283,6 +368,10 @@ impl DelegationTarget for CodexTarget {
         self.0.check_thread(expected)
     }
 
+    fn check_workspace(&self, chat: uuid::Uuid, directory: &Path) -> io::Result<()> {
+        self.0.check_workspace(chat, directory)
+    }
+
     fn send(
         self: Box<Self>,
         sender: &str,
@@ -290,36 +379,6 @@ impl DelegationTarget for CodexTarget {
         control: Option<&DelegationControl>,
     ) -> io::Result<Vec<String>> {
         live::send_to(self.0, sender, body, control)
-    }
-}
-
-struct CodexActivity;
-
-fn load_activity(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<Timeline> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Page {
-        data: Vec<crate::chat::Turn>,
-        next_cursor: Option<String>,
-    }
-
-    let (thread, response) = live::chat_page(home, cursor)?;
-    let mut page: Page = serde_json::from_value(response)?;
-    page.data.reverse();
-    Ok(Timeline::new(thread, page.data, page.next_cursor))
-}
-
-impl ActivityFeed for CodexActivity {
-    fn stamp(&self, home: &Path) -> io::Result<std::time::SystemTime> {
-        live::activity_stamp(home)
-    }
-
-    fn load(&self, home: &Path) -> io::Result<Timeline> {
-        load_activity(home, None)
-    }
-
-    fn load_older(&self, home: &Path, conversation: &str, cursor: &str) -> io::Result<Timeline> {
-        load_activity(home, Some((conversation, cursor)))
     }
 }
 

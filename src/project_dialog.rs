@@ -1,51 +1,59 @@
 use crate::i18n::{Language, message, translate};
-use crate::{
-    projects::Project,
-    theme::colors,
-    ui::action_button,
-    workspace::Workspace,
-};
+use crate::{projects::Project, theme::colors, ui::action_button, workspace::Workspace};
 use gpui_kit::component::{
     Disableable, Selectable, Sizable, WindowExt, button::ButtonVariants, input::Input,
 };
 use gpui_kit::{prelude::FluentBuilder, *};
 
+enum ProjectDialog<'a> {
+    Clone,
+    Worktree(uuid::Uuid),
+    Projects(
+        &'static str,
+        Option<&'a Entity<gpui_kit::component::input::InputState>>,
+    ),
+}
+
 impl Workspace {
-    fn dialog_title(&self) -> Option<&'static str> {
+    fn project_dialog(&self) -> Option<ProjectDialog<'_>> {
         if self.clone_open {
-            return Some("cloneRepository");
+            return Some(ProjectDialog::Clone);
         }
         self.selected_project?;
-        if self.worktree_form.is_some() {
-            Some("createWorkspace")
+        if let Some(project) = self.worktree_form {
+            Some(ProjectDialog::Worktree(project))
         } else if self.editing_project.is_some() {
-            Some("projectPreferences")
-        } else if self.archive_confirmation.is_some() {
-            Some("archiveWorkspace")
+            Some(ProjectDialog::Projects(
+                "projectPreferences",
+                Some(&self.project_preferences_inputs[0]),
+            ))
         } else if self.archive_batch.is_some() {
-            Some("batchArchive")
+            Some(ProjectDialog::Projects("batchArchive", None))
         } else if self.show_archived {
-            Some("archivedWorkspaces")
+            Some(ProjectDialog::Projects("archivedWorkspaces", None))
         } else {
             None
         }
     }
 
-    fn clear_dialog(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn reset_project_dialog(&mut self) {
         self.clone_open = false;
         self.worktree_form = None;
         self.worktree_review = None;
         self.editing_project = None;
-        self.archive_confirmation = None;
         self.archive_batch = None;
         self.branch_removal = None;
         self.show_archived = false;
+    }
+
+    fn clear_dialog(&mut self, cx: &mut Context<Self>) {
+        self.reset_project_dialog();
         self.error = None;
         cx.notify();
     }
 
     pub(crate) fn sync_project_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let open = self.dialog_title().is_some();
+        let open = self.project_dialog().is_some();
         if self.project_dialog_open == open {
             return;
         }
@@ -59,35 +67,42 @@ impl Workspace {
             let owner = target.clone();
             window.open_dialog(cx, move |dialog, window, cx| {
                 let height = window.viewport_size().height * 0.68;
-                let Ok((title, busy, body, wide, close_label)) = owner.update(cx, |this, cx| {
-                    let language = Language::resolve(this.layout.language);
-                    let busy = this.worktree_creating
-                        || this.saving_project
-                        || this.archive_busy
-                        || this.clone_in_progress.is_some();
-                    let content = div()
-                        .id("project-dialog-content")
-                        .max_h(height)
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(this.dialog_content(cx))
-                        .children(
-                            this.error
-                                .iter()
-                                .map(|e| div().text_sm().text_color(rgb(colors(cx).error)).child(e.localized(language))),
-                        );
-                    (
-                        translate(language, this.dialog_title().unwrap_or_default(), None),
-                        busy,
-                        content,
-                        this.editing_project.is_some()
-                            || this.show_archived
-                            || this.archive_batch.is_some(),
-                        message!(language, "closeProjectDialog"),
-                    )
-                }) else {
+                let Ok(Some((title, busy, body, wide, close_label))) =
+                    owner.update(cx, |this, cx| {
+                        let language = Language::resolve(this.layout.language);
+                        let mode = this.project_dialog()?;
+                        let (title, wide) = match &mode {
+                            ProjectDialog::Clone => ("cloneRepository", false),
+                            ProjectDialog::Worktree(_) => ("createWorkspace", false),
+                            ProjectDialog::Projects(title, _) => (*title, true),
+                        };
+                        let busy = this.worktree_creating
+                            || this.saving_project
+                            || this.archive_busy
+                            || this.clone_in_progress.is_some();
+                        let content = div()
+                            .id("project-dialog-content")
+                            .max_h(height)
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(this.dialog_content(mode, cx))
+                            .children(this.error.iter().map(|e| {
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(colors(cx).error))
+                                    .child(e.localized(language))
+                            }));
+                        Some((
+                            translate(language, title, None),
+                            busy,
+                            content,
+                            wide,
+                            message!(language, "closeProjectDialog"),
+                        ))
+                    })
+                else {
                     return dialog;
                 };
                 let close = owner.clone();
@@ -101,15 +116,18 @@ impl Workspace {
                     .overlay_closable(!busy)
                     .close_button(false)
                     .when(wide, |dialog| {
-                        dialog.footer(footer().child(
-                            action_button("close-project-dialog")
-                                .ghost()
-                                .disabled(busy)
-                                .label(close_label)
-                                .on_click(move |_, _, cx| {
-                                    let _ = footer_owner.update(cx, |this, cx| this.clear_dialog(cx));
-                                }),
-                        ))
+                        dialog.footer(
+                            footer().child(
+                                action_button("close-project-dialog")
+                                    .ghost()
+                                    .disabled(busy)
+                                    .label(close_label)
+                                    .on_click(move |_, _, cx| {
+                                        let _ = footer_owner
+                                            .update(cx, |this, cx| this.clear_dialog(cx));
+                                    }),
+                            ),
+                        )
                     })
                     .title(title)
                     .on_ok(|_, _, _| false)
@@ -123,26 +141,21 @@ impl Workspace {
             });
             window.on_next_frame(move |window, cx| {
                 let _ = target.update(cx, |this, cx| {
-                    let input = if this.clone_open {
-                        Some(&this.clone_inputs[0])
-                    } else if this.worktree_form.is_some() {
-                        Some(&this.worktree_name)
-                    } else if this.editing_project.is_some() {
-                        Some(&this.project_preferences_inputs[0])
-                    } else {
-                        None
+                    let input = match this.project_dialog() {
+                        Some(ProjectDialog::Clone) => &this.clone_inputs[0],
+                        Some(ProjectDialog::Worktree(_)) => &this.worktree_name,
+                        Some(ProjectDialog::Projects(_, Some(input))) => input,
+                        Some(ProjectDialog::Projects(_, None)) | None => return,
                     };
-                    if let Some(input) = input {
-                        input.read(cx).focus_handle(cx).focus(window, cx);
-                    }
+                    input.read(cx).focus_handle(cx).focus(window, cx);
                 });
             });
         });
     }
 
-    fn dialog_content(&self, cx: &Context<Self>) -> AnyElement {
+    fn dialog_content(&self, mode: ProjectDialog<'_>, cx: &Context<Self>) -> AnyElement {
         let language = Language::resolve(self.layout.language);
-        if self.clone_open {
+        if matches!(mode, ProjectDialog::Clone) {
             let running = self.clone_in_progress.is_some();
             return div()
                 .flex()
@@ -151,8 +164,16 @@ impl Workspace {
                 .children(
                     self.clone_inputs
                         .iter()
-                        .zip([message!(language, "repositoryUrl"), message!(language, "folderName")])
-                        .map(|(input, label)| field(label.clone(), Input::new(input).aria_label(label).disabled(running))),
+                        .zip([
+                            message!(language, "repositoryUrl"),
+                            message!(language, "folderName"),
+                        ])
+                        .map(|(input, label)| {
+                            field(
+                                label.clone(),
+                                Input::new(input).aria_label(label).disabled(running),
+                            )
+                        }),
                 )
                 .child(
                     footer()
@@ -184,10 +205,8 @@ impl Workspace {
                 )
                 .into_any_element();
         }
-        if let Some(project) = self
-            .projects
-            .iter()
-            .find(|p| Some(p.id) == self.worktree_form)
+        if let ProjectDialog::Worktree(id) = mode
+            && let Some(project) = self.projects.iter().find(|p| p.id == id)
         {
             return self.workspace_form(project, cx).into_any_element();
         }
@@ -209,58 +228,71 @@ impl Workspace {
                 div()
                     .text_sm()
                     .text_color(rgb(colors(cx).muted))
-                    .child(message!(language, "projectNameCaption", name = project.name.as_str())),
+                    .child(message!(
+                        language,
+                        "projectNameCaption",
+                        name = project.name.as_str()
+                    )),
             )
             .child(field(
                 message!(language, "workspaceName"),
-                Input::new(&self.worktree_name).aria_label(crate::i18n::message!(language, "workspaceName")).disabled(locked),
+                Input::new(&self.worktree_name)
+                    .aria_label(crate::i18n::message!(language, "workspaceName"))
+                    .disabled(locked),
             ))
             .child(
                 div().flex().gap_1().children(
-                    [(false, message!(language, "newBranch")), (true, message!(language, "existingBranch"))]
-                        .into_iter()
-                        .map(|(existing, label)| {
-                            let prefix = project
-                                .preferences
-                                .branch_prefix
-                                .clone()
-                                .or_else(|| self.layout.project_defaults.branch_prefix.clone())
-                                .unwrap_or_default();
-                            action_button(("worktree-branch-mode", usize::from(existing)))
-                                .small()
-                                .selected(self.use_existing_branch == existing)
-                                .disabled(locked)
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.use_existing_branch == existing {
-                                        return;
-                                    }
-                                    this.use_existing_branch = existing;
-                                    this.error = None;
-                                    this.worktree_branch.update(cx, |input, cx| {
-                                        input.set_value(
-                                            if existing {
-                                                String::new()
-                                            } else {
-                                                prefix.clone()
-                                            },
-                                            window,
-                                            cx,
-                                        )
-                                    });
-                                    cx.notify();
-                                }))
-                        }),
+                    [
+                        (false, message!(language, "newBranch")),
+                        (true, message!(language, "existingBranch")),
+                    ]
+                    .into_iter()
+                    .map(|(existing, label)| {
+                        let prefix = project
+                            .preferences
+                            .branch_prefix
+                            .clone()
+                            .or_else(|| self.layout.project_defaults.branch_prefix.clone())
+                            .unwrap_or_default();
+                        action_button(("worktree-branch-mode", usize::from(existing)))
+                            .small()
+                            .selected(self.use_existing_branch == existing)
+                            .disabled(locked)
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.use_existing_branch == existing {
+                                    return;
+                                }
+                                this.use_existing_branch = existing;
+                                this.error = None;
+                                this.worktree_branch.update(cx, |input, cx| {
+                                    input.set_value(
+                                        if existing {
+                                            String::new()
+                                        } else {
+                                            prefix.clone()
+                                        },
+                                        window,
+                                        cx,
+                                    )
+                                });
+                                cx.notify();
+                            }))
+                    }),
                 ),
             )
             .child(field(
                 message!(language, "gitBranch"),
-                Input::new(&self.worktree_branch).aria_label(crate::i18n::message!(language, "newBranch")).disabled(locked),
+                Input::new(&self.worktree_branch)
+                    .aria_label(crate::i18n::message!(language, "newBranch"))
+                    .disabled(locked),
             ))
             .when(!self.use_existing_branch, |form| {
                 form.child(field(
                     message!(language, "baseRef"),
-                    Input::new(&self.worktree_base).aria_label(crate::i18n::message!(language, "baseBranchOrCommit")).disabled(locked),
+                    Input::new(&self.worktree_base)
+                        .aria_label(crate::i18n::message!(language, "baseBranchOrCommit"))
+                        .disabled(locked),
                 ))
             })
             .when_some(review, |form, r| {
@@ -292,12 +324,14 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.clear_dialog(cx))),
                     )
                     .when(review.is_some(), |row| {
-                        row.child(action_button("edit-workspace").label(message!(language, "edit")).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.worktree_review = None;
-                                cx.notify()
-                            }),
-                        ))
+                        row.child(
+                            action_button("edit-workspace")
+                                .label(message!(language, "edit"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.worktree_review = None;
+                                    cx.notify()
+                                })),
+                        )
                     })
                     .child(
                         action_button("create-worktree")

@@ -1,0 +1,472 @@
+use gpui_kit::component::input::{NumberInputEvent, StepAction};
+
+use super::*;
+
+#[derive(Clone, Copy)]
+enum ZoomSurface {
+    Interface,
+    Terminal,
+}
+
+fn adjusted_zoom(current: u16, step: i8) -> u16 {
+    if step == 0 {
+        100
+    } else {
+        (current as i16 + i16::from(step) * 10).clamp(75, 160) as u16
+    }
+}
+
+impl Workspace {
+    pub(super) fn bind_zoom_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
+            let input = self.zoom_input(surface).clone();
+            let current = self.zoom_percent(surface, cx);
+            self.set_zoom_percent(surface, current, window, cx);
+            cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    let percent = this.entered_zoom_percent(surface, cx);
+                    this.set_zoom_percent(surface, percent, window, cx);
+                }
+            })
+            .detach();
+            cx.subscribe_in(&input, window, move |this, _, event, window, cx| {
+                let step = match event {
+                    NumberInputEvent::Step(StepAction::Decrement) => -1,
+                    NumberInputEvent::Step(StepAction::Increment) => 1,
+                };
+                let percent = adjusted_zoom(this.entered_zoom_percent(surface, cx), step);
+                this.set_zoom_percent(surface, percent, window, cx);
+            })
+            .detach();
+        }
+        let zoom_owner = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let Some(step) = crate::welcome::zoom_step(&event.keystroke) else {
+                return;
+            };
+            if zoom_owner
+                .update(cx, |this, cx| this.zoom_focused_surface(step, window, cx))
+                .unwrap_or(false)
+            {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_terminal(
+        &mut self,
+        name: TerminalTitle,
+        command: PtyCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.archive_busy {
+            return;
+        }
+        let id = Uuid::new_v4();
+        self.add_terminal(id, name, command, cx);
+        self.activate(Tab::Terminal(id), window, cx);
+    }
+
+    pub(super) fn add_terminal(
+        &mut self,
+        id: Uuid,
+        name: TerminalTitle,
+        command: PtyCommand,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminals.push((
+            id,
+            name,
+            terminal(command, self.terminal_view_style(cx), None, cx),
+        ));
+        self.tabs.push(Tab::Terminal(id));
+    }
+
+    pub(crate) fn open_split_terminal(
+        &mut self,
+        direction: SplitDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.active.clone() else {
+            return;
+        };
+        if self.split_terminals.iter().any(|split| split.owner == tab) {
+            return;
+        }
+        if self.archive_busy {
+            return;
+        }
+        let mut command = self.shell_command().1;
+        let mut guard = None;
+        if let Some(path) = self.layout.selected_checkout.as_ref()
+            && let Some(project) = self
+                .projects
+                .iter()
+                .find(|p| Some(p.id) == self.selected_project)
+        {
+            let checkout = crate::platform::data_dir().and_then(|data| {
+                let guard = project.session_guard(&data)?;
+                Ok((project.resolve_checkout(path)?, guard))
+            });
+            match checkout {
+                Ok((path, activity)) => {
+                    command = command.cwd(crate::platform::terminal_directory(&path));
+                    guard = Some(activity);
+                }
+                Err(error) => {
+                    self.set_io_error(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        match terminal(command, self.terminal_view_style(cx), None, cx) {
+            Ok(view) => {
+                view.focus_handle(cx).focus(window, cx);
+                self.split_terminals.push(TerminalSplit {
+                    owner: tab,
+                    view,
+                    direction,
+                    ratio: 0.5,
+                    expanded: None,
+                    _guard: guard,
+                });
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn main_terminal(&self, tab: &Tab) -> Option<&Entity<Terminal>> {
+        match tab {
+            Tab::ProjectChat { chat, .. } => match self.project_agents.get(chat) {
+                Some(AgentState::Ready { terminal, .. }) => Some(terminal),
+                _ => None,
+            },
+            Tab::Terminal(id) => self
+                .terminals
+                .iter()
+                .find(|row| row.0 == *id)
+                .and_then(|row| row.2.as_ref().ok()),
+        }
+    }
+
+    pub(crate) fn open_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.as_ref() else {
+            return;
+        };
+        let focused_aux = self.split_terminals.iter().find(|split| {
+            &split.owner == tab
+                && (split.expanded == Some(true) || split.view.focus_handle(cx).is_focused(window))
+        });
+        let view = focused_aux
+            .map(|split| &split.view)
+            .or_else(|| self.main_terminal(tab));
+        if let Some(view) = view {
+            self.terminal_find_target = Some(view.clone());
+            self.find_terminal_text(false, true, cx);
+            self.terminal_find
+                .read(cx)
+                .focus_handle(cx)
+                .focus(window, cx);
+        }
+    }
+
+    pub(crate) fn close_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.terminal_find_target.take() {
+            let focus = view.focus_handle(cx);
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn find_terminal_text(
+        &mut self,
+        backwards: bool,
+        restart: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.terminal_find_target.as_ref() else {
+            return;
+        };
+        let query = self.terminal_find.read(cx).value();
+        let result = view.update(cx, |view, cx| {
+            view.find_text(
+                &query,
+                backwards,
+                self.terminal_find_regex,
+                self.terminal_find_case,
+                restart,
+                cx,
+            )
+        });
+        match result {
+            Ok(found) => {
+                self.terminal_match = found;
+                self.terminal_find_error = None;
+            }
+            Err(error) => {
+                self.terminal_match = None;
+                self.terminal_find_error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn change_split_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.as_ref() else {
+            return;
+        };
+        let Some(split) = self
+            .split_terminals
+            .iter_mut()
+            .find(|split| &split.owner == tab)
+        else {
+            return;
+        };
+        let main = split.view.focus_handle(cx).is_focused(window);
+        if split.expanded.is_some() {
+            split.expanded = Some(!main);
+        }
+        let auxiliary = split.view.clone();
+        let view = if main {
+            self.main_terminal(tab).cloned()
+        } else {
+            Some(auxiliary)
+        };
+        if let Some(view) = view {
+            view.focus_handle(cx).focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_expanded_terminal(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(split) = self
+            .split_terminals
+            .iter_mut()
+            .find(|split| self.active.as_ref() == Some(&split.owner))
+        {
+            split.expanded = if split.expanded.is_some() {
+                None
+            } else {
+                Some(split.view.focus_handle(cx).is_focused(window))
+            };
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn close_split_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.clone() else {
+            return;
+        };
+        if let Some(index) = self
+            .split_terminals
+            .iter()
+            .position(|split| split.owner == tab)
+        {
+            self.split_terminals.remove(index);
+            self.activate(tab, window, cx);
+        }
+    }
+
+    pub(crate) fn ui_zoom(&self) -> u16 {
+        self.layout.ui_zoom_percent.unwrap_or(100).clamp(75, 160)
+    }
+
+    fn zoom_input(&self, surface: ZoomSurface) -> &Entity<InputState> {
+        match surface {
+            ZoomSurface::Interface => &self.ui_zoom_input,
+            ZoomSurface::Terminal => &self.terminal_zoom_input,
+        }
+    }
+
+    fn zoom_percent(&self, surface: ZoomSurface, cx: &App) -> u16 {
+        match surface {
+            ZoomSurface::Interface => self.ui_zoom(),
+            ZoomSurface::Terminal => self.terminal_zoom(cx),
+        }
+    }
+
+    fn entered_zoom_percent(&self, surface: ZoomSurface, cx: &App) -> u16 {
+        self.zoom_input(surface)
+            .read(cx)
+            .value()
+            .parse()
+            .unwrap_or_else(|_| self.zoom_percent(surface, cx))
+            .clamp(75, 160)
+    }
+
+    fn set_zoom_percent(
+        &mut self,
+        surface: ZoomSurface,
+        percent: u16,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let percent = percent.clamp(75, 160);
+        let input = self.zoom_input(surface);
+        let text = percent.to_string();
+        if input.read(cx).value().as_str() != text {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        if self.zoom_percent(surface, cx) != percent {
+            match surface {
+                ZoomSurface::Interface => {
+                    self.layout.ui_zoom_percent = Some(percent);
+                    self.persist(cx);
+                }
+                ZoomSurface::Terminal => {
+                    self.layout.terminal_zoom_percent = Some(percent);
+                    self.layout.terminal_font_size = None;
+                    self.apply_terminal_preferences(cx);
+                }
+            }
+        }
+    }
+
+    fn zoom_focused_surface(
+        &mut self,
+        step: i8,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.settings_page.is_none()
+            && !self.project_dialog_open
+            && let Some(tab) = self.active.as_ref()
+        {
+            let auxiliary = self
+                .split_terminals
+                .iter()
+                .find(|split| &split.owner == tab)
+                .map(|split| &split.view);
+            let terminal = auxiliary
+                .into_iter()
+                .chain(self.main_terminal(tab))
+                .find(|view| view.focus_handle(cx).is_focused(window));
+            if let Some(view) = terminal {
+                view.update(cx, |terminal, cx| terminal.zoom_font(step, cx));
+                return true;
+            }
+        }
+        self.set_zoom_percent(
+            ZoomSurface::Interface,
+            adjusted_zoom(self.ui_zoom(), step),
+            window,
+            cx,
+        );
+        true
+    }
+
+    pub(crate) fn terminal_view_style(&self, cx: &App) -> gpui_terminal::TerminalStyle {
+        let mut style = crate::theme::terminal_style(
+            self.layout.terminal_font_family.as_deref(),
+            self.terminal_zoom(cx),
+            !self.layout.terminal_independent_palette,
+            cx,
+        );
+        style.link_click = match self.layout.terminal_link_click {
+            accounts::TerminalLinkClick::Menu => gpui_terminal::LinkClick::Menu,
+            accounts::TerminalLinkClick::Open => gpui_terminal::LinkClick::Open,
+            accounts::TerminalLinkClick::Modifier => gpui_terminal::LinkClick::Modifier,
+        };
+        let language = crate::i18n::Language::resolve(self.layout.language);
+        style.link_browser_label = crate::i18n::message!(language, "terminalLinkBrowser").into();
+        style.link_modifier_hint = crate::i18n::message!(language, "terminalLinkCtrlClick").into();
+        style.link_copy_label = crate::i18n::message!(language, "terminalLinkCopy").into();
+        style.link_settings_label = crate::i18n::message!(language, "terminalLinkSettings").into();
+        style.paste_requires_protection =
+            crate::i18n::message!(language, "terminalProtectedPasteRequired").into();
+        style.file_path_rejected =
+            crate::i18n::message!(language, "terminalFilePathRejected").into();
+        style.image_limit = crate::i18n::message!(language, "terminalImageLimit").into();
+        style.preparing_image = crate::i18n::message!(language, "terminalPreparingImage").into();
+        style.image_failed = crate::i18n::message!(language, "terminalImageFailed").into();
+        style.input_failed = crate::i18n::message!(language, "terminalInputFailed").into();
+        style.clipboard_writes = self.layout.terminal_clipboard_writes;
+        style.padding = crate::theme::ui_rem(8.);
+        style
+    }
+
+    pub(crate) fn terminal_zoom(&self, cx: &App) -> u16 {
+        self.layout
+            .terminal_zoom_percent
+            .unwrap_or_else(|| {
+                self.layout.terminal_font_size.map_or(100, |size| {
+                    let base = gpui_kit::component::Theme::global(cx)
+                        .mono_font_size
+                        .as_f32();
+                    (100. * f32::from(size.clamp(10, 24)) / base).round() as u16
+                })
+            })
+            .clamp(75, 160)
+    }
+
+    pub(crate) fn apply_terminal_preferences(&mut self, cx: &mut Context<Self>) {
+        self.refresh_terminal_styles(cx);
+        self.persist(cx);
+    }
+
+    pub(crate) fn refresh_terminal_styles(&mut self, cx: &mut Context<Self>) {
+        let style = self.terminal_view_style(cx);
+        for terminal in self
+            .project_agents
+            .values()
+            .filter_map(|state| match state {
+                AgentState::Ready { terminal, .. } => Some(terminal),
+                _ => None,
+            })
+            .chain(self.split_terminals.iter().map(|split| &split.view))
+            .chain(
+                self.terminals
+                    .iter()
+                    .filter_map(|(_, _, result)| result.as_ref().ok()),
+            )
+        {
+            terminal.update(cx, |terminal, cx| terminal.set_style(style.clone(), cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self
+            .projects
+            .iter()
+            .find(|p| Some(p.id) == self.selected_project)
+            .cloned()
+        {
+            let path = self
+                .layout
+                .selected_checkout
+                .clone()
+                .unwrap_or_else(|| project.primary_checkout.clone());
+            self.launch_checkout_terminal(project, path, false, window, cx);
+        } else {
+            let (key, command) = self.shell_command();
+            self.open_terminal(
+                TerminalTitle::Shell { key, folder: None },
+                command,
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn shell_command(&self) -> (&'static str, PtyCommand) {
+        #[cfg(windows)]
+        let (label, command) = if self.layout.terminal_cmd {
+            ("commandPromptShell", PtyCommand::new("cmd.exe").arg("/Q"))
+        } else {
+            (
+                "powerShellName",
+                PtyCommand::new("powershell.exe").arg("-NoLogo"),
+            )
+        };
+        #[cfg(not(windows))]
+        let (label, command) = ("terminal", PtyCommand::new(crate::platform::shell()));
+        (label, command)
+    }
+}

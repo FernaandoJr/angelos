@@ -2,7 +2,18 @@ use std::{io::Read, time::Duration};
 
 use gpui_pre_reqwest::{StatusCode, blocking::Client, redirect::Policy};
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+pub(crate) mod install;
+
+#[derive(Default)]
+pub(crate) enum Transfer {
+    #[default]
+    Idle,
+    Downloading(std::sync::Arc<install::Progress>),
+    Ready(install::StagedUpdate),
+    Installing,
+}
 
 pub(crate) const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 const LATEST: &str = "https://api.github.com/repos/FernaandoJr/angelos/releases/latest";
@@ -26,16 +37,51 @@ pub(crate) enum UpdateCheck {
     Failed(&'static str),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Release {
     pub(crate) tag_name: String,
     draft: bool,
     prerelease: bool,
+    #[serde(default)]
+    assets: Vec<Asset>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) struct Asset {
+    name: String,
+    size: u64,
+    digest: Option<String>,
 }
 
 impl Release {
+    pub(crate) fn package(&self, target: install::Target) -> Option<Asset> {
+        let name = target.filename(self.tag_name.strip_prefix('v')?);
+        self.assets
+            .iter()
+            .find(|asset| {
+                asset.name == name
+                    && asset.expected_hash().is_some()
+                    && asset.size > 0
+                    && asset.size <= install::MAX_PACKAGE_SIZE
+            })
+            .cloned()
+    }
+
     pub(crate) fn notes_url(&self) -> String {
         format!("{RELEASES}/tag/{}", self.tag_name)
+    }
+}
+
+impl Asset {
+    pub(crate) fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn expected_hash(&self) -> Option<&str> {
+        self.digest
+            .as_deref()?
+            .strip_prefix("sha256:")
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
     }
 }
 
@@ -72,6 +118,10 @@ pub(crate) fn check() -> Result<Option<Release>, &'static str> {
     newer_stable_release(release, &installed)
 }
 
+fn parse_release_tag(tag: &str) -> Result<Version, semver::Error> {
+    Version::parse(tag.strip_prefix('v').unwrap_or(tag))
+}
+
 fn newer_stable_release(
     release: Release,
     installed: &Version,
@@ -79,8 +129,7 @@ fn newer_stable_release(
     if release.draft || release.prerelease {
         return Ok(None);
     }
-    let tag = release.tag_name.strip_prefix('v').unwrap_or(&release.tag_name);
-    let version = Version::parse(tag).map_err(|_| "invalidReleaseVersion")?;
+    let version = parse_release_tag(&release.tag_name).map_err(|_| "invalidReleaseVersion")?;
     Ok((version.pre.is_empty() && version.cmp_precedence(installed).is_gt()).then_some(release))
 }
 
@@ -93,6 +142,7 @@ mod tests {
             tag_name: tag.into(),
             draft: false,
             prerelease: false,
+            assets: Vec::new(),
         }
     }
 
@@ -104,15 +154,25 @@ mod tests {
             .unwrap();
         assert_eq!(next.notes_url(), format!("{RELEASES}/tag/v0.0.10"));
         for tag in ["v0.0.9", "v0.0.8", "v0.0.9+build"] {
-            assert!(newer_stable_release(release(tag), &installed).unwrap().is_none());
+            assert!(
+                newer_stable_release(release(tag), &installed)
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 
     #[test]
     fn ignores_drafts_and_prereleases_and_rejects_invalid_versions() {
         let installed = Version::new(0, 0, 2);
-        let draft = Release { draft: true, ..release("v0.0.3") };
-        let preview = Release { prerelease: true, ..release("v0.0.3") };
+        let draft = Release {
+            draft: true,
+            ..release("v0.0.3")
+        };
+        let preview = Release {
+            prerelease: true,
+            ..release("v0.0.3")
+        };
         for release in [draft, preview, release("v0.0.3-rc.1")] {
             assert!(newer_stable_release(release, &installed).unwrap().is_none());
         }

@@ -1,5 +1,35 @@
+mod delivery;
+mod history;
+mod profile_usage;
+mod protocol;
+mod relay;
+#[cfg(test)]
+use relay::observe_approval;
+use relay::run_relay;
+mod account_handoff;
+
+use crate::usage;
+pub(crate) use account_handoff::browser_sign_in;
+use account_handoff::is_quota_failure;
+use delivery::thread_is_active;
+pub(crate) use delivery::{Destination, send_to};
+pub(crate) use history::{
+    ConversationHistory, ConversationIdentity, ConversationTitle, ConversationTitleIndexes,
+    ConversationTitleSource, RolloutHistory,
+};
+#[cfg(test)]
+use history::{list_conversations, read_conversation_titles};
+#[cfg(test)]
+use profile_usage::run_window_check;
+pub(crate) use profile_usage::{
+    CodexAutomaticWindow, account_session_open, project_usage_thread, read_account_identity,
+    read_inactive_profile_limits, read_rate_limits, usage_thread,
+};
+use profile_usage::{with_cancellable_profile_server, with_profile_server};
+use protocol::{Rpc, connect_relay_upstream};
+
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs,
     io::{self, BufRead, Write},
     net::{TcpListener, TcpStream},
@@ -7,7 +37,7 @@ use std::{
     process::{Child, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant, SystemTime},
@@ -106,14 +136,14 @@ struct Endpoint {
     workspace_session: Option<Uuid>,
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-struct CheckoutIdentity {
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct CheckoutIdentity {
     root: PathBuf,
     git_dir: PathBuf,
 }
 
 impl CheckoutIdentity {
-    fn capture(path: &Path) -> io::Result<Self> {
+    pub(crate) fn capture(path: &Path) -> io::Result<Self> {
         let repo = crate::git::Repository::discover(path)?;
         Ok(Self {
             root: repo.root,
@@ -121,7 +151,7 @@ impl CheckoutIdentity {
         })
     }
 
-    fn validate(&self) -> io::Result<()> {
+    pub(crate) fn validate(&self) -> io::Result<()> {
         let current = Self::capture(&self.root)?;
         if current.root != self.root || current.git_dir != self.git_dir {
             return Err(io::Error::other("O checkout da delegação mudou."));
@@ -145,7 +175,10 @@ pub(crate) enum TurnStatus {
 impl TurnStatus {
     fn storage_path(home: &Path, thread: &str) -> Option<PathBuf> {
         let thread = Uuid::parse_str(thread).ok()?;
-        Some(home.join("angelos-turn-status").join(format!("{thread}.json")))
+        Some(
+            home.join("angelos-turn-status")
+                .join(format!("{thread}.json")),
+        )
     }
 
     pub(crate) fn restore(home: &Path, thread: &str) -> Option<Self> {
@@ -157,10 +190,15 @@ impl TurnStatus {
         let Some(path) = Self::storage_path(home, thread) else {
             return;
         };
-        let result = path.parent().map_or(Ok(()), crate::platform::create_data_dir)
-            .and_then(|()| accounts::write_atomic(&path, &serde_json::to_vec(&self)?));
+        let result = path
+            .parent()
+            .map_or(Ok(()), crate::platform::create_data_dir)
+            .and_then(|()| accounts::write_json_atomic(&path, &self));
         if let Err(error) = result {
-            diagnostics::event("agent.turn_status.save_failed", json!({"thread": thread, "error_kind": format!("{:?}", error.kind())}));
+            diagnostics::event(
+                "agent.turn_status.save_failed",
+                json!({"thread": thread, "error_kind": format!("{:?}", error.kind())}),
+            );
         }
     }
 
@@ -173,11 +211,29 @@ impl TurnStatus {
     }
 }
 
+#[derive(Default)]
+struct QuotaFallback {
+    failure: Mutex<Option<QuotaFailure>>,
+    turn_pending: AtomicBool,
+}
+
+#[derive(Default)]
+struct RelayState {
+    selected_thread: Mutex<Option<String>>,
+    approvals: Approvals,
+    completed_turn: AtomicU64,
+    turn_status: AtomicU8,
+    quota_fallback: QuotaFallback,
+}
+
+pub(crate) struct QuotaFailure {
+    pub(crate) thread: String,
+    completed_turn: u64,
+}
+
 pub struct LiveSession {
+    relay_state: Arc<RelayState>,
     pub(crate) checkout_guard: Option<crate::projects::ActivityGuard>,
-    approvals: Arc<Approvals>,
-    completed_turn: Arc<AtomicU64>,
-    turn_status: Arc<AtomicU8>,
     server: Child,
     #[cfg(windows)]
     _job: std::os::windows::io::OwnedHandle,
@@ -194,12 +250,39 @@ pub struct LiveSession {
 }
 
 impl LiveSession {
+    pub(crate) fn take_quota_failure(&self) -> Option<QuotaFailure> {
+        self.relay_state
+            .quota_fallback
+            .failure
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+    }
+
+    pub(crate) fn quota_witness(&self) -> Option<QuotaFailure> {
+        let thread = self.relay_state.selected_thread.lock().ok()?.clone()?;
+        Some(QuotaFailure {
+            thread,
+            completed_turn: self.relay_state.completed_turn.load(Ordering::Acquire),
+        })
+    }
+
     pub(crate) fn turn_status(&self) -> TurnStatus {
-        match self.turn_status.load(Ordering::Relaxed) {
+        match self.relay_state.turn_status.load(Ordering::Relaxed) {
             value if value == TurnStatus::Working as u8 => TurnStatus::Working,
             value if value == TurnStatus::Completed as u8 => TurnStatus::Completed,
             _ => TurnStatus::Idle,
         }
+    }
+
+    pub(crate) fn conversation_identity(&self) -> Option<ConversationIdentity> {
+        Some(ConversationIdentity::Bound {
+            active: self.endpoint.active_thread_path(),
+            checkpoint: checkpoint_path(
+                self.registration.parent()?,
+                self.endpoint.workspace_session,
+            ),
+        })
     }
 
     pub(crate) fn conversation_title_source(&self) -> ConversationTitleSource {
@@ -218,7 +301,7 @@ impl LiveSession {
                         .to_str()
                         .is_some_and(|path| same_recorded_path(path, cwd))
             })
-            .map(|_| self.completed_turn.load(Ordering::Relaxed))
+            .map(|_| self.relay_state.completed_turn.load(Ordering::Relaxed))
     }
 
     pub fn start_with_thread(
@@ -234,20 +317,28 @@ impl LiveSession {
             "codex.session.start",
             json!({"profile": diagnostics::profile(home), "requested_thread": thread, "permission_mode": permission_mode}),
         );
+        let chat = checkout.map(|(_, id, _)| id);
         let profile_lock = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(home.join("angelos-session.lock"))?;
+            .open(session_lock_path(home, chat))?;
         profile_lock.try_lock().map_err(|error| {
-            io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
+            io::Error::other(crate::i18n::UiError::with_arg(
+                "profileSessionLocked",
+                "detail",
+                error.to_string(),
+            ))
         })?;
-        let registration = home.join("angelos-live.json");
-        if let Ok(previous) = read_endpoint(home)
+        let registration = registration_path(home, chat);
+        if let Ok(previous) = read_endpoint(&registration)
             && !previous.tracked
             && Rpc::connect(&previous).is_ok()
         {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "profileSessionAlreadyOpen"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::Other,
+                "profileSessionAlreadyOpen",
+            ));
         }
         let directory = tempfile::Builder::new()
             .prefix("angelos-")
@@ -320,7 +411,7 @@ impl LiveSession {
         };
         let mut live = Self {
             checkout_guard: None,
-            approvals: Arc::default(),
+            relay_state: Arc::default(),
             server,
             #[cfg(windows)]
             _job: job,
@@ -333,8 +424,6 @@ impl LiveSession {
             cwd: checkout.map(|(cwd, _, _)| cwd.to_owned()),
             terminal_address,
             relay: None,
-            completed_turn: Arc::new(AtomicU64::new(0)),
-            turn_status: Arc::new(AtomicU8::new(TurnStatus::Idle as u8)),
             _profile_lock: profile_lock,
         };
         let deadline = Instant::now() + Duration::from_secs(6);
@@ -370,7 +459,8 @@ impl LiveSession {
         };
         live.resume_thread = match saved {
             Some(id) => {
-                let response = rpc.call("thread/read", json!({"threadId":id,"includeTurns":false}))
+                let response = rpc
+                    .call("thread/read", json!({"threadId":id,"includeTurns":false}))
                     .map_err(|error| {
                         io::Error::other(crate::i18n::UiError::context_with_args(
                             "codexConversationUnavailable",
@@ -378,18 +468,21 @@ impl LiveSession {
                             [("conversation", id.clone())],
                         ))
                     })?;
-                if let Some((cwd, _, previous_paths)) = checkout {
-                    if !thread_in_checkout(&response["thread"], cwd) {
-                        let old_cwd = response["thread"]["cwd"].as_str();
-                        if read_thread_id(&checkpoint)?.as_ref() == Some(&id)
-                            && previous_paths.iter().any(|path| {
-                                old_cwd.is_some_and(|old| same_recorded_path(old, path))
-                            })
-                        {
-                            relocate_thread = Some(id.clone());
-                        } else {
-                            return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexConversationCheckoutUnavailable"));
-                        }
+                if let Some((cwd, _, previous_paths)) = checkout
+                    && !thread_in_checkout(&response["thread"], cwd)
+                {
+                    let old_cwd = response["thread"]["cwd"].as_str();
+                    if read_thread_id(&checkpoint)?.as_ref() == Some(&id)
+                        && previous_paths
+                            .iter()
+                            .any(|path| old_cwd.is_some_and(|old| same_recorded_path(old, path)))
+                    {
+                        relocate_thread = Some(id.clone());
+                    } else {
+                        return Err(crate::i18n::io_message(
+                            io::ErrorKind::Other,
+                            "codexConversationCheckoutUnavailable",
+                        ));
                     }
                 }
                 Some(id)
@@ -413,39 +506,42 @@ impl LiveSession {
                     (Some(id), None) if latest["nextCursor"].is_null() => Some(id.to_owned()),
                     (None, None) if latest["nextCursor"].is_null() => None,
                     _ => {
-                        return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexChooseConversation"));
+                        return Err(crate::i18n::io_message(
+                            io::ErrorKind::Other,
+                            "codexChooseConversation",
+                        ));
                     }
                 }
             }
         };
         if let Some(thread) = &live.resume_thread {
             let status = TurnStatus::restore(home, thread).unwrap_or_default();
-            live.turn_status.store(status as u8, Ordering::Relaxed);
+            live.relay_state
+                .turn_status
+                .store(status as u8, Ordering::Relaxed);
         }
-        accounts::write_atomic(&live.registration, &serde_json::to_vec(&live.endpoint)?)?;
+        accounts::write_json_atomic(&live.registration, &live.endpoint)?;
         let relay: Endpoint = live.endpoint.clone();
         let home = home.to_owned();
         let stopped = Arc::new(AtomicBool::new(false));
         let stop_signal = stopped.clone();
-        let approvals = live.approvals.clone();
-        let completed_turn = live.completed_turn.clone();
-        let turn_status = live.turn_status.clone();
+        let relay_state = live.relay_state.clone();
         let cwd = live.cwd.clone();
         let task = std::thread::Builder::new()
             .name("angelos-codex-relay".into())
             .spawn(move || {
                 run_relay(
                     relay_listener,
-                    &relay,
-                    &home,
-                    &checkpoint,
-                    cwd.as_deref(),
-                    relocate_thread.as_deref(),
-                    &stop_signal,
-                    &approvals,
-                    &completed_turn,
-                    &turn_status,
-                    permissions,
+                    relay::RelayContext {
+                        endpoint: &relay,
+                        home: &home,
+                        checkpoint: &checkpoint,
+                        cwd: cwd.as_deref(),
+                        relocate_thread: relocate_thread.as_deref(),
+                        stopped: &stop_signal,
+                        state: &relay_state,
+                        permissions,
+                    },
                 )
             })?;
         live.relay = Some((stopped, task));
@@ -456,8 +552,23 @@ impl LiveSession {
         Ok(live)
     }
 
+    pub(crate) fn confirm_checkout_move(&self) -> io::Result<()> {
+        let Some(thread) = &self.resume_thread else {
+            return Ok(());
+        };
+        let Some(cwd) = &self.cwd else {
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::InvalidInput,
+                "conversationFolderChanged",
+            ));
+        };
+        let mut rpc = Rpc::connect(&self.endpoint)?;
+        Self::verify_resume(&mut rpc, thread, cwd)
+    }
+
     pub(crate) fn take_new_approvals(&self) -> Vec<&'static str> {
-        self.approvals
+        self.relay_state
+            .approvals
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .values_mut()
@@ -524,187 +635,6 @@ impl Drop for LiveSession {
             let _ = fs::remove_file(&self.registration);
         }
     }
-}
-
-pub struct Conversation {
-    pub id: String,
-    pub title: String,
-}
-
-#[derive(Clone)]
-pub(crate) enum ConversationTitleSource {
-    Codex { binding: PathBuf, index: PathBuf },
-    SessionMetadata { id: String, path: PathBuf },
-}
-
-#[derive(Default)]
-pub(crate) struct ConversationTitle {
-    stamp: Option<(String, SystemTime, u64)>,
-    pub(crate) title: Option<String>,
-}
-
-impl ConversationTitleSource {
-    pub(crate) fn refresh(&self, state: &mut ConversationTitle) -> io::Result<()> {
-        let (thread, path) = match self {
-            Self::Codex { binding, index } => {
-                let Some(thread) = read_thread_id(binding)? else {
-                    *state = ConversationTitle::default();
-                    return Ok(());
-                };
-                (thread, index)
-            }
-            Self::SessionMetadata { id, path } => (id.clone(), path),
-        };
-        let metadata = match fs::metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                *state = ConversationTitle::default();
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        };
-        let stamp = (thread, metadata.modified()?, metadata.len());
-        if state.stamp.as_ref() != Some(&stamp) {
-            let title = match self {
-                Self::Codex { .. } => read_conversation_titles(path)?.remove(&stamp.0),
-                Self::SessionMetadata { id, .. } => {
-                    #[derive(Deserialize)]
-                    #[serde(rename_all = "camelCase")]
-                    struct Metadata {
-                        session_id: String,
-                        title: Option<String>,
-                    }
-                    let metadata: Metadata = serde_json::from_reader(fs::File::open(path)?)?;
-                    (metadata.session_id == *id).then_some(metadata.title).flatten()
-                }
-            };
-            state.title = title.filter(|title| !title.trim().is_empty());
-            state.stamp = Some(stamp);
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn prepare_history_switch(
-    home: &Path,
-    target: &str,
-    checkout: Option<&Path>,
-) -> io::Result<bool> {
-    let endpoint = live_endpoint(home)?;
-    let _guard = endpoint.binding_lock()?;
-    let current = endpoint.active_thread()?;
-    if current == target {
-        return Ok(false);
-    }
-    let mut rpc = Rpc::connect(&endpoint)?;
-    if let Some(checkout) = checkout {
-        let checkout = checkout.canonicalize()?;
-        let response = rpc.call(
-            "thread/read",
-            json!({"threadId":target,"includeTurns":false}),
-        )?;
-        if !thread_in_checkout(&response["thread"], &checkout) {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationOutsideProfile"));
-        }
-    }
-    if thread_is_active(&mut rpc, &current)? {
-        return Err(crate::i18n::io_message(
-            io::ErrorKind::Other,
-            "conversationSwitchTurnActive",
-        ));
-    }
-    // Stop accepting new delegations before handing the profile to a new session.
-    endpoint.clear_binding()?;
-    Ok(true)
-}
-
-fn read_conversation_titles(index: &Path) -> io::Result<HashMap<String, String>> {
-    let mut titles = HashMap::new();
-    match fs::File::open(index) {
-        Ok(file) => {
-            for line in io::BufReader::new(file).lines() {
-                let line = line?;
-                if let Ok(row) = serde_json::from_str::<Value>(&line)
-                    && let (Some(id), Some(title)) =
-                        (row["id"].as_str(), row["thread_name"].as_str())
-                {
-                    titles.insert(id.to_owned(), title.to_owned());
-                }
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    Ok(titles)
-}
-
-pub fn list_conversations(home: &Path, checkout: Option<&Path>) -> io::Result<Vec<Conversation>> {
-    let checkout = checkout.map(Path::canonicalize).transpose()?;
-    let titles = read_conversation_titles(&home.join("session_index.jsonl"))?;
-    let mut directories = vec![home.join("sessions")];
-    let mut conversations = Vec::new();
-    while let Some(directory) = directories.pop() {
-        let entries = match fs::read_dir(directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            let entry = entry?;
-            let file_type = entry.file_type()?;
-            if file_type.is_dir() {
-                directories.push(entry.path());
-                continue;
-            }
-            let filename = entry.file_name();
-            if !file_type.is_file()
-                || !filename
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(".jsonl"))
-            {
-                continue;
-            }
-            let file = fs::File::open(entry.path())?;
-            let Some(line) = io::BufReader::new(file).lines().next().transpose()? else {
-                continue;
-            };
-            let Ok(row) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let metadata = &row["payload"];
-            if checkout
-                .as_deref()
-                .is_some_and(|path| !thread_in_checkout(metadata, path))
-            {
-                continue;
-            }
-            let (Some(id), Some(timestamp)) =
-                (metadata["id"].as_str(), metadata["timestamp"].as_str())
-            else {
-                continue;
-            };
-            if row["type"] != "session_meta" || metadata["source"].get("subagent").is_some() {
-                continue;
-            }
-            conversations.push((
-                timestamp.to_owned(),
-                Conversation {
-                    id: id.to_owned(),
-                    title: titles
-                        .get(id)
-                        .cloned()
-                        .unwrap_or_else(|| timestamp.to_owned()),
-                },
-            ));
-        }
-    }
-    conversations.sort_unstable_by(|left, right| right.0.cmp(&left.0));
-    let mut seen = HashSet::new();
-    Ok(conversations
-        .into_iter()
-        .map(|(_, conversation)| conversation)
-        .filter(|conversation| seen.insert(conversation.id.clone()))
-        .collect())
 }
 
 fn read_thread_id(path: &Path) -> io::Result<Option<String>> {
@@ -819,387 +749,22 @@ pub(crate) fn same_recorded_path(recorded: &str, expected: &Path) -> bool {
     }
 }
 
-fn run_relay(
-    listener: TcpListener,
-    endpoint: &Endpoint,
-    home: &Path,
-    checkpoint: &Path,
-    cwd: Option<&Path>,
-    relocate_thread: Option<&str>,
-    stopped: &AtomicBool,
-    approvals: &Approvals,
-    completed_turn: &AtomicU64,
-    turn_status: &AtomicU8,
-    permissions: CodexPermissions,
-) {
-    while !stopped.load(Ordering::Acquire) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                if let Err(error) = relay_terminal(
-                    stream,
-                    endpoint,
-                    home,
-                    checkpoint,
-                    cwd,
-                    relocate_thread,
-                    stopped,
-                    approvals,
-                    completed_turn,
-                    turn_status,
-                    permissions,
-                ) && !stopped.load(Ordering::Acquire)
-                {
-                    diagnostics::event(
-                        "codex.relay.error",
-                        json!({"profile": diagnostics::profile(home), "kind": format!("{:?}", error.kind())}),
-                    );
-                }
-                approvals
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .clear();
-                if let Err(error) = endpoint.clear_binding() {
-                    eprintln!("Vínculo da conversa Codex: {error}");
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(error) => {
-                eprintln!("Servidor local do terminal Codex: {error}");
-                return;
-            }
-        }
+fn session_lock_path(home: &Path, chat: Option<Uuid>) -> PathBuf {
+    match chat {
+        Some(id) => home.join(format!("angelos-session-{id}.lock")),
+        None => home.join("angelos-session.lock"),
     }
 }
 
-fn relay_terminal(
-    stream: TcpStream,
-    endpoint: &Endpoint,
-    home: &Path,
-    checkpoint_path: &Path,
-    cwd: Option<&Path>,
-    relocate_thread: Option<&str>,
-    stopped: &AtomicBool,
-    approvals: &Approvals,
-    completed_turn: &AtomicU64,
-    turn_status: &AtomicU8,
-    permissions: CodexPermissions,
-) -> io::Result<()> {
-    let bearer = format!(
-        "Bearer {}",
-        fs::read_to_string(&endpoint.token_file)?.trim()
-    );
-    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
-    stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-    let mut terminal =
-        tungstenite::accept_hdr(stream, move |request: &Request, response: Response| {
-            if request
-                .headers()
-                .get(AUTHORIZATION)
-                .and_then(|value| value.to_str().ok())
-                == Some(bearer.as_str())
-            {
-                return Ok(response);
-            }
-            let mut error = ErrorResponse::new(None);
-            *error.status_mut() = StatusCode::UNAUTHORIZED;
-            Err(error)
-        })
-        .map_err(io::Error::other)?;
-    let mut server = connect_socket(endpoint)?;
-    for socket in [&terminal, &server] {
-        socket
-            .get_ref()
-            .set_read_timeout(Some(Duration::from_millis(15)))?;
-        socket.get_ref().set_nodelay(true)?;
-    }
-
-    let mut selection_requests = Vec::new();
-    let mut selected: Option<TrackedThread> = None;
-    let mut apply_launch_permissions = true;
-    let mut checkpoint_id = None;
-    let mut next_checkpoint = None;
-    while !stopped.load(Ordering::Acquire) {
-        if let Some(mut message) = read_frame(&mut terminal)? {
-            log_frame(home, "to_codex", &message);
-            if let Some(mut request) = json_frame(&message)
-                && matches!(
-                    request["method"].as_str(),
-                    Some("thread/start" | "thread/resume" | "thread/fork")
-                )
-                && let Some(id) = request.get("id")
-            {
-                let _guard = endpoint.binding_lock()?;
-                endpoint.clear_binding()?;
-                selection_requests.push(id.clone());
-                // The TUI can supply its own defaults, and resume can inherit
-                // an older policy. Apply the app's preset on the first selection.
-                if apply_launch_permissions {
-                    permissions.configure_thread(&mut request["params"]);
-                }
-                if let (Some(thread), Some(cwd)) = (relocate_thread, cwd)
-                    && request["method"] == "thread/resume"
-                    && request["params"]["threadId"] == thread
-                {
-                    request["params"]["cwd"] = json!(crate::platform::terminal_directory(cwd));
-                }
-                message = Message::Text(request.to_string().into());
-            }
-            if !forward_frame(&mut server, message)? {
-                break;
-            }
-        }
-
-        if let Some(message) = read_frame(&mut server)? {
-            log_frame(home, "from_codex", &message);
-            if let Some(response) = json_frame(&message) {
-                crate::usage::observe_codex(home, &response);
-                observe_approval(approvals, &response);
-                if checkpoint_id.as_ref() == response.get("id") && checkpoint_id.is_some() {
-                    checkpoint_id = None;
-                    if let Some(thread) = selected.as_mut() {
-                        thread.observe_rollout(&response["result"]["thread"]);
-                        thread.checkpoint(&checkpoint_path)?;
-                    }
-                    continue;
-                }
-                if let Some(index) = selection_requests
-                    .iter()
-                    .position(|id| id == &response["id"])
-                {
-                    selection_requests.remove(index);
-                    let record = &response["result"]["thread"];
-                    if let Some(id) = record["id"].as_str()
-                        && cwd.is_none_or(|cwd| thread_in_checkout(record, cwd))
-                    {
-                        if apply_launch_permissions {
-                            apply_launch_permissions = false;
-                            let result = &response["result"];
-                            diagnostics::event("codex.permissions.applied", json!({
-                                "profile": diagnostics::profile(home), "thread": id,
-                                "requested_approval_policy": permissions.approval_policy,
-                                "requested_sandbox": permissions.sandbox,
-                                "approval_policy": result["approvalPolicy"].as_str(),
-                                "sandbox": result["sandbox"]["type"].as_str(),
-                            }));
-                        }
-                        if let Some(path) = record["path"]
-                            .as_str()
-                            .map(Path::new)
-                            .filter(|path| path.is_file())
-                            && let Err(error) = crate::usage::seed_tokens(home, id, path)
-                        {
-                            diagnostics::event(
-                                "usage.history_failed",
-                                json!({"profile": diagnostics::profile(home), "kind": format!("{:?}", error.kind())}),
-                            );
-                        }
-                        let mut thread = TrackedThread {
-                            id: id.to_owned(),
-                            rollout: None,
-                            checkpointed: false,
-                        };
-                        thread.observe_rollout(record);
-                        thread.checkpoint(&checkpoint_path)?;
-                        if selected.as_ref().is_none_or(|previous| previous.id != thread.id) {
-                            let saved = TurnStatus::restore(home, &thread.id);
-                            let status = record["turns"].as_array().and_then(|turns| turns.last())
-                                .map(TurnStatus::from_turn)
-                                .or(saved)
-                                .unwrap_or_default();
-                            if saved.unwrap_or_default() != status {
-                                status.save(home, &thread.id);
-                            }
-                            turn_status.store(status as u8, Ordering::Relaxed);
-                        }
-                        selected = Some(thread);
-                        next_checkpoint = None;
-                    } else if record["id"].is_string() {
-                        selected = None;
-                        turn_status.store(TurnStatus::Idle as u8, Ordering::Relaxed);
-                        checkpoint_id = None;
-                        next_checkpoint = None;
-                    }
-                    if selection_requests.is_empty()
-                        && let Some(thread) = &selected
-                    {
-                        let _guard = endpoint.binding_lock()?;
-                        accounts::write_atomic(
-                            &endpoint.active_thread_path(),
-                            thread.id.as_bytes(),
-                        )?;
-                        record_activity(endpoint, &json!({"threadId":thread.id}));
-                    }
-                }
-                if matches!(
-                    response["method"].as_str(),
-                    Some("turn/started" | "turn/completed")
-                ) && let Some(thread) = &mut selected
-                    && response["params"]["threadId"] == thread.id
-                {
-                    record_activity(endpoint, &response["params"]);
-                    let status = if response["method"] == "turn/completed" {
-                        let sequence = COMPLETED_TURN_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
-                        completed_turn.store(sequence, Ordering::Relaxed);
-                        TurnStatus::from_turn(&response["params"]["turn"])
-                    } else {
-                        TurnStatus::Working
-                    };
-                    status.save(home, &thread.id);
-                    turn_status.store(status as u8, Ordering::Relaxed);
-                    thread.checkpoint(&checkpoint_path)?;
-                    if !thread.checkpointed {
-                        next_checkpoint = Some(Instant::now());
-                    }
-                }
-            }
-            if !forward_frame(&mut terminal, message)? {
-                break;
-            }
-        }
-
-        if selection_requests.is_empty()
-            && checkpoint_id.is_none()
-            && next_checkpoint.is_some_and(|deadline| Instant::now() >= deadline)
-            && let Some(thread) = &selected
-            && !thread.checkpointed
-        {
-            let id = json!(format!("angelos-checkpoint-{}", Uuid::new_v4()));
-            let request = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": "thread/read",
-                "params": { "threadId": thread.id, "includeTurns": false }
-            });
-            server
-                .send(Message::Text(request.to_string().into()))
-                .map_err(io::Error::other)?;
-            checkpoint_id = Some(id);
-            next_checkpoint = Some(Instant::now() + Duration::from_millis(350));
-        }
-    }
-    Ok(())
-}
-
-struct TrackedThread {
-    id: String,
-    rollout: Option<PathBuf>,
-    checkpointed: bool,
-}
-
-impl TrackedThread {
-    fn observe_rollout(&mut self, record: &Value) {
-        if record["id"] == self.id
-            && let Some(path) = record["path"].as_str()
-        {
-            self.rollout = Some(PathBuf::from(path));
-        }
-    }
-
-    fn checkpoint(&mut self, checkpoint_path: &Path) -> io::Result<()> {
-        if !self.checkpointed && self.rollout.as_deref().is_some_and(Path::is_file) {
-            accounts::write_atomic(checkpoint_path, self.id.as_bytes())?;
-            self.checkpointed = true;
-        }
-        Ok(())
+fn registration_path(home: &Path, chat: Option<Uuid>) -> PathBuf {
+    match chat {
+        Some(id) => home.join(format!("angelos-live-{id}.json")),
+        None => home.join("angelos-live.json"),
     }
 }
 
-fn observe_approval(pending: &Approvals, packet: &Value) {
-    let kind = match packet["method"].as_str() {
-        Some("item/commandExecution/requestApproval") => "approvalCommand",
-        Some("item/fileChange/requestApproval") => "approvalFileChange",
-        Some("item/permissions/requestApproval") => "approvalPermission",
-        Some("serverRequest/resolved") => {
-            let id = &packet["params"]["requestId"];
-            if !id.is_null() {
-                pending
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .remove(&id.to_string());
-            }
-            return;
-        }
-        _ => return,
-    };
-    if let Some(id) = packet
-        .get("id")
-        .filter(|id| id.is_number() || id.is_string())
-    {
-        pending
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .entry(id.to_string())
-            .or_insert(Some(kind));
-    }
-}
-
-fn log_frame(home: &Path, direction: &str, frame: &Message) {
-    let Some(packet) = json_frame(frame) else {
-        return;
-    };
-    let params = &packet["params"];
-    let thread = &packet["result"]["thread"];
-    let turn = &params["turn"];
-    diagnostics::event(
-        "codex.protocol",
-        json!({
-            "direction": direction, "profile": diagnostics::profile(home),
-            "method": packet["method"].as_str(), "rpc_id": packet["id"],
-            "thread": params["threadId"].as_str().or_else(|| thread["id"].as_str()),
-            "turn": params["turnId"].as_str().or_else(|| turn["id"].as_str()),
-            "item": params["itemId"].as_str().or_else(|| params["item"]["id"].as_str()),
-            "item_type": params["item"]["type"].as_str(),
-            "mcp_server": params["item"]["server"].as_str(),
-            "mcp_tool": params["item"]["tool"].as_str(),
-            "status": turn["status"].as_str(),
-            "rpc_error_code": packet["error"]["code"].as_i64(),
-            "bytes": frame.len(),
-        }),
-    );
-}
-
-fn json_frame(message: &Message) -> Option<Value> {
-    match message {
-        Message::Text(text) => serde_json::from_str(text).ok(),
-        _ => None,
-    }
-}
-
-fn read_frame(socket: &mut WebSocket<TcpStream>) -> io::Result<Option<Message>> {
-    match socket.read() {
-        Ok(message) => Ok(Some(message)),
-        Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
-            Ok(Some(Message::Close(None)))
-        }
-        Err(tungstenite::Error::Io(error))
-            if matches!(
-                error.kind(),
-                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-            ) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(io::Error::other(error)),
-    }
-}
-
-fn forward_frame(socket: &mut WebSocket<TcpStream>, message: Message) -> io::Result<bool> {
-    match message {
-        Message::Close(close) => {
-            let _ = socket.close(close);
-            return Ok(false);
-        }
-        // Each socket handles control frames on its own WebSocket connection.
-        Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
-        message => socket.send(message).map_err(io::Error::other)?,
-    }
-    Ok(true)
-}
-
-fn read_endpoint(home: &Path) -> io::Result<Endpoint> {
-    let contents = fs::read(home.join("angelos-live.json")).map_err(|error| {
+fn read_endpoint(path: &Path) -> io::Result<Endpoint> {
+    let contents = fs::read(path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             io::Error::other(
                 "A aba do agente está fechada. Abra a conversa no Angelos antes de enviar.",
@@ -1211,12 +776,18 @@ fn read_endpoint(home: &Path) -> io::Result<Endpoint> {
     Ok(serde_json::from_slice(&contents)?)
 }
 
-fn live_endpoint(home: &Path) -> io::Result<Endpoint> {
-    let endpoint = read_endpoint(home)?;
+fn session_endpoint(home: &Path, chat: Option<Uuid>) -> io::Result<Endpoint> {
+    let endpoint = read_endpoint(&registration_path(home, chat))?;
+    if endpoint.workspace_session != chat {
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "profileSessionAlreadyOpen",
+        ));
+    }
     if endpoint.tracked {
         let owner = fs::OpenOptions::new()
             .write(true)
-            .open(home.join("angelos-session.lock"))?;
+            .open(session_lock_path(home, chat))?;
         match owner.try_lock() {
             Err(fs::TryLockError::WouldBlock) => {}
             Err(error) => return Err(error.into()),
@@ -1226,233 +797,24 @@ fn live_endpoint(home: &Path) -> io::Result<Endpoint> {
     Ok(endpoint)
 }
 
-pub(crate) fn read_account_identity(home: &Path) -> io::Result<Option<crate::usage::AccountIdentity>> {
-    if let Ok(endpoint) = live_endpoint(home)
-        && let Ok(mut rpc) = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(2))
-        && let Ok(identity) = account_identity(&mut rpc)
-    {
-        return Ok(identity);
-    }
-    with_profile_server(home, Duration::from_secs(8), account_identity)
+fn account_endpoints(home: &Path) -> impl Iterator<Item = Endpoint> + '_ {
+    let project_sessions = fs::read_dir(home).into_iter().flatten().filter_map(|item| {
+        let name = item.ok()?.file_name();
+        let id = name
+            .to_str()?
+            .strip_prefix("angelos-live-")?
+            .strip_suffix(".json")?;
+        Uuid::parse_str(id).ok().map(Some)
+    });
+    std::iter::once(None)
+        .chain(project_sessions)
+        .filter_map(|chat| session_endpoint(home, chat).ok())
 }
 
-fn account_identity(rpc: &mut Rpc<'_>) -> io::Result<Option<crate::usage::AccountIdentity>> {
-    let response = rpc.call("account/read", json!({"refreshToken": false}))?;
-    let account = &response["account"];
-    if account["type"] != "chatgpt" {
-        return Ok(None);
-    }
-    serde_json::from_value(account.clone()).map(Some).map_err(io::Error::other)
-}
-
-pub(crate) fn read_rate_limits(home: &Path) -> io::Result<Value> {
-    let endpoint = live_endpoint(home)?;
-    let mut rpc = Rpc::connect_until(&endpoint, Instant::now() + Duration::from_secs(4))?;
-    rpc.call("account/rateLimits/read", Value::Null)
-}
-
-pub(crate) fn read_inactive_profile_limits(home: &Path) -> io::Result<Value> {
-    with_profile_server(home, Duration::from_secs(8), |rpc| {
-        rpc.call("account/rateLimits/read", Value::Null)
-    })
-}
-
-fn with_profile_server<T: Send + 'static>(
-    home: &Path,
-    timeout: Duration,
-    action: impl FnOnce(&mut Rpc<'_>) -> io::Result<T> + Send + 'static,
-) -> io::Result<T> {
-    let mut command = codex::profile_command(&CodexAdapter.locate()?, home);
-    command
-        .args(["app-server", "--listen", "stdio://"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command.spawn()?;
-    let result = (|| {
-        #[cfg(windows)]
-        let job = crate::platform::attach_kill_on_close_job(&child)?;
-        let input = child
-            .stdin
-            .take()
-            .ok_or_else(|| io::Error::other("Entrada do Codex indisponível."))?;
-        let output = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("Saída do Codex indisponível."))?;
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let worker = std::thread::Builder::new()
-            .name("angelos-background-codex".into())
-            .spawn(move || {
-                let result =
-                    Rpc::over_stdio(input, io::BufReader::new(output), Instant::now() + timeout)
-                        .and_then(|mut rpc| action(&mut rpc));
-                let _ = sender.send(result);
-            })?;
-        let result = receiver
-            .recv_timeout(timeout)
-            .map_err(|error| io::Error::new(io::ErrorKind::TimedOut, error))
-            .and_then(|result| result);
-        let _ = child.kill();
-        let _ = child.wait();
-        #[cfg(windows)]
-        drop(job);
-        let _ = worker.join();
-        result
-    })();
-    let _ = child.kill();
-    let _ = child.wait();
-    result
-}
-
-pub(crate) struct CodexAutomaticWindow;
-
-impl crate::automatic_window::Connector for CodexAutomaticWindow {
-    fn policy(&self) -> crate::automatic_window::WindowPolicy {
-        crate::automatic_window::WindowPolicy {
-            short_minutes: 300,
-            longer_minutes: 10_080,
-        }
-    }
-
-    fn check(
-        &self,
-        home: &Path,
-        check: crate::automatic_window::WindowCheck,
-        deadline: u64,
-    ) -> io::Result<crate::automatic_window::Outcome> {
-        use crate::automatic_window::{Outcome, WindowCheck};
-        if matches!(check, WindowCheck::Immediate(_)) {
-            let profile = home.to_owned();
-            return with_profile_server(home, Duration::from_secs(50), move |rpc| {
-                run_window_check(rpc, &profile, check, deadline)
-            });
-        }
-        let endpoint = live_endpoint(home)?;
-        let mut rpc = Rpc::connect(&endpoint)?;
-        let binding = endpoint.binding_lock()?;
-        if let Some(active) = read_thread_id(&endpoint.active_thread_path())? {
-            let state = rpc.call(
-                "thread/read",
-                json!({"threadId": active, "includeTurns": false}),
-            )?;
-            if state["thread"]["status"]["type"] == "active" {
-                return Ok(Outcome::Busy);
-            }
-        } else if check == WindowCheck::Scheduled {
-            return Ok(Outcome::Busy);
-        }
-        drop(binding);
-        run_window_check(&mut rpc, home, check, deadline)
-    }
-}
-
-fn run_window_check(
-    rpc: &mut Rpc<'_>,
-    home: &Path,
-    check: crate::automatic_window::WindowCheck,
-    deadline: u64,
-) -> io::Result<crate::automatic_window::Outcome> {
-    use crate::automatic_window::Connector;
-    use crate::automatic_window::{self, Outcome};
-    rpc.deadline = Instant::now() + Duration::from_secs(4);
-    let response = rpc.call("account/rateLimits/read", Value::Null)?;
-    let limits = response["rateLimitsByLimitId"]
-        .get("codex")
-        .unwrap_or(&response["rateLimits"]);
-    if !limits.is_object() {
-        return Ok(Outcome::Unconfirmed);
-    }
-    let windows = [&limits["primary"], &limits["secondary"]]
-        .into_iter()
-        .filter_map(|raw| serde_json::from_value(raw.clone()).ok());
-    let now = crate::usage::now();
-    let expiry = match automatic_window::assess(CodexAutomaticWindow.policy(), windows, check, now)
-    {
-        Ok(expiry) => expiry,
-        Err(outcome) => return Ok(outcome),
-    };
-    if now >= deadline {
-        return Ok(Outcome::Unconfirmed);
-    }
-    let attempt = (|| {
-        let directory = tempfile::tempdir()?;
-        rpc.deadline = Instant::now() + Duration::from_secs(10);
-        let response = rpc.call(
-            "thread/start",
-            json!({
-                "cwd": directory.path(),
-                "ephemeral": true,
-                "approvalPolicy": "never",
-                "sandbox": "read-only",
-                "developerInstructions": "Reply only with OK. Do not use tools or read any files."
-            }),
-        )?;
-        let thread = response["thread"]["id"]
-            .as_str()
-            .ok_or_else(|| io::Error::other("O Codex não retornou a conversa temporária."))?;
-        let result = (|| {
-            if response["thread"]["ephemeral"] != true {
-                let _ = rpc.call("thread/archive", json!({"threadId": thread}));
-                return Err(io::Error::other(
-                    "Esta versão do Codex não confirmou uma conversa efêmera.",
-                ));
-            }
-            let now = crate::usage::now();
-            if now >= deadline {
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "O horário da checagem passou.",
-                ))
-            } else if automatic_window::reserve(home, expiry, now)? {
-                rpc.run_automatic_window_turn(thread)
-                    .map(|()| Outcome::Completed)
-            } else {
-                Ok(Outcome::AlreadyAttempted)
-            }
-        })();
-        rpc.deadline = Instant::now() + Duration::from_secs(2);
-        let _ = rpc.call("thread/unsubscribe", json!({"threadId": thread}));
-        rpc.deadline = Instant::now() + Duration::from_secs(4);
-        let refreshed = codex::refresh_usage(home, true, |_| {
-            rpc.call("account/rateLimits/read", Value::Null)
-        });
-        diagnostics::event(
-            "usage.automatic_window.finished",
-            json!({
-                "profile": diagnostics::profile(home), "due_at": expiry,
-                "turn_completed": matches!(&result, Ok(Outcome::Completed)), "usage_refreshed": refreshed.is_ok(),
-            }),
-        );
-        result
-    })();
-    Ok(match attempt {
-        Ok(outcome) => outcome,
-        Err(error) => {
-            diagnostics::event(
-                "usage.automatic_window.turn_failed",
-                json!({
-                    "profile": diagnostics::profile(home),
-                    "due_at": expiry,
-                    "error_kind": format!("{:?}", error.kind()),
-                }),
-            );
-            Outcome::Failed
-        }
-    })
-}
-
-pub(crate) fn usage_thread(home: &Path) -> Option<String> {
-    read_endpoint(home).ok()?.active_thread().ok()
-}
-
-pub fn activity_stamp(home: &Path) -> io::Result<SystemTime> {
-    fs::metadata(live_endpoint(home)?.activity_path())?.modified()
+fn account_endpoint(home: &Path) -> io::Result<Endpoint> {
+    account_endpoints(home)
+        .next()
+        .ok_or_else(|| io::Error::other("Abra a conversa do agente no Angelos."))
 }
 
 fn record_activity(endpoint: &Endpoint, event: &Value) {
@@ -1468,715 +830,8 @@ fn record_activity(endpoint: &Endpoint, event: &Value) {
     }
 }
 
-pub fn chat_page(home: &Path, cursor: Option<(&str, &str)>) -> io::Result<(String, Value)> {
-    let endpoint = live_endpoint(home)?;
-    let thread = endpoint.active_thread()?;
-    let mut params = json!({
-        "threadId": thread,
-        "limit": 24,
-        "itemsView": "full",
-        "sortDirection": "desc",
-    });
-    if let Some((expected_thread, cursor)) = cursor {
-        if expected_thread != thread {
-            return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationChangedReloadHistory"));
-        }
-        params["cursor"] = json!(cursor);
-    }
-    let deadline = Instant::now() + Duration::from_secs(4);
-    let mut rpc = Rpc::connect_until(&endpoint, deadline)?;
-    let page = match rpc.call("thread/turns/list", params) {
-        Ok(page) => page,
-        Err(error) if cursor.is_none() && error.to_string().contains("is not materialized yet") => {
-            json!({"data": [], "nextCursor": null})
-        }
-        Err(error) => return Err(error),
-    };
-    if endpoint.active_thread()? != thread {
-        return Err(crate::i18n::io_message(io::ErrorKind::Other, "conversationChangedReloadHistory"));
-    }
-    Ok((thread, page))
-}
-
-const QUEUE_WAIT: Duration = Duration::from_secs(40);
-
-struct QueueTicket(PathBuf);
-
-impl Drop for QueueTicket {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-fn queue_directory(endpoint: &Endpoint) -> PathBuf {
-    endpoint.token_file.with_file_name("delegation-queue")
-}
-
-fn queue_head(directory: &Path) -> io::Result<Option<PathBuf>> {
-    let mut head: Option<(SystemTime, PathBuf)> = None;
-    for entry in fs::read_dir(directory)? {
-        let entry = entry?;
-        let metadata = match entry.metadata() {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        let modified = metadata.modified()?;
-        if modified
-            .elapsed()
-            .is_ok_and(|age| age > QUEUE_WAIT + Duration::from_secs(5))
-        {
-            let _ = fs::remove_file(entry.path());
-            continue;
-        }
-        let key = (modified, entry.path());
-        if head.as_ref().is_none_or(|current| &key < current) {
-            head = Some(key);
-        }
-    }
-    Ok(head.map(|(_, path)| path))
-}
-
-fn wait_to_send(
-    endpoint: &Endpoint,
-    rpc: &mut Rpc<'_>,
-    thread: &str,
-    binding: fs::File,
-    control: Option<&crate::mcp::DelegationControl>,
-) -> io::Result<(fs::File, QueueTicket)> {
-    let directory = queue_directory(endpoint);
-    fs::create_dir_all(&directory)?;
-    let id = std::env::var(diagnostics::TRACE_ENV)
-        .ok()
-        .and_then(|id| Uuid::parse_str(&id).ok())
-        .unwrap_or_else(Uuid::new_v4);
-    let ticket = QueueTicket(directory.join(id.to_string()));
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&ticket.0)?;
-    let deadline = Instant::now() + QUEUE_WAIT;
-    let mut binding = binding;
-    let mut announced = false;
-    loop {
-        if control.is_some_and(crate::mcp::DelegationControl::cancelled) {
-            diagnostics::event("delegation.cancelled", json!({"thread": thread}));
-            return Err(io::Error::other("Delegação cancelada antes do envio."));
-        }
-        if !endpoint
-            .active_thread()
-            .is_ok_and(|current| current == thread)
-        {
-            diagnostics::event(
-                "delegation.queue_aborted",
-                json!({"thread": thread, "reason":"conversation_changed"}),
-            );
-            return Err(io::Error::other(
-                "A conversa de destino mudou enquanto a delegação aguardava.",
-            ));
-        }
-        if Instant::now() >= deadline {
-            diagnostics::event(
-                "delegation.queue_aborted",
-                json!({"thread": thread, "reason":"queue_timeout"}),
-            );
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "A delegação excedeu o tempo de espera na fila.",
-            ));
-        }
-        rpc.deadline = deadline.min(Instant::now() + Duration::from_secs(4));
-        if queue_head(&directory)?.as_ref() == Some(&ticket.0) && !thread_is_active(rpc, thread)? {
-            return Ok((binding, ticket));
-        }
-        if !announced {
-            diagnostics::event("delegation.queued", json!({"thread": thread}));
-            if let Some(control) = control {
-                control.mark_queued();
-            }
-            announced = true;
-        }
-        drop(binding);
-        std::thread::sleep(Duration::from_millis(500));
-        binding = endpoint.binding_lock()?;
-    }
-}
-
-pub(crate) struct Destination {
-    endpoint: Endpoint,
-    pub(crate) thread: String,
-    profile: String,
-}
-
-impl Destination {
-    pub(crate) fn context(&self) -> io::Result<Value> {
-        let mut info =
-            json!({"thread_id": self.thread, "workspace_session": self.endpoint.workspace_session});
-        if let Some(checkout) = &self.endpoint.checkout {
-            checkout.validate()?;
-            let repo = crate::git::Repository::discover(&checkout.root)?;
-            let rows = repo.checkouts()?;
-            let row = rows
-                .iter()
-                .find(|row| row.path.canonicalize().as_ref().ok() == Some(&checkout.root))
-                .ok_or_else(|| io::Error::other("Checkout indisponível."))?;
-            info["repository"] = json!(
-                rows.first()
-                    .and_then(|row| row.path.file_name())
-                    .and_then(|name| name.to_str())
-            );
-            info["branch"] = json!(
-                row.branch
-                    .as_deref()
-                    .map(|branch| branch.trim_start_matches("refs/heads/"))
-            );
-            info["head"] = json!(row.head);
-        }
-        Ok(info)
-    }
-
-    pub(crate) fn check_thread(&self, expected: Option<&str>) -> io::Result<()> {
-        if expected.is_some_and(|id| id != self.thread) {
-            return Err(io::Error::other(
-                "A conversa do agente mudou. Consulte list_agents novamente.",
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn capture(home: &Path) -> io::Result<Self> {
-        let endpoint = live_endpoint(home)?;
-        let _binding = endpoint.binding_lock()?;
-        let thread = endpoint.active_thread()?;
-        Ok(Self {
-            endpoint,
-            thread,
-            profile: diagnostics::profile(home).to_owned(),
-        })
-    }
-}
-
-pub(crate) fn send_to(
-    destination: Destination,
-    sender: &str,
-    body: &str,
-    control: Option<&crate::mcp::DelegationControl>,
-) -> io::Result<Vec<String>> {
-    let reply_deadline = Instant::now() + Duration::from_secs(114);
-    let Destination {
-        endpoint,
-        thread,
-        profile,
-    } = destination;
-    diagnostics::event(
-        "delegation.route",
-        json!({"profile": profile, "thread": thread, "workspace_session": endpoint.workspace_session, "sender": sender, "message_bytes": body.len()}),
-    );
-    let deadline = Instant::now() + Duration::from_secs(4);
-    let mut rpc = Rpc::connect_until(&endpoint, deadline)?;
-    let binding = endpoint.binding_lock()?;
-    let (binding, ticket) = wait_to_send(&endpoint, &mut rpc, &thread, binding, control)?;
-    if let Some(checkout) = &endpoint.checkout {
-        checkout.validate()?;
-        let response = rpc.call(
-            "thread/read",
-            json!({"threadId":thread,"includeTurns":false}),
-        )?;
-        if !thread_in_checkout(&response["thread"], &checkout.root) {
-            return Err(io::Error::other(
-                "A conversa de destino pertence a outro checkout.",
-            ));
-        }
-    }
-    if let Some(control) = control {
-        control.begin_send().inspect_err(|_| {
-            diagnostics::event("delegation.cancelled", json!({"thread": thread}))
-        })?;
-    }
-    let turn = rpc.call("turn/start", json!({
-        "threadId": thread,
-        "input": [{"type":"text","text":format!("Mensagem de {sender} pelo Angelos:\n\n{body}"),"text_elements":[]}]
-    }))?;
-    drop(ticket);
-    drop(binding);
-    rpc.deadline = reply_deadline;
-    let turn_id = turn["turn"]["id"]
-        .as_str()
-        .ok_or_else(|| io::Error::other("Codex não retornou o ID do turno."))?;
-    if let Some(control) = control {
-        control.mark_running(turn_id);
-    }
-    diagnostics::event(
-        "delegation.accepted",
-        json!({"thread": thread, "turn": turn_id}),
-    );
-    // The visible TUI owns the event subscription. Read this exact turn's
-    // history so a second client can collect the result independently.
-    let mut interrupted_since = None::<Instant>;
-    loop {
-        let page = rpc.call(
-            "thread/turns/list",
-            json!({
-                "threadId": thread, "limit": 8, "itemsView": "full"
-            }),
-        )?;
-        if let Some(turn) = page["data"]
-            .as_array()
-            .and_then(|turns| turns.iter().find(|turn| turn["id"] == turn_id))
-        {
-            match turn["status"].as_str() {
-                Some("completed") => {
-                    let messages = turn["items"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|item| item["type"] == "agentMessage")
-                        .filter_map(|item| item["text"].as_str().map(str::to_owned))
-                        .collect();
-                    diagnostics::event(
-                        "delegation.completed",
-                        json!({"thread": thread, "turn": turn_id}),
-                    );
-                    return Ok(messages);
-                }
-                Some("interrupted")
-                    if !confirmed_interruption(&endpoint, &thread, turn_id)
-                        && (interrupted_since.get_or_insert_with(Instant::now).elapsed()
-                            < Duration::from_secs(2)
-                            || thread_is_active(&mut rpc, &thread)?) => {}
-                Some("failed" | "interrupted") => {
-                    diagnostics::event(
-                        "delegation.failed",
-                        json!({"thread": thread, "turn": turn_id, "status": turn["status"]}),
-                    );
-                    return Err(io::Error::other(format!(
-                        "O turno terminou com status {}: {}",
-                        turn["status"], turn["error"]
-                    )));
-                }
-                _ => interrupted_since = None,
-            }
-        }
-        std::thread::sleep(Duration::from_millis(400));
-    }
-}
-
-fn confirmed_interruption(endpoint: &Endpoint, thread: &str, turn_id: &str) -> bool {
-    fs::read(endpoint.activity_path())
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|activity| {
-            activity["threadId"] == thread
-                && activity["turnId"] == turn_id
-                && activity["status"] == "interrupted"
-        })
-}
-
-fn thread_is_active(rpc: &mut Rpc<'_>, thread: &str) -> io::Result<bool> {
-    let state = rpc.call(
-        "thread/read",
-        json!({"threadId": thread, "includeTurns": false}),
-    )?;
-    Ok(state["thread"]["status"]["type"] == "active")
-}
-enum RpcTransport<'a> {
-    Socket(Box<WebSocket<TcpStream>>),
-    Stdio {
-        input: Box<dyn Write + 'a>,
-        output: Box<dyn BufRead + 'a>,
-    },
-}
-
-struct Rpc<'a> {
-    transport: RpcTransport<'a>,
-    next_id: u64,
-    deadline: Instant,
-}
-
-fn connect_socket(endpoint: &Endpoint) -> io::Result<WebSocket<TcpStream>> {
-    let address = endpoint
-        .address
-        .strip_prefix("ws://")
-        .and_then(|address| address.parse::<std::net::SocketAddrV4>().ok())
-        .filter(|address| address.ip().is_loopback())
-        .ok_or_else(|| io::Error::other("Endereço local inválido."))?;
-    let stream = TcpStream::connect_timeout(&address.into(), Duration::from_millis(300))?;
-    stream.set_read_timeout(Some(Duration::from_millis(500)))?;
-    stream.set_write_timeout(Some(Duration::from_millis(500)))?;
-    let mut request = endpoint
-        .address
-        .as_str()
-        .into_client_request()
-        .map_err(io::Error::other)?;
-    let token = fs::read_to_string(&endpoint.token_file)?;
-    request.headers_mut().insert(
-        AUTHORIZATION,
-        format!("Bearer {}", token.trim())
-            .parse()
-            .map_err(io::Error::other)?,
-    );
-    let (socket, _) = tungstenite::client(request, stream).map_err(io::Error::other)?;
-    Ok(socket)
-}
-
-impl<'a> Rpc<'a> {
-    fn run_automatic_window_turn(&mut self, thread: &str) -> io::Result<()> {
-        self.deadline = Instant::now() + Duration::from_secs(25);
-        self.next_id += 1;
-        let request = self.next_id;
-        self.write(json!({
-            "jsonrpc": "2.0", "id": request, "method": "turn/start",
-            "params": {"threadId": thread, "input": [{"type": "text", "text": "OK", "text_elements": []}]}
-        }))?;
-        let mut turn_id = None;
-        let result = loop {
-            let packet = match self.read() {
-                Ok(packet) => packet,
-                Err(error) => break Err(error),
-            };
-            if packet["id"] == request {
-                if packet.get("error").is_some() {
-                    break Err(io::Error::other("O Codex rejeitou o turno automático."));
-                }
-                turn_id = packet["result"]["turn"]["id"].as_str().map(str::to_owned);
-            }
-            if packet["method"] == "turn/completed" && packet["params"]["threadId"] == thread {
-                break if packet["params"]["turn"]["status"] == "completed" {
-                    Ok(())
-                } else {
-                    Err(io::Error::other("O turno automático não foi concluído."))
-                };
-            }
-        };
-        if result.is_err()
-            && let Some(turn) = turn_id
-        {
-            self.deadline = Instant::now() + Duration::from_secs(2);
-            let _ = self.call(
-                "turn/interrupt",
-                json!({"threadId": thread, "turnId": turn}),
-            );
-        }
-        result
-    }
-
-    fn connect(endpoint: &Endpoint) -> io::Result<Self> {
-        Self::connect_until(endpoint, Instant::now() + Duration::from_secs(2))
-    }
-
-    fn connect_until(endpoint: &Endpoint, deadline: Instant) -> io::Result<Self> {
-        Self::initialize(
-            RpcTransport::Socket(Box::new(connect_socket(endpoint)?)),
-            deadline,
-        )
-    }
-
-    fn over_stdio(
-        input: impl Write + 'a,
-        output: impl BufRead + 'a,
-        deadline: Instant,
-    ) -> io::Result<Self> {
-        Self::initialize(
-            RpcTransport::Stdio {
-                input: Box::new(input),
-                output: Box::new(output),
-            },
-            deadline,
-        )
-    }
-
-    fn initialize(transport: RpcTransport<'a>, deadline: Instant) -> io::Result<Self> {
-        let mut rpc = Self {
-            transport,
-            next_id: 0,
-            deadline,
-        };
-        rpc.call(
-            "initialize",
-            json!({"clientInfo":{"name":"angelos","version":env!("CARGO_PKG_VERSION")}}),
-        )?;
-        rpc.write(json!({"jsonrpc":"2.0","method":"initialized"}))?;
-        Ok(rpc)
-    }
-
-    fn write(&mut self, message: Value) -> io::Result<()> {
-        match &mut self.transport {
-            RpcTransport::Socket(socket) => socket
-                .send(Message::Text(message.to_string().into()))
-                .map_err(io::Error::other),
-            RpcTransport::Stdio { input, .. } => {
-                writeln!(input, "{message}")?;
-                input.flush()
-            }
-        }
-    }
-
-    fn read(&mut self) -> io::Result<Value> {
-        loop {
-            if Instant::now() >= self.deadline {
-                return Err(crate::i18n::io_message(
-                    io::ErrorKind::TimedOut,
-                    "codexResponseTimedOut",
-                ));
-            }
-            let socket = match &mut self.transport {
-                RpcTransport::Socket(socket) => socket,
-                RpcTransport::Stdio { output, .. } => {
-                    let mut line = String::new();
-                    if output.read_line(&mut line)? == 0 {
-                        return Err(crate::i18n::io_message(
-                            io::ErrorKind::UnexpectedEof,
-                            "codexBackgroundProcessEnded",
-                        ));
-                    }
-                    if let Ok(packet) = serde_json::from_str(&line) {
-                        return Ok(packet);
-                    }
-                    continue;
-                }
-            };
-            match socket.read() {
-                Ok(Message::Text(text)) => return Ok(serde_json::from_str(&text)?),
-                Ok(Message::Close(_)) => {
-                    return Err(crate::i18n::io_message(io::ErrorKind::Other, "codexSessionClosed"));
-                }
-                Ok(_) => {}
-                Err(tungstenite::Error::Io(error))
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                    ) => {}
-                Err(error) => return Err(io::Error::other(error)),
-            }
-        }
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> io::Result<Value> {
-        self.next_id += 1;
-        let id = self.next_id;
-        self.write(json!({"jsonrpc":"2.0","method":method,"id":id,"params":params}))?;
-        loop {
-            let message = self.read()?;
-            if message["id"] != id {
-                continue;
-            }
-            if let Some(error) = message.get("error") {
-                return Err(io::Error::other(format!("Codex {method}: {error}")));
-            }
-            return Ok(message["result"].clone());
-        }
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn codex_launch_sets_permissions_on_the_server_and_in_the_thread() {
-        let mut resume = json!({
-            "threadId": "existing-thread", "cwd": "checkout", "model": "test-model",
-            "approvalPolicy": "on-request", "permissions": {"id":"workspace"},
-            "approvalsReviewer": "auto_review",
-        });
-        let yolo = CodexPermissions::for_mode(AgentPermissionMode::Yolo);
-        yolo.configure_thread(&mut resume);
-        assert_eq!(
-            resume,
-            json!({
-                "threadId": "existing-thread", "cwd": "checkout", "model": "test-model",
-                "approvalPolicy": "never", "sandbox": "danger-full-access",
-            })
-        );
-        let mut command = std::process::Command::new("codex");
-        yolo.configure_server(&mut command);
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            [
-                "-c",
-                r#"approval_policy="never""#,
-                "-c",
-                r#"sandbox_mode="danger-full-access""#
-            ]
-        );
-
-        let ask = CodexPermissions::for_mode(AgentPermissionMode::Ask);
-        ask.configure_thread(&mut resume);
-        assert_eq!(resume["approvalPolicy"], "on-request");
-        assert_eq!(resume["sandbox"], "read-only");
-        assert_eq!(resume["approvalsReviewer"], "user");
-        assert_eq!(resume["threadId"], "existing-thread");
-        let mut command = std::process::Command::new("codex");
-        ask.configure_server(&mut command);
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            [
-                "-c",
-                r#"approval_policy="on-request""#,
-                "-c",
-                r#"sandbox_mode="read-only""#,
-                "-c",
-                r#"approvals_reviewer="user""#
-            ]
-        );
-    }
-
-    #[test]
-    fn inactive_usage_probe_only_reads_limits() -> io::Result<()> {
-        let mut input = Vec::new();
-        let output = br#"{"id":1,"result":{}}
-{"method":"account/updated","params":{}}
-{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":23}}}}
-"#;
-        let result = Rpc::over_stdio(
-            &mut input,
-            output.as_slice(),
-            Instant::now() + Duration::from_secs(2),
-        )?
-        .call("account/rateLimits/read", Value::Null)?;
-        assert_eq!(result["rateLimits"]["primary"]["usedPercent"], 23);
-        let methods: Vec<Value> = input
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(|line| serde_json::from_slice::<Value>(line).unwrap()["method"].clone())
-            .collect();
-        assert_eq!(
-            methods,
-            ["initialize", "initialized", "account/rateLimits/read"]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn idle_window_sends_ok_in_an_ephemeral_background_thread() -> io::Result<()> {
-        use crate::automatic_window::{Outcome, WindowCheck};
-
-        let home = tempfile::tempdir()?;
-        let now = crate::usage::now();
-        let limits = json!({"rateLimits": {"primary": null, "secondary": null}});
-        let responses = [
-            json!({"id": 1, "result": {}}),
-            json!({"id": 2, "result": limits}),
-            json!({"id": 3, "result": {"thread": {"id": "temporary", "ephemeral": true}}}),
-            json!({"id": 4, "result": {"turn": {"id": "reply"}}}),
-            json!({"method": "turn/completed", "params": {"threadId": "temporary", "turn": {"status": "completed"}}}),
-            json!({"id": 5, "result": {}}),
-            json!({"id": 6, "result": limits}),
-        ];
-        let output = responses.map(|packet| packet.to_string()).join("\n");
-        let mut input = Vec::new();
-        let mut rpc = Rpc::over_stdio(
-            &mut input,
-            output.as_bytes(),
-            Instant::now() + Duration::from_secs(2),
-        )?;
-        let outcome = run_window_check(
-            &mut rpc,
-            home.path(),
-            WindowCheck::Immediate(now - 10),
-            now + 60,
-        )?;
-        assert_eq!(outcome, Outcome::Completed);
-        drop(rpc);
-
-        let requests: Vec<Value> = input
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(|line| serde_json::from_slice(line).unwrap())
-            .collect();
-        assert_eq!(requests[3]["method"], "thread/start");
-        assert_eq!(requests[3]["params"]["ephemeral"], true);
-        assert_eq!(requests[4]["method"], "turn/start");
-        assert_eq!(requests[4]["params"]["threadId"], "temporary");
-        assert_eq!(requests[4]["params"]["input"][0]["text"], "OK");
-        assert_eq!(requests[5]["method"], "thread/unsubscribe");
-        Ok(())
-    }
-
-    #[test]
-    fn queue_ticket_cleanup_unblocks_the_next_delegation() -> io::Result<()> {
-        let directory = tempfile::tempdir()?;
-        let first = QueueTicket(directory.path().join("1"));
-        let second = QueueTicket(directory.path().join("2"));
-        fs::File::create(&first.0)?;
-        fs::File::create(&second.0)?;
-        assert_eq!(queue_head(directory.path())?, Some(first.0.clone()));
-        drop(first);
-        assert_eq!(queue_head(directory.path())?, Some(second.0.clone()));
-        fs::remove_file(&second.0)?;
-        assert_eq!(queue_head(directory.path())?, None);
-        Ok(())
-    }
-
-    #[test]
-    fn approvals_surface_once_and_resolved_requests_are_cleared() {
-        let pending = Approvals::default();
-        let packet = json!({"method":"item/commandExecution/requestApproval","id":4});
-        observe_approval(&pending, &packet);
-        assert_eq!(
-            pending.lock().unwrap().get_mut("4").and_then(Option::take),
-            Some("approvalCommand")
-        );
-        observe_approval(&pending, &packet);
-        assert_eq!(pending.lock().unwrap().get("4"), Some(&None));
-        observe_approval(
-            &pending,
-            &json!({"method":"serverRequest/resolved","params":{"requestId":4}}),
-        );
-        assert!(pending.lock().unwrap().is_empty());
-        observe_approval(
-            &pending,
-            &json!({"method":"item/fileChange/requestApproval"}),
-        );
-        assert!(pending.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn terminal_attaches_to_the_relay_and_resumes_the_saved_thread() {
-        let program = Path::new(codex::PROGRAM);
-        let fresh = format!("{:?}", terminal_command(program, "secret", "ws://127.0.0.1:9", None, None));
-        assert!(fresh.contains("disable_paste_burst=true"));
-        assert!(fresh.contains("--remote"));
-        assert!(fresh.contains("ws://127.0.0.1:9"));
-        assert!(fresh.contains("--remote-auth-token-env"));
-        assert!(fresh.contains("ANGELOS_SESSION_TOKEN"));
-        assert!(!fresh.contains("resume"));
-        assert!(!fresh.contains("cwd: Some"));
-
-        let resumed = format!(
-            "{:?}",
-            terminal_command(program, "secret", "ws://127.0.0.1:9", Some(Path::new("/work")), Some("thread-1"))
-        );
-        assert!(resumed.contains("\"resume\", \"thread-1\""));
-        assert!(resumed.contains("cwd: Some(\"/work\")"));
-    }
-
-    #[test]
-    fn blank_thread_keeps_previous_checkpoint_until_rollout_exists() -> io::Result<()> {
-        let home = tempfile::tempdir()?;
-        let marker = home.path().join(LAST_THREAD);
-        let rollout = home.path().join("new.jsonl");
-        fs::write(&marker, "previous-thread")?;
-        let mut selected = TrackedThread {
-            id: "new-thread".into(),
-            rollout: None,
-            checkpointed: false,
-        };
-
-        selected.observe_rollout(&json!({"id":"another-thread","path":&marker}));
-        selected.checkpoint(&marker)?;
-        assert_eq!(fs::read_to_string(&marker)?, "previous-thread");
-
-        selected.observe_rollout(&json!({"id":"new-thread","path":&rollout}));
-        selected.checkpoint(&marker)?;
-        assert_eq!(fs::read_to_string(&marker)?, "previous-thread");
-
-        fs::write(rollout, "{}")?;
-        selected.checkpoint(&marker)?;
-        assert_eq!(fs::read_to_string(&marker)?, "new-thread");
-        Ok(())
-    }
-}
+mod tests;
 #[test]
 fn history_is_filtered_by_checkout() -> io::Result<()> {
     let data = tempfile::tempdir()?;
@@ -2186,19 +841,31 @@ fn history_is_filtered_by_checkout() -> io::Result<()> {
     for path in [&sessions, &first, &second] {
         fs::create_dir(path)?;
     }
-    for (id, cwd) in [("one", &first), ("two", &second)] {
+    let alternate_first = first.join("..").join("first");
+    let missing = data.path().join("deleted");
+    for (id, cwd, day) in [
+        ("one", &first, "01"),
+        ("two", &second, "01"),
+        ("alias", &alternate_first, "02"),
+        ("missing", &missing, "03"),
+    ] {
         fs::write(
             sessions.join(format!("rollout-{id}.jsonl")),
             json!({
                 "type": "session_meta",
-                "payload": {"id": id, "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z"}
+                "payload": {"id": id, "cwd": cwd, "timestamp": format!("2026-01-{day}T00:00:00Z")}
             })
             .to_string(),
         )?;
     }
     let history = list_conversations(data.path(), Some(&first))?;
-    assert_eq!(history.len(), 1);
-    assert_eq!(history[0].id, "one");
-    assert_eq!(list_conversations(data.path(), None)?.len(), 2);
+    assert_eq!(
+        history
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect::<Vec<_>>(),
+        ["alias", "one"]
+    );
+    assert_eq!(list_conversations(data.path(), None)?.len(), 4);
     Ok(())
 }

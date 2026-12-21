@@ -8,21 +8,8 @@ use gpui_kit::{
 
 pub(crate) struct AngelosAssets;
 
-const FLAGS: [(&str, &[u8]); 10] = [
-    ("flags/gb.svg", include_bytes!("../assets/flags/gb.svg")),
-    ("flags/br.svg", include_bytes!("../assets/flags/br.svg")),
-    ("flags/fr.svg", include_bytes!("../assets/flags/fr.svg")),
-    ("flags/it.svg", include_bytes!("../assets/flags/it.svg")),
-    ("flags/es.svg", include_bytes!("../assets/flags/es.svg")),
-    ("flags/ru.svg", include_bytes!("../assets/flags/ru.svg")),
-    ("flags/de.svg", include_bytes!("../assets/flags/de.svg")),
-    ("flags/jp.svg", include_bytes!("../assets/flags/jp.svg")),
-    ("flags/cn.svg", include_bytes!("../assets/flags/cn.svg")),
-    ("flags/id.svg", include_bytes!("../assets/flags/id.svg")),
-];
-
 pub(crate) fn language_flag(language: crate::i18n::Language) -> Img {
-    let (path, _) = FLAGS[language as usize];
+    let (path, _) = language.flag();
     svg_image(path, Rems(1.), Rems(0.75))
 }
 
@@ -83,25 +70,37 @@ impl Asset for SvgImageAsset {
 
 impl AssetSource for AngelosAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = FLAGS.iter().find(|(name, _)| *name == path) {
+        if let Some((_, bytes)) = crate::i18n::Language::ALL
+            .into_iter()
+            .map(crate::i18n::Language::flag)
+            .find(|(name, _)| *name == path)
+        {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         let light_logo: Option<(&str, &str)> = match path {
-            "icons/angelos-openai-light.svg" => Some((include_str!("../assets/openai.svg"), "#fff")),
+            "icons/angelos-openai-light.svg" => {
+                Some((include_str!("../assets/openai.svg"), "#fff"))
+            }
             "icons/angelos-grok-light.svg" => Some((include_str!("../assets/grok.svg"), "#eeeeee")),
-            "icons/angelos-copilot-light.svg" => Some((include_str!("../assets/copilot.svg"), "#eeeeee")),
+            "icons/angelos-copilot-light.svg" => {
+                Some((include_str!("../assets/copilot.svg"), "#eeeeee"))
+            }
             "icons/angelos-opencode-light.svg" => {
-                return Ok(Some(Cow::Borrowed(include_bytes!("../assets/opencode-light.svg"))));
+                return Ok(Some(Cow::Borrowed(include_bytes!(
+                    "../assets/opencode-light.svg"
+                ))));
             }
             _ => None,
         };
         if let Some((source, fill)) = light_logo {
-            return Ok(Some(Cow::Owned(source.replace(fill, "#222222").into_bytes())));
+            return Ok(Some(Cow::Owned(
+                source.replace(fill, "#222222").into_bytes(),
+            )));
         }
         // Providers ship their own icons, so new adapters need no change here.
         for adapter in crate::provider::registry().adapters() {
-            let icon = adapter.icon();
-            if let Some(bytes) = icon.bytes.filter(|_| icon.path == path) {
+            let metadata = adapter.metadata();
+            if let Some(bytes) = metadata.icon_bytes.filter(|_| metadata.icon_path == path) {
                 return Ok(Some(Cow::Borrowed(bytes)));
             }
         }

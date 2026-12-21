@@ -17,44 +17,50 @@ macro_rules! message {
 }
 pub(crate) use message;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Language {
-    #[serde(rename = "en")]
-    English,
-    #[serde(rename = "pt-BR")]
-    Portuguese,
-    #[serde(rename = "fr")]
-    French,
-    #[serde(rename = "it")]
-    Italian,
-    #[serde(rename = "es")]
-    Spanish,
-    #[serde(rename = "ru")]
-    Russian,
-    #[serde(rename = "de")]
-    German,
-    #[serde(rename = "ja")]
-    Japanese,
-    #[serde(rename = "zh-CN")]
-    Chinese,
-    #[serde(rename = "id")]
-    Indonesian,
+macro_rules! languages {
+    ($($variant:ident => ($code:literal, $flag:literal)),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        pub(crate) enum Language {
+            $(#[serde(rename = $code)] $variant),+
+        }
+
+        impl Language {
+            pub(crate) const ALL: [Self; 10] = [$(Self::$variant),+];
+
+            pub(crate) const fn code(self) -> &'static str {
+                match self { $(Self::$variant => $code),+ }
+            }
+
+            const fn catalog(self) -> &'static str {
+                match self { $(Self::$variant => include_str!(concat!("i18n/", $code, ".ftl"))),+ }
+            }
+
+            pub(crate) const fn flag(self) -> (&'static str, &'static [u8]) {
+                match self {
+                    $(Self::$variant => (
+                        concat!("flags/", $flag, ".svg"),
+                        include_bytes!(concat!("../assets/flags/", $flag, ".svg")),
+                    )),+
+                }
+            }
+        }
+    };
+}
+
+languages! {
+    English => ("en", "gb"),
+    Portuguese => ("pt-BR", "br"),
+    French => ("fr", "fr"),
+    Italian => ("it", "it"),
+    Spanish => ("es", "es"),
+    Russian => ("ru", "ru"),
+    German => ("de", "de"),
+    Japanese => ("ja", "jp"),
+    Chinese => ("zh-CN", "cn"),
+    Indonesian => ("id", "id"),
 }
 
 impl Language {
-    pub(crate) const ALL: [Self; 10] = [
-        Self::English,
-        Self::Portuguese,
-        Self::French,
-        Self::Italian,
-        Self::Spanish,
-        Self::Russian,
-        Self::German,
-        Self::Japanese,
-        Self::Chinese,
-        Self::Indonesian,
-    ];
-
     pub(crate) fn resolve(preference: Option<Self>) -> Self {
         static SYSTEM: OnceLock<Language> = OnceLock::new();
         preference.unwrap_or_else(|| {
@@ -79,12 +85,6 @@ impl Language {
             _ => Self::English,
         }
     }
-
-    pub(crate) fn code(self) -> &'static str {
-        [
-            "en", "pt-BR", "fr", "it", "es", "ru", "de", "ja", "zh-CN", "id",
-        ][self as usize]
-    }
 }
 
 /// Ignore an unsupported language preference without discarding the workspace.
@@ -101,19 +101,6 @@ where
             .find(|language| language.code() == code)
     }))
 }
-
-const CATALOGS: [&str; Language::ALL.len()] = [
-    include_str!("i18n/en.ftl"),
-    include_str!("i18n/pt-BR.ftl"),
-    include_str!("i18n/fr.ftl"),
-    include_str!("i18n/it.ftl"),
-    include_str!("i18n/es.ftl"),
-    include_str!("i18n/ru.ftl"),
-    include_str!("i18n/de.ftl"),
-    include_str!("i18n/ja.ftl"),
-    include_str!("i18n/zh-CN.ftl"),
-    include_str!("i18n/id.ftl"),
-];
 
 thread_local! {
     static DECIMALS: LazyCell<[DecimalFormatter; Language::ALL.len()]> = LazyCell::new(|| {
@@ -139,7 +126,7 @@ struct Catalog {
 
 impl Catalog {
     fn new(language: Language) -> Self {
-        let resource = FluentResource::try_new(CATALOGS[language as usize].to_owned())
+        let resource = FluentResource::try_new(language.catalog().to_owned())
             .expect("valid embedded Fluent patterns");
         let mut messages = FluentBundle::new_concurrent(vec![language.code().parse().unwrap()]);
         messages
@@ -189,7 +176,12 @@ fn translate_with_fallback(
 ) -> String {
     catalog.format(key, args).unwrap_or_else(|| {
         if cfg!(debug_assertions) {
-            eprintln!("Localization failed for {}: {key}", language.code());
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "Localization failed for {}: {key}",
+                language.code()
+            );
         }
         fallback.format(key, args).unwrap_or_else(|| key.to_owned())
     })
@@ -298,6 +290,18 @@ impl From<std::io::Error> for UiError {
 
 pub(crate) fn io_message(kind: std::io::ErrorKind, key: &'static str) -> std::io::Error {
     std::io::Error::new(kind, UiError::message(key))
+}
+
+pub(crate) fn fold_search(text: &str) -> String {
+    use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.nfd()
+        .filter(|character| !is_combining_mark(*character))
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 #[cfg(test)]
@@ -469,11 +473,11 @@ mod tests {
 
     #[test]
     fn catalogs_cover_the_same_keys_and_format_named_plurals() {
-        let baseline = messages(CATALOGS[0]);
+        let baseline = messages(Language::English.catalog());
         for language in Language::ALL {
             assert_eq!(
                 baseline,
-                messages(CATALOGS[language as usize]),
+                messages(language.catalog()),
                 "{}",
                 language.code()
             );

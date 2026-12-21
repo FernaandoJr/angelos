@@ -8,29 +8,143 @@ use std::{
 };
 
 #[test]
+fn project_discovery_returns_stable_ids_without_local_paths()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let (variable, app_dir) = if cfg!(windows) {
+        ("LOCALAPPDATA", "Angelos")
+    } else {
+        ("XDG_DATA_HOME", "angelos")
+    };
+    let data = fixture.path().join(app_dir);
+    let home = data.join("accounts").join("sender");
+    fs::create_dir_all(&home)?;
+    fs::write(
+        home.join("account.json"),
+        json!({"name": "Sender", "home": home, "provider": "codex"}).to_string(),
+    )?;
+    let backend = uuid::Uuid::new_v4();
+    let frontend = uuid::Uuid::new_v4();
+    let chat = uuid::Uuid::new_v4();
+    let peer = uuid::Uuid::new_v4();
+    let worktree = uuid::Uuid::new_v4();
+    fs::write(data.join("projects.json"), json!({
+        "version": 1,
+        "projects": [
+            {"id": backend, "name": "Backend", "primary_checkout": "/private/backend", "common_dir": "/private/backend/.git"},
+            {"id": frontend, "name": "Frontend", "primary_checkout": "/private/frontend", "common_dir": "/private/frontend/.git"}
+        ]
+    }).to_string())?;
+    fs::write(data.join("project-sessions.json"), json!({
+        "selected_project": backend,
+        "projects": {(backend.to_string()): {
+            "chats": {
+                (chat.to_string()): {"account": "sender", "enabled": true, "worktree": worktree, "thread": "current"},
+                (peer.to_string()): {"account": "peer", "enabled": true, "worktree": worktree}
+            },
+            "tabs": []
+        }}
+    }).to_string())?;
+    let managed = data.join("worktrees").join(backend.to_string());
+    fs::create_dir_all(&managed)?;
+    fs::write(
+        managed.join(format!("{worktree}.json")),
+        json!({
+            "id": worktree,
+            "path": managed.join(worktree.to_string()),
+            "branch": "refs/heads/topic",
+            "phase": "ready"
+        })
+        .to_string(),
+    )?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(variable, fixture.path())
+        .env("ANGELOS_AGENT", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "list_projects", "arguments": {"query": "BACK"}}
+        })
+    )?;
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "list_agents", "arguments": {"project_id": backend}}
+        })
+    )?;
+    writeln!(
+        input,
+        "{}",
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "list_worktrees", "arguments": {"project_id": backend}}
+        })
+    )?;
+    drop(input);
+    let output = child.wait_with_output()?;
+    assert!(output.status.success());
+    let stdout = std::str::from_utf8(&output.stdout)?;
+    let mut lines = stdout.lines();
+    let response: Value = serde_json::from_str(lines.next().unwrap())?;
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let rows: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(
+        rows,
+        json!([{"project_id": backend, "name": "Backend", "chat_count": 2}])
+    );
+    let response: Value = serde_json::from_str(lines.next().unwrap())?;
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let rows: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["chat_id"], json!(chat));
+    assert_eq!(rows[0]["project_id"], json!(backend));
+    assert_eq!(rows[0]["available"], false);
+    let response: Value = serde_json::from_str(lines.next().unwrap())?;
+    assert_ne!(response["result"]["isError"], true, "{response}");
+    let rows: Value =
+        serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())?;
+    assert_eq!(rows[0]["worktree_id"], json!(worktree));
+    assert_eq!(rows[0]["shared"], true);
+    assert_eq!(rows[0]["path_present"], false);
+    assert!(rows[0].get("path").is_none());
+    Ok(())
+}
+
+#[test]
 fn delegation_uses_the_discovered_conversation() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("codex")
+    check_delegation("codex", false)
 }
 
 #[test]
 fn claude_can_delegate_to_codex_and_is_reported_as_unavailable_for_inbound_tasks()
 -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("claude")
+    check_delegation("claude", false)
 }
 
 #[test]
 fn opencode_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("opencode")
+    check_delegation("opencode", false)
 }
 
 #[test]
 fn grok_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("grok-build")
+    check_delegation("grok-build", false)
 }
 
 #[test]
 fn copilot_can_delegate_to_codex_over_angelos_mcp() -> Result<(), Box<dyn std::error::Error>> {
-    check_delegation("github-copilot")
+    check_delegation("github-copilot", false)
 }
 
 #[test]
@@ -132,7 +246,16 @@ fn copilot_mcp_reports_live_session_tokens_without_account_limits()
     Ok(())
 }
 
-fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Error>> {
+#[test]
+fn project_delegation_reaches_the_exact_chat_with_the_same_account()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_delegation("codex", true)
+}
+
+fn check_delegation(
+    sender_provider: &str,
+    project_scope: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
     let data = fixture
         .path()
@@ -162,15 +285,55 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
             .success()
     );
     let root = repo.canonicalize()?;
+    let source_project = uuid::Uuid::new_v4();
+    let peer_project = uuid::Uuid::new_v4();
+    let source_chat = uuid::Uuid::new_v4();
+    let peer_chat = uuid::Uuid::new_v4();
+    let other_chat = uuid::Uuid::new_v4();
+    let worktree = uuid::Uuid::new_v4();
+    if project_scope {
+        fs::write(data.join("projects.json"), json!({
+            "version": 1,
+            "projects": [
+                {"id": source_project, "name": "Backend", "primary_checkout": "/unused", "common_dir": "/unused/.git"},
+                {"id": peer_project, "name": "Frontend", "primary_checkout": root, "common_dir": root.join(".git")}
+            ]
+        }).to_string())?;
+        fs::write(data.join("project-sessions.json"), json!({
+            "projects": {
+                (source_project.to_string()): {"chats": {
+                    (source_chat.to_string()): {"account": "receiver", "enabled": true},
+                    (other_chat.to_string()): {"account": "receiver", "enabled": true}
+                }, "tabs": []},
+                (peer_project.to_string()): {"chats": {
+                    (peer_chat.to_string()): {"account": "receiver", "enabled": true, "worktree": worktree}
+                }, "tabs": []}
+            }
+        }).to_string())?;
+        let managed = data.join("worktrees").join(peer_project.to_string());
+        fs::create_dir_all(&managed)?;
+        fs::write(
+            managed.join(format!("{worktree}.json")),
+            json!({
+                "id": worktree, "path": root, "branch": "refs/heads/topic", "phase": "ready"
+            })
+            .to_string(),
+        )?;
+    }
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let token = receiver.join("token");
     fs::write(&token, "fixture")?;
     fs::write(receiver.join("active-thread"), "current")?;
     fs::write(
-        receiver.join("angelos-live.json"),
+        if project_scope {
+            receiver.join(format!("angelos-live-{peer_chat}.json"))
+        } else {
+            receiver.join("angelos-live.json")
+        },
         json!({
             "address":format!("ws://{}",listener.local_addr()?), "token_file":token,
-            "checkout":{"root":root,"git_dir":root.join(".git")}
+            "checkout":{"root":root,"git_dir":root.join(".git")},
+            "workspace_session": project_scope.then_some(peer_chat)
         })
         .to_string(),
     )?;
@@ -236,7 +399,18 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
         .args(["agent", "serve"])
         .env("LOCALAPPDATA", fixture.path())
         .env("XDG_DATA_HOME", fixture.path())
-        .env("ANGELOS_AGENT", sender)
+        .env(
+            "ANGELOS_AGENT",
+            if project_scope { &receiver } else { &sender },
+        )
+        .env(
+            "ANGELOS_PROJECT_CHAT",
+            if project_scope {
+                source_chat.to_string()
+            } else {
+                String::new()
+            },
+        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
@@ -255,71 +429,151 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
     };
     let usage = call("get_usage", json!({}));
     let own = &usage["profiles"][0];
-    assert_eq!(own["agent"], "sender");
-    assert_eq!(own["is_self"], true);
-    assert!(own["limits"].is_null());
-    let usage_supported = matches!(
-        sender_provider,
-        "codex" | "grok-build" | "github-copilot" | "opencode"
-    );
-    assert_eq!(own["usage_supported"], usage_supported, "{own}");
-    if usage_supported {
+    if project_scope {
+        assert_eq!(own["agent"], "receiver");
+        assert_eq!(own["is_self"], true);
+        assert_eq!(own["session_open"], true);
+        assert!(
+            own["thread_id"].is_null(),
+            "must not return the sibling chat"
+        );
+        assert!(own["conversation_tokens"].is_null());
         assert_eq!(
-            own["refresh_failed"],
-            matches!(sender_provider, "codex" | "grok-build")
+            own["limits"]["groups"][0]["windows"][0]["remaining_percent"],
+            72
         );
     } else {
-        assert!(own["unavailable_reason"].is_string());
+        assert_eq!(own["agent"], "sender");
+        assert_eq!(own["is_self"], true);
+        assert!(own["limits"].is_null());
+        let usage_supported = matches!(
+            sender_provider,
+            "codex" | "grok-build" | "github-copilot" | "opencode"
+        );
+        assert_eq!(own["usage_supported"], usage_supported, "{own}");
+        if usage_supported {
+            assert_eq!(
+                own["refresh_failed"],
+                matches!(sender_provider, "codex" | "grok-build")
+            );
+        } else {
+            assert!(own["unavailable_reason"].is_string());
+        }
+        assert_eq!(usage["profiles"][2]["usage_supported"], false);
+        let other = &usage["profiles"][1];
+        assert_eq!(other["agent"], "receiver");
+        if switched_during_refresh {
+            assert_eq!(other["thread_id"], "switched");
+            assert!(other["conversation_tokens"].is_null());
+            fs::write(active_thread, "current")?;
+        } else {
+            assert_eq!(other["thread_id"], "current");
+            assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
+        }
+        assert_eq!(other["limits"]["stale"], false);
+        assert_eq!(
+            other["limits"]["groups"][0]["windows"][0]["remaining_percent"],
+            72
+        );
+        assert_eq!(
+            other["limits"]["groups"][0]["windows"][1]["duration_minutes"],
+            10080
+        );
+        assert_eq!(other["limits"]["groups"][1]["limit_id"], "other");
     }
-    assert_eq!(usage["profiles"][2]["usage_supported"], false);
-    let other = &usage["profiles"][1];
-    assert_eq!(other["agent"], "receiver");
-    if switched_during_refresh {
-        assert_eq!(other["thread_id"], "switched");
-        assert!(other["conversation_tokens"].is_null());
-        fs::write(active_thread, "current")?;
-    } else {
-        assert_eq!(other["thread_id"], "current");
-        assert_eq!(other["conversation_tokens"]["total"]["totalTokens"], 20);
-    }
-    assert_eq!(other["limits"]["stale"], false);
-    assert_eq!(
-        other["limits"]["groups"][0]["windows"][0]["remaining_percent"],
-        72
-    );
-    assert_eq!(
-        other["limits"]["groups"][0]["windows"][1]["duration_minutes"],
-        10080
-    );
-    assert_eq!(other["limits"]["groups"][1]["limit_id"], "other");
     let own = call("get_usage", json!({"scope":"self","refresh":false}));
     assert_eq!(own["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(own["profiles"][0]["is_self"], true);
     let agents = call("list_agents", json!({}));
-    assert_eq!(agents[0]["branch"], "topic");
-    assert_eq!(agents[0]["agent"], "receiver");
-    assert_eq!(agents[0]["thread_id"], "current");
-    assert_eq!(agents[1]["agent"], "z-claude");
-    assert_eq!(agents[1]["can_use_angelos_mcp"], true);
-    assert_eq!(agents[1]["available"], false);
-    assert!(agents[1]["unavailable_reason"].is_string());
-    assert_eq!(
-        call(
-            "send_to_agent",
-            json!({"agent":"z-claude", "message":"test"})
-        )["isError"],
-        true
-    );
+    let (selector, thread) = if project_scope {
+        assert_eq!(agents.as_array().unwrap().len(), 2);
+        assert!(
+            agents
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["project_id"] == json!(source_project))
+        );
+        assert_eq!(
+            call(
+                "send_to_agent",
+                json!({"agent": "receiver", "message": "ping"})
+            )["isError"],
+            true
+        );
+        assert_eq!(
+            call(
+                "send_to_agent",
+                json!({"chat_id": source_chat, "message": "ping"})
+            )["isError"],
+            true
+        );
+        let target = call("get_agent", json!({"chat_id": peer_chat}));
+        assert_eq!(target["available"], true, "{target}");
+        assert_eq!(target["project_id"], json!(peer_project));
+        (json!({"chat_id": peer_chat}), target["thread_id"].clone())
+    } else {
+        assert_eq!(agents[0]["branch"], "topic");
+        assert_eq!(agents[0]["agent"], "receiver");
+        assert_eq!(agents[0]["thread_id"], "current");
+        assert_eq!(agents[1]["agent"], "z-claude");
+        assert_eq!(agents[1]["can_use_angelos_mcp"], true);
+        assert_eq!(agents[1]["available"], false);
+        assert!(agents[1]["unavailable_reason"].is_string());
+        assert_eq!(
+            call(
+                "send_to_agent",
+                json!({"agent":"z-claude", "message":"test"})
+            )["isError"],
+            true
+        );
+        (json!({"agent": "receiver"}), agents[0]["thread_id"].clone())
+    };
     for tool in ["send_to_agent", "queue_delegation"] {
-        let stale = call(
-            tool,
-            json!({"agent":"receiver","message":"ping","thread_id":"old"}),
-        );
-        assert_eq!(stale["isError"], true);
-        let mut result = call(
-            tool,
-            json!({"agent":"receiver","message":"ping","thread_id":agents[0]["thread_id"]}),
-        );
+        let mut args = selector.clone();
+        args["message"] = json!("ping");
+        args["thread_id"] = json!("old");
+        assert_eq!(call(tool, args.clone())["isError"], true);
+        args["thread_id"] = thread.clone();
+        let desktop = if project_scope && tool == "send_to_agent" {
+            let endpoint = receiver.join(format!("angelos-live-{peer_chat}.json"));
+            let saved_endpoint = fs::read(&endpoint)?;
+            fs::remove_file(&endpoint)?;
+            assert_eq!(call(tool, args.clone())["isError"], true);
+            args["open_if_closed"] = json!(true);
+            // Stand in for the desktop. Publish the endpoint only after the MCP requests activation.
+            let inbox = data.join("chat-open-requests");
+            Some(std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    let request = fs::read_dir(&inbox)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Result::ok)
+                        .find_map(|entry| fs::read(entry.path().join("request.json")).ok());
+                    if let Some(request) = request {
+                        let request: Value = serde_json::from_slice(&request).unwrap();
+                        assert_eq!(request["project"], json!(peer_project));
+                        assert_eq!(request["chat"], json!(peer_chat));
+                        assert_eq!(request["account"], "receiver");
+                        fs::write(endpoint, saved_endpoint).unwrap();
+                        break;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "no activation request"
+                    );
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }))
+        } else {
+            None
+        };
+        let mut result = call(tool, args);
+        if let Some(desktop) = desktop {
+            desktop.join().unwrap();
+            assert_eq!(fs::read_dir(data.join("chat-open-requests"))?.count(), 0);
+        }
         for _ in 0..100 {
             if result.get("delegation_id").is_none() || result["status"] == "completed" {
                 break;
@@ -332,6 +586,20 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
         }
         assert_eq!(result["messages"], json!(["pong"]), "{result}");
     }
+    if project_scope {
+        let catalog = data.join("projects.json");
+        let mut project_catalog: Value = serde_json::from_slice(&fs::read(&catalog)?)?;
+        project_catalog["projects"][0]["hidden"] = json!(true);
+        fs::write(catalog, project_catalog.to_string())?;
+        let result = call("list_agents", json!({}));
+        assert_eq!(result["isError"], true);
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("caller project chat")
+        );
+    }
     drop(input);
     assert!(child.wait()?.success());
     server.join().unwrap();
@@ -342,15 +610,27 @@ fn check_delegation(sender_provider: &str) -> Result<(), Box<dyn std::error::Err
 fn theme_tools_stage_a_validated_draft_without_touching_workspace_settings()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
-    let data = fixture.path().join(if cfg!(windows) { "Angelos" } else { "angelos" });
+    let data = fixture
+        .path()
+        .join(if cfg!(windows) { "Angelos" } else { "angelos" });
     let home = data.join("accounts").join("theme-agent");
     fs::create_dir_all(&home)?;
-    fs::write(home.join("account.json"), json!({"name":"Designer","home":home,"provider":"codex"}).to_string())?;
+    fs::write(
+        home.join("account.json"),
+        json!({"name":"Designer","home":home,"provider":"codex"}).to_string(),
+    )?;
     let workspace = data.join("accounts").join("workspace.json");
     fs::write(&workspace, r#"{"appearance":"dark"}"#)?;
     let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
         .args(["agent", "serve"])
-        .env(if cfg!(windows) { "LOCALAPPDATA" } else { "XDG_DATA_HOME" }, fixture.path())
+        .env(
+            if cfg!(windows) {
+                "LOCALAPPDATA"
+            } else {
+                "XDG_DATA_HOME"
+            },
+            fixture.path(),
+        )
         .env("ANGELOS_AGENT", &home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -358,36 +638,215 @@ fn theme_tools_stage_a_validated_draft_without_touching_workspace_settings()
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let mut exchange = |id, method, params: Value| -> Result<Value, Box<dyn std::error::Error>> {
-        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )?;
         input.flush()?;
         let mut line = String::new();
         output.read_line(&mut line)?;
         Ok(serde_json::from_str::<Value>(&line)?["result"].clone())
     };
     let listing = exchange(1, "tools/list", json!({}))?;
-    assert!(listing["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "propose_theme"));
-    let result = exchange(2, "tools/call", json!({"name":"get_theme_context","arguments":{}}))?;
+    assert!(
+        listing["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "propose_theme")
+    );
+    let result = exchange(
+        2,
+        "tools/call",
+        json!({"name":"get_theme_context","arguments":{}}),
+    )?;
     let context: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
     assert_eq!(context["bases"].as_array().unwrap().len(), 3);
     assert_eq!(context["tokens"]["chrome"], "Sidebar and title bar");
-    let reject = exchange(3, "tools/call", json!({"name":"propose_theme","arguments":{"theme":{
-        "version":1,"name":"Paper","base":"light","terminal":{"ansi":["#FFFFFF"]}
-    }}}))?;
+    let reject = exchange(
+        3,
+        "tools/call",
+        json!({"name":"propose_theme","arguments":{"theme":{
+            "version":1,"name":"Paper","base":"light","terminal":{"ansi":["#FFFFFF"]}
+        }}}),
+    )?;
     assert_eq!(reject["isError"], true);
-    let result = exchange(4, "tools/call", json!({"name":"propose_theme","arguments":{"theme":{
-        "version":1,"name":"Paper","base":"light","colors":{"text":"#EDE8DF","canvas":"#EDE8DF"}
-    }}}))?;
+    let result = exchange(
+        4,
+        "tools/call",
+        json!({"name":"propose_theme","arguments":{"theme":{
+            "version":1,"name":"Paper","base":"light","colors":{"text":"#EDE8DF","canvas":"#EDE8DF"}
+        }}}),
+    )?;
     assert_ne!(result["isError"], true, "{result}");
     let response: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
     assert_eq!(response["state"], "awaiting_review");
-    assert!(response["contrast_warnings"].as_array().unwrap().iter().any(|warning| warning["foreground"] == "text" && warning["background"] == "canvas"));
+    assert!(
+        response["contrast_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning["foreground"] == "text" && warning["background"] == "canvas")
+    );
     let inbox = data.join("theme-inbox");
     assert_eq!(fs::read_dir(&inbox)?.count(), 1);
-    let record = inbox.join(format!("proposal-{}.json", response["proposal_id"].as_str().unwrap()));
+    let record = inbox.join(format!(
+        "proposal-{}.json",
+        response["proposal_id"].as_str().unwrap()
+    ));
     let proposal: Value = serde_json::from_slice(&fs::read(record)?)?;
     assert_eq!(proposal["theme"]["name"], "Paper");
     assert_eq!(fs::read_to_string(&workspace)?, r#"{"appearance":"dark"}"#);
     drop(input);
     assert!(child.wait()?.success());
+    Ok(())
+}
+
+#[test]
+fn get_usage_refreshes_rotation_threshold_and_waits_for_desktop_evaluation()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = tempfile::tempdir()?;
+    let (variable, app_dir) = if cfg!(windows) {
+        ("LOCALAPPDATA", "Angelos")
+    } else {
+        ("XDG_DATA_HOME", "angelos")
+    };
+    let data = fixture.path().join(app_dir);
+    let accounts = data.join("accounts");
+    let home = accounts.join("source");
+    fs::create_dir_all(&home)?;
+    fs::write(
+        home.join("account.json"),
+        json!({
+            "name":"Source", "home":home, "provider":"codex"
+        })
+        .to_string(),
+    )?;
+    fs::write(accounts.join("workspace.json"), json!({
+        "account_rotation":{"codex":{"enabled":true, "queue":["source","reserve"], "remaining":25}}
+    }).to_string())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let snapshot = move |used| {
+        json!({
+            "primary":{"usedPercent":used,"windowDurationMins":300,"resetsAt":now+3600}
+        })
+    };
+    let cache = home.join("angelos-rate-limits.json");
+    fs::write(
+        &cache,
+        json!({"observed_at":now,"pair":snapshot(74)}).to_string(),
+    )?;
+
+    let provider = TcpListener::bind(("127.0.0.1", 0))?;
+    let desktop = TcpListener::bind(("127.0.0.1", 0))?;
+    let desktop_token = uuid::Uuid::new_v4();
+    let token_path = home.join("token");
+    fs::write(&token_path, "fixture")?;
+    fs::write(home.join("active-thread"), "current")?;
+    fs::write(
+        home.join("angelos-live.json"),
+        json!({
+            "address":format!("ws://{}",provider.local_addr()?), "token_file":token_path
+        })
+        .to_string(),
+    )?;
+    fs::write(
+        data.join("account-rotation-endpoint.json"),
+        json!({
+            "address":desktop.local_addr()?.to_string(), "token":desktop_token
+        })
+        .to_string(),
+    )?;
+
+    let provider_worker = std::thread::spawn(move || {
+        let (stream, _) = provider.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        loop {
+            let request: Value =
+                serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            let result = match request["method"].as_str().unwrap() {
+                "initialize" => json!({}),
+                "initialized" => continue,
+                "account/rateLimits/read" => json!({"rateLimits":snapshot(75)}),
+                method => panic!("unexpected provider request: {method}"),
+            };
+            ws.send(tungstenite::Message::Text(
+                json!({"id":request["id"],"result":result})
+                    .to_string()
+                    .into(),
+            ))
+            .unwrap();
+            if request["method"] == "account/rateLimits/read" {
+                break;
+            }
+        }
+    });
+    let desktop_worker = std::thread::spawn(move || {
+        let (mut stream, _) = desktop.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(request["account"], "source");
+        assert_eq!(request["token"], desktop_token.to_string());
+        let saved: Value = serde_json::from_slice(&fs::read(cache).unwrap()).unwrap();
+        assert_eq!(saved["pair"]["primary"]["usedPercent"], 75);
+        writeln!(
+            stream,
+            "{}",
+            json!({"chats":[{"status":"waiting_for_turn"}]})
+        )
+        .unwrap();
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+        .args(["agent", "serve"])
+        .env(variable, fixture.path())
+        .env("ANGELOS_AGENT", &home)
+        .env_remove("ANGELOS_PROJECT_CHAT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    for (refresh, remaining) in [(false, 26), (true, 25)] {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"get_usage","arguments":{"scope":"self","refresh":refresh}
+            }})
+        )?;
+        let mut line = String::new();
+        output.read_line(&mut line)?;
+        let packet: Value = serde_json::from_str(&line)?;
+        let result = &packet["result"];
+        assert!(result.get("isError").is_none(), "{result}");
+        let report: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap())?;
+        assert_eq!(
+            report["profiles"][0]["limits"]["groups"][0]["windows"][0]["remaining_percent"],
+            remaining
+        );
+        if refresh {
+            assert_eq!(
+                report["rotation"][0]["evaluation"]["chats"][0]["status"],
+                "waiting_for_turn"
+            );
+        } else {
+            assert!(report.get("rotation").is_none());
+        }
+    }
+    drop(input);
+    assert!(child.wait()?.success());
+    provider_worker.join().unwrap();
+    desktop_worker.join().unwrap();
     Ok(())
 }

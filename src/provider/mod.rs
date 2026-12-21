@@ -19,23 +19,21 @@ use serde::{Deserialize, Serialize};
 use crate::{
     accounts::Account,
     automatic_window::Connector,
-    chat::Timeline,
-    live::{Conversation, ConversationTitleSource, TurnStatus},
-    mcp::DelegationControl,
+    delegations::DelegationControl,
+    live::{ConversationHistory, ConversationTitleSource, TurnStatus},
     projects::ActivityGuard,
     usage::AccountIdentity,
 };
 
 mod acp;
 mod antigravity;
-pub(crate) mod catalog;
-pub(crate) mod install;
 pub(crate) mod claude;
 mod claude_live;
 mod cli_output;
 pub(crate) mod codex;
 mod copilot;
 mod grok;
+pub(crate) mod install;
 mod isolated_home;
 mod mcp_config;
 mod opencode;
@@ -131,8 +129,6 @@ impl Capability {
             Self::Delegation => "receiveDelegations",
         }
     }
-
-
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -166,12 +162,22 @@ impl Unavailable {
     pub(crate) fn localized(&self, language: crate::i18n::Language) -> String {
         use crate::i18n::{message, translate};
         match self {
-            Self::UnknownProvider(id) => message!(language, "unknownProvider", provider = id.to_string()),
+            Self::UnknownProvider(id) => {
+                message!(language, "unknownProvider", provider = id.to_string())
+            }
             Self::CliMissing { provider, program } => message!(
-                language, "providerCliMissing", provider = provider.to_string(), program = program.as_str()
+                language,
+                "providerCliMissing",
+                provider = provider.to_string(),
+                program = program.as_str()
             ),
-            Self::Unsupported { provider, capability, reason } => message!(
-                language, "unsupportedProviderAction",
+            Self::Unsupported {
+                provider,
+                capability,
+                reason,
+            } => message!(
+                language,
+                "unsupportedProviderAction",
                 provider = provider.to_string(),
                 capability = translate(language, capability.label_key(), None),
                 reason = translate(language, reason, None)
@@ -205,6 +211,7 @@ pub fn unavailable_in(error: &io::Error) -> Option<&Unavailable> {
     error.get_ref()?.downcast_ref::<Unavailable>()
 }
 
+#[derive(PartialEq, Eq)]
 pub struct CliInfo {
     pub path: PathBuf,
     pub version: Option<String>,
@@ -216,11 +223,16 @@ pub enum LoginState {
     LoggedOut,
 }
 
-/// Where a provider's icon lives in the asset catalog.
-pub struct IconSource {
-    pub path: &'static str,
+pub struct ProviderMetadata {
+    pub id: ProviderId,
+    pub name: &'static str,
+    pub description_key: &'static str,
+    pub icon_path: &'static str,
     /// Embedded bytes when the icon is not part of the shared catalog.
-    pub bytes: Option<&'static [u8]>,
+    pub icon_bytes: Option<&'static [u8]>,
+    pub executable: &'static str,
+    pub documentation: Option<&'static str>,
+    pub setup: Option<&'static str>,
 }
 
 /// Where a session opens: an optional workspace checkout.
@@ -242,6 +254,35 @@ pub struct SessionRequest<'a> {
 
 /// A running provider session attached to the embedded terminal.
 pub trait AgentSession: Send {
+    fn take_quota_failure(&self) -> Option<crate::live::QuotaFailure> {
+        None
+    }
+
+    fn quota_witness(&self) -> Option<crate::live::QuotaFailure> {
+        None
+    }
+
+    fn prepare_account_fallback(
+        &mut self,
+        _destination: &Path,
+        _failure: &crate::live::QuotaFailure,
+        _policy: Option<&crate::account_rotation::Policy>,
+    ) -> io::Result<String> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn confirm_account_fallback(&self, _email: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn account_fallback_stopped(&self) -> bool {
+        false
+    }
+
+    fn stop_for_sign_in(&mut self) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn terminal(&self) -> gpui_terminal::PtyCommand;
 
     /// Input behavior of the provider's TUI; `None` keeps ordinary shell input.
@@ -257,12 +298,24 @@ pub trait AgentSession: Send {
         Vec::new()
     }
 
+    fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
+        None
+    }
+
     fn conversation_title_source(&self) -> Option<ConversationTitleSource> {
         None
     }
 
     fn completed_turn_at(&self, _checkout: &Path) -> Option<u64> {
         None
+    }
+
+    /// Confirms that this provider resumed the selected conversation in its new checkout.
+    fn confirm_checkout_move(&self) -> io::Result<()> {
+        Err(crate::i18n::io_message(
+            io::ErrorKind::Unsupported,
+            "projectChatResumeUnsupported",
+        ))
     }
 
     /// Holds the checkout lock for as long as the session lives.
@@ -287,6 +340,12 @@ pub trait DelegationTarget: Send {
     fn conversation(&self) -> &str;
     fn context(&self) -> io::Result<serde_json::Value>;
     fn check_conversation(&self, expected: Option<&str>) -> io::Result<()>;
+    fn check_workspace(&self, _chat: uuid::Uuid, _directory: &Path) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Provider cannot verify the project session.",
+        ))
+    }
     fn send(
         self: Box<Self>,
         sender: &str,
@@ -297,22 +356,30 @@ pub trait DelegationTarget: Send {
 
 pub trait DelegationEndpoint: Send + Sync {
     fn capture(&self, home: &Path) -> io::Result<Box<dyn DelegationTarget>>;
-}
 
-pub trait ActivityFeed: Send + Sync {
-    fn stamp(&self, home: &Path) -> io::Result<std::time::SystemTime>;
-    fn load(&self, home: &Path) -> io::Result<Timeline>;
-    fn load_older(&self, home: &Path, conversation: &str, cursor: &str) -> io::Result<Timeline>;
+    fn capture_project(
+        &self,
+        home: &Path,
+        _chat: uuid::Uuid,
+    ) -> io::Result<Box<dyn DelegationTarget>> {
+        self.capture(home)
+    }
 }
 
 pub trait ProviderAdapter: Send + Sync {
-    fn id(&self) -> ProviderId;
-    fn name(&self) -> &'static str;
-    /// One sentence for the Providers settings page.
-    fn description_key(&self) -> &'static str;
-    fn icon(&self) -> IconSource;
-    /// Program name looked up on `PATH`.
-    fn executable(&self) -> &'static str;
+    fn can_move_conversation(&self) -> bool {
+        false
+    }
+
+    fn metadata(&self) -> &'static ProviderMetadata;
+
+    fn id(&self) -> ProviderId {
+        self.metadata().id.clone()
+    }
+
+    fn executable(&self) -> &'static str {
+        self.metadata().executable
+    }
     fn support(&self, capability: Capability) -> Support;
 
     /// Prepares a freshly created profile directory.
@@ -336,27 +403,13 @@ pub trait ProviderAdapter: Send + Sync {
 
     fn login_state(&self, home: &Path) -> io::Result<LoginState>;
 
-    fn list_conversations(
-        &self,
-        _home: &Path,
-        _checkout: Option<&Path>,
-    ) -> io::Result<Vec<Conversation>> {
+    fn open_history(&self, _home: &Path) -> io::Result<Box<dyn ConversationHistory>> {
         Err(self.unsupported(Capability::ListConversations).into())
     }
 
-    /// Prepares the live session for switching to `target`; `true` means restart it.
-    /// Part of the conversation history feature (`ListConversations`).
-    fn prepare_conversation_switch(
-        &self,
-        _home: &Path,
-        _target: &str,
-        _checkout: Option<&Path>,
-    ) -> io::Result<bool> {
-        Err(self.unsupported(Capability::ResumeConversation).into())
-    }
-
     fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
-        self.usage().map_or(Ok(None), |source| source.identity(home))
+        self.usage()
+            .map_or(Ok(None), |source| source.identity(home))
     }
 
     fn usage(&self) -> Option<&dyn UsageSource> {
@@ -368,10 +421,6 @@ pub trait ProviderAdapter: Send + Sync {
     }
 
     fn delegation(&self) -> Option<&dyn DelegationEndpoint> {
-        None
-    }
-
-    fn activity(&self) -> Option<&dyn ActivityFeed> {
         None
     }
 
@@ -557,23 +606,21 @@ impl Registry {
 
 /// Entry point of `angelos agent hook <provider>`. Hooks must never disturb the
 /// CLI that runs them, so failures are logged and swallowed.
-pub fn run_hook(provider: Option<String>) -> io::Result<()> {
+pub(crate) fn run_hook(provider: Option<String>) {
     let result = provider
         .map(ProviderId::new)
         .ok_or_else(|| io::Error::other("Informe o provedor do hook."))
-        .and_then(|id| Ok(registry().resolve(&id)?.clone()))
-        .and_then(|adapter| adapter.handle_hook(&mut io::stdin()));
+        .and_then(|id| registry().resolve(&id)?.handle_hook(&mut io::stdin()));
     if let Err(error) = result {
         crate::diagnostics::event(
             "provider.hook.failed",
             serde_json::json!({"error_kind": format!("{:?}", error.kind())}),
         );
     }
-    Ok(())
 }
 
 /// Instructions that teach an agent how to use the Angelos MCP tools.
-pub(crate) const AGENT_INSTRUCTIONS: &str = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os perfis com angelos.list_agents. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
+pub(crate) const AGENT_INSTRUCTIONS: &str = "Você é um agente do Angelos. Qualquer agente pode assumir a liderança. Converse normalmente. Para delegar, descubra os chats do projeto atual com angelos.list_agents. Para outro projeto, consulte angelos.list_projects e passe project_id a angelos.list_agents. Use o chat_id retornado para escolher a conversa exata. Use angelos.get_usage para consultar limites de qualquer perfil, inclusive o seu. Confira o repositório e a branch do destino e inclua o thread_id retornado ao delegar. Se a conversa mudar, consulte a lista novamente antes de decidir se deve reenviar. Se o chat estiver fechado e aceitar delegações, use chat_id e open_if_closed=true em angelos.send_to_agent para abrir a conversa em segundo plano. Use angelos.send_to_agent para aguardar a resposta ou angelos.queue_delegation para continuar trabalhando. Guarde o ID e consulte angelos.delegation_status para obter o resultado. Use angelos.cancel_delegation para cancelar pedidos ainda pendentes. Se o usuário pedir a CLI do Angelos, essas ferramentas são a interface dessa CLI nesta sessão. Use somente essas ferramentas para descobrir agentes e delegar. Se estiverem indisponíveis, informe o erro ao usuário. Informe o resultado ou a falha da conta escolhida.";
 
 /// The registry of built-in adapters.
 pub fn registry() -> &'static Registry {
@@ -583,7 +630,8 @@ pub fn registry() -> &'static Registry {
 
 /// Provider title or the raw id for providers without an installed adapter.
 pub fn display_name(id: &ProviderId) -> String {
-    registry()
-        .resolve(id)
-        .map_or_else(|_| id.to_string(), |adapter| adapter.name().to_owned())
+    registry().resolve(id).map_or_else(
+        |_| id.to_string(),
+        |adapter| adapter.metadata().name.to_owned(),
+    )
 }

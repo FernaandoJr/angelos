@@ -39,27 +39,18 @@ const NO_INBOUND: &str = "claudeNoInbound";
 pub(crate) struct ClaudeAdapter;
 
 impl ProviderAdapter for ClaudeAdapter {
-    fn id(&self) -> ProviderId {
-        ProviderId::CLAUDE
-    }
-
-    fn name(&self) -> &'static str {
-        "Claude Code"
-    }
-
-    fn description_key(&self) -> &'static str {
-        "claudeDescription"
-    }
-
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-claude.svg",
-            bytes: Some(include_bytes!("../../assets/claude.svg")),
-        }
-    }
-
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ProviderId::CLAUDE,
+            name: "Claude Code",
+            description_key: "claudeDescription",
+            icon_path: "icons/angelos-claude.svg",
+            icon_bytes: Some(include_bytes!("../../assets/claude.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://code.claude.com/docs/en/setup"),
+            setup: Some("https://code.claude.com/docs/en/setup"),
+        };
+        &METADATA
     }
 
     fn installer(&self) -> Option<install::Installer> {
@@ -118,7 +109,11 @@ impl ProviderAdapter for ClaudeAdapter {
             .truncate(false)
             .open(home.join(LOCK))?;
         lock.try_lock().map_err(|error| {
-            io::Error::other(crate::i18n::UiError::with_arg("profileSessionLocked", "detail", error.to_string()))
+            io::Error::other(crate::i18n::UiError::with_arg(
+                "profileSessionLocked",
+                "detail",
+                error.to_string(),
+            ))
         })?;
         let binding = binding_path(home, request.checkout.as_ref().map(|checkout| checkout.id));
         // Claude keys transcripts by working directory, so the directory must be
@@ -140,7 +135,13 @@ impl ProviderAdapter for ClaudeAdapter {
                 .as_ref()
                 .map_or(&[], |checkout| checkout.previous),
         )?;
-        let host = LiveHost::start(home, request.executable, conversation, binding, &cwd)?;
+        let host = LiveHost::start(
+            home,
+            request.executable,
+            conversation,
+            binding.clone(),
+            &cwd,
+        )?;
         let command = terminal_command(
             program,
             home,
@@ -155,15 +156,12 @@ impl ProviderAdapter for ClaudeAdapter {
                 crate::accounts::AgentPermissionMode::Yolo => "bypassPermissions",
             });
         Ok(Box::new(ClaudeSession {
+            binding,
             command,
             host,
             _lock: lock,
             _checkout_guard: None,
         }))
-    }
-
-    fn activity(&self) -> Option<&dyn ActivityFeed> {
-        Some(&ClaudeActivity)
     }
 
     fn handle_hook(&self, input: &mut dyn io::Read) -> io::Result<()> {
@@ -182,7 +180,8 @@ impl ProviderAdapter for ClaudeAdapter {
 
     fn account_identity(&self, home: &Path) -> io::Result<Option<AccountIdentity>> {
         let status: serde_json::Value = serde_json::from_slice(&self.auth_status(home)?)?;
-        Ok(status["email"].as_str()
+        Ok(status["email"]
+            .as_str()
             .filter(|email| status["loggedIn"] == true && !email.trim().is_empty())
             .map(|email| AccountIdentity {
                 email: email.to_owned(),
@@ -216,11 +215,15 @@ fn parse_login_state(stdout: &[u8]) -> io::Result<LoginState> {
     match status["loggedIn"].as_bool() {
         Some(true) => Ok(LoginState::LoggedIn),
         Some(false) => Ok(LoginState::LoggedOut),
-        None => Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeLoginStatusMissing")),
+        None => Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "claudeLoginStatusMissing",
+        )),
     }
 }
 
 struct ClaudeSession {
+    binding: std::path::PathBuf,
     command: PtyCommand,
     // Declared before the lock: the live directory goes away first.
     host: LiveHost,
@@ -231,6 +234,12 @@ struct ClaudeSession {
 impl AgentSession for ClaudeSession {
     fn terminal(&self) -> PtyCommand {
         self.command.clone()
+    }
+
+    fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
+        Some(crate::live::ConversationIdentity::Recorded(
+            self.binding.clone(),
+        ))
     }
 
     fn turn_status(&self) -> crate::live::TurnStatus {
@@ -265,7 +274,10 @@ fn select_conversation(
     if let Some(requested) = requested {
         let id = parse(requested)?;
         if !transcript_exists(home, id, cwd, previous)? {
-            return Err(crate::i18n::io_message(io::ErrorKind::NotFound, "claudeConversationUnavailable"));
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::NotFound,
+                "claudeConversationUnavailable",
+            ));
         }
         return Ok((id, true));
     }
@@ -323,7 +335,10 @@ fn transcript_exists(
             }
             break;
         }
-        return Err(crate::i18n::io_message(io::ErrorKind::InvalidData, "claudeConversationFolderUnverified"));
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::InvalidData,
+            "claudeConversationFolderUnverified",
+        ));
     }
     Ok(false)
 }
@@ -431,7 +446,7 @@ mod tests {
                 Err(Unavailable::Unsupported { .. })
             ));
         }
-        assert!(adapter.list_conversations(Path::new("/x"), None).is_err());
+        assert!(adapter.open_history(Path::new("/x")).is_err());
     }
 
     #[test]
@@ -555,19 +570,58 @@ mod tests {
     }
 
     #[test]
+    fn unscoped_session_uses_the_platform_home_as_its_working_directory() -> io::Result<()> {
+        let home = tempfile::tempdir()?;
+        let account = account(home.path());
+        let expected = std::env::home_dir()
+            .unwrap_or_else(|| home.path().to_owned())
+            .canonicalize()?;
+        let session = ClaudeAdapter.start_session(
+            SessionRequest {
+                permission_mode: Default::default(),
+                account: &account,
+                conversation: None,
+                checkout: None,
+                executable: Path::new("/opt/angelos"),
+            },
+            Path::new(PROGRAM),
+        )?;
+        let cwd = crate::platform::terminal_directory(&expected);
+        assert!(format!("{:?}", session.terminal()).contains(&format!("{:?}", cwd.as_os_str())));
+        Ok(())
+    }
+
+    #[test]
     fn a_profile_runs_one_session_at_a_time() -> io::Result<()> {
         let home = tempfile::tempdir()?;
         let account = account(home.path());
+        let work = tempfile::tempdir()?;
+        let checkout = uuid::Uuid::new_v4();
         let request = || SessionRequest {
             permission_mode: Default::default(),
             account: &account,
             conversation: None,
-            checkout: None,
+            checkout: Some(crate::provider::CheckoutRequest {
+                path: work.path(),
+                id: checkout,
+                previous: &[],
+            }),
             executable: Path::new("/opt/angelos"),
         };
         let program = Path::new(PROGRAM);
         let first = ClaudeAdapter.start_session(request(), program)?;
-        assert!(ClaudeAdapter.start_session(request(), program).is_err());
+        let Err(error) = ClaudeAdapter.start_session(request(), program) else {
+            panic!("a second session opened for the same profile");
+        };
+        assert!(matches!(
+            error
+                .get_ref()
+                .and_then(|source| source.downcast_ref::<crate::i18n::UiError>()),
+            Some(crate::i18n::UiError::Message {
+                key: "profileSessionLocked",
+                ..
+            })
+        ));
         drop(first);
         // A parallel test's fork can hold the released lock until its exec.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

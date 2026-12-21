@@ -141,4 +141,18 @@ mod tests {
         assert_eq!(selected(Some(SILVER)), SILVER);
         assert_eq!(selected(Some(12)), 12);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_resources_match_the_selectable_icons() {
+        let resources = include_str!("../installer/angelos.rc");
+        let expected =
+            std::iter::once("1 ICON \"assets/angelos.ico\"".to_owned())
+                .chain(VARIANTS.iter().map(|&(id, _)| {
+                    format!("{} ICON \"assets/app-icons/{id}.ico\"", resource_id(id))
+                }))
+                .collect::<Vec<_>>();
+        assert_eq!(resources.lines().collect::<Vec<_>>(), expected);
+        assert_eq!(selected(Some(23)), GRAPHITE);
+    }
 }

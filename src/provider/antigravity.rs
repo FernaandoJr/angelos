@@ -12,23 +12,18 @@ const PROGRAM: &str = if cfg!(windows) { "agy.exe" } else { "agy" };
 pub(super) struct Antigravity;
 
 impl ProviderAdapter for Antigravity {
-    fn id(&self) -> ProviderId {
-        ID
-    }
-    fn name(&self) -> &'static str {
-        "Google Antigravity"
-    }
-    fn description_key(&self) -> &'static str {
-        "antigravityDescription"
-    }
-    fn icon(&self) -> IconSource {
-        IconSource {
-            path: "icons/angelos-antigravity.svg",
-            bytes: Some(include_bytes!("../../assets/antigravity.svg")),
-        }
-    }
-    fn executable(&self) -> &'static str {
-        PROGRAM
+    fn metadata(&self) -> &'static ProviderMetadata {
+        static METADATA: ProviderMetadata = ProviderMetadata {
+            id: ID,
+            name: "Google Antigravity",
+            description_key: "antigravityDescription",
+            icon_path: "icons/angelos-antigravity.svg",
+            icon_bytes: Some(include_bytes!("../../assets/antigravity.svg")),
+            executable: PROGRAM,
+            documentation: Some("https://antigravity.google/docs/cli/acp/"),
+            setup: Some("https://antigravity.google/docs/cli-getting-started"),
+        };
+        &METADATA
     }
 
     fn support(&self, capability: Capability) -> Support {
@@ -60,7 +55,10 @@ impl ProviderAdapter for Antigravity {
         match status.code() {
             Some(0) => Ok(LoginState::LoggedIn),
             Some(1) => Ok(LoginState::LoggedOut),
-            _ => Err(crate::i18n::io_message(io::ErrorKind::Other, "antigravityLoginCheckFailed")),
+            _ => Err(crate::i18n::io_message(
+                io::ErrorKind::Other,
+                "antigravityLoginCheckFailed",
+            )),
         }
     }
 
@@ -77,10 +75,14 @@ impl ProviderAdapter for Antigravity {
         let executable = request.executable;
         let mut command = profile_command(program, home);
         command.arg("acp");
-        let terminal = self.interactive_terminal(home, program).arg("--mode=default");
+        let terminal = self
+            .interactive_terminal(home, program)
+            .arg("--mode=default");
         let terminal = match request.permission_mode {
             crate::accounts::AgentPermissionMode::Ask => terminal,
-            crate::accounts::AgentPermissionMode::Yolo => terminal.arg("--dangerously-skip-permissions"),
+            crate::accounts::AgentPermissionMode::Yolo => {
+                terminal.arg("--dangerously-skip-permissions")
+            }
         };
         acp::session::open(request, command, terminal, "--conversation", None, |init| {
             if init.agent_capabilities.load_session
@@ -91,7 +93,10 @@ impl ProviderAdapter for Antigravity {
             {
                 configure_mcp(home, executable, &crate::platform::data_dir()?)
             } else {
-                Err(crate::i18n::io_message(io::ErrorKind::Unsupported, "antigravityResumeUnavailable"))
+                Err(crate::i18n::io_message(
+                    io::ErrorKind::Unsupported,
+                    "antigravityResumeUnavailable",
+                ))
             }
         })
     }

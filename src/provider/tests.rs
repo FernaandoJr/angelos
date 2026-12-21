@@ -1,12 +1,26 @@
 use super::*;
 
 #[test]
+fn built_in_providers_have_https_documentation_and_setup_links() {
+    for adapter in registry().adapters() {
+        let metadata = adapter.metadata();
+        for link in [metadata.documentation, metadata.setup] {
+            assert!(
+                link.is_some_and(|url| url.starts_with("https://")),
+                "{}",
+                metadata.id
+            );
+        }
+    }
+}
+
+#[test]
 fn provider_capabilities_and_reasons_resolve_in_each_locale() {
     use crate::i18n::{Language, translate};
 
     for language in Language::ALL {
         for adapter in registry().adapters() {
-            let description = adapter.description_key();
+            let description = adapter.metadata().description_key;
             assert_ne!(translate(language, description, None), description);
             for capability in Capability::ALL {
                 let label = capability.label_key();
@@ -14,7 +28,12 @@ fn provider_capabilities_and_reasons_resolve_in_each_locale() {
                 if let Support::Unsupported(reason) = adapter.support(capability) {
                     let explanation = translate(language, reason, None);
                     assert_ne!(explanation, reason);
-                    assert!(adapter.unsupported(capability).localized(language).contains(&explanation));
+                    assert!(
+                        adapter
+                            .unsupported(capability)
+                            .localized(language)
+                            .contains(&explanation)
+                    );
                 }
             }
         }
@@ -68,12 +87,13 @@ pub(super) fn assert_capabilities_are_honest(adapter: &dyn ProviderAdapter) {
                 .login_command(Path::new("/x"), Path::new(adapter.executable()))
                 .is_ok(),
             Capability::ListConversations => adapter
-                .list_conversations(Path::new("/definitely/missing"), None)
+                .open_history(Path::new("/definitely/missing"))
                 .as_ref()
                 .map_or_else(|error| unavailable_in(error).is_none(), |_| true),
-            // Launch-time resume has no separate interface to probe.
-            Capability::ResumeConversation | Capability::McpTools => continue,
-            Capability::Activity => adapter.activity().is_some(),
+            // These capabilities are observed through a running agent session.
+            Capability::ResumeConversation | Capability::McpTools | Capability::Activity => {
+                continue;
+            }
             Capability::Usage => adapter.usage().is_some(),
             Capability::AutomaticUsageWindow => adapter.automatic_window().is_some(),
             Capability::Delegation => adapter.delegation().is_some(),
@@ -128,23 +148,18 @@ mod fake_provider {
     }
 
     impl ProviderAdapter for Fake {
-        fn id(&self) -> ProviderId {
-            ID
-        }
-
-        fn name(&self) -> &'static str {
-            "Fake CLI"
-        }
-
-        fn description_key(&self) -> &'static str {
-            "codexDescription"
-        }
-
-        fn icon(&self) -> IconSource {
-            IconSource {
-                path: "icons/lucide/bot.svg",
-                bytes: None,
-            }
+        fn metadata(&self) -> &'static ProviderMetadata {
+            static METADATA: ProviderMetadata = ProviderMetadata {
+                id: ID,
+                name: "Fake CLI",
+                description_key: "codexDescription",
+                icon_path: "icons/lucide/bot.svg",
+                icon_bytes: None,
+                executable: "angelos-fake-cli-that-does-not-exist",
+                documentation: None,
+                setup: None,
+            };
+            &METADATA
         }
 
         fn executable(&self) -> &'static str {
@@ -157,7 +172,7 @@ mod fake_provider {
                         .into_boxed_str(),
                 )
             } else {
-                "angelos-fake-cli-that-does-not-exist"
+                self.metadata().executable
             }
         }
 
@@ -316,7 +331,7 @@ mod fake_provider {
         assert!(
             registry
                 .adapters()
-                .any(|adapter| adapter.name() == "Fake CLI")
+                .any(|adapter| adapter.metadata().name == "Fake CLI")
         );
         assert_capabilities_are_honest(registry.resolve(&ID)?.as_ref());
         Ok(())

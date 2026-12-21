@@ -12,16 +12,18 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, WAIT_OBJECT_0},
+    Foundation::{HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM},
     System::LibraryLoader::GetModuleHandleW,
     System::Threading::{
         CreateEventW, EVENT_MODIFY_STATE, OpenEventW, SetEvent, WaitForSingleObject,
     },
     UI::{
         HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
+        Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            DestroyIcon, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON, LoadImageW, SM_CXICON,
-            SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_SHOW, SendMessageW, ShowWindowAsync,
+            DestroyIcon, HICON, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, ICON_BIG, ICON_SMALL, IDC_HAND,
+            IMAGE_ICON, LoadCursorW, LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON,
+            SW_HIDE, SW_SHOW, SendMessageW, SetCursor, ShowWindowAsync, WM_NCDESTROY, WM_SETCURSOR,
             WM_SETICON,
         },
     },
@@ -57,9 +59,12 @@ pub(crate) fn request_activation() {
     let name = activation_name();
     // The existing instance might still be initializing its desktop window.
     for _ in 0..15 {
+        // SAFETY: The event name is NUL terminated and lives through the call.
         let raw = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
         if !raw.is_null() {
+            // SAFETY: OpenEventW returned a new owned handle.
             let event = unsafe { OwnedHandle::from_raw_handle(raw) };
+            // SAFETY: The handle grants EVENT_MODIFY_STATE and is live.
             unsafe { SetEvent(event.as_raw_handle()) };
             return;
         }
@@ -68,9 +73,14 @@ pub(crate) fn request_activation() {
 }
 
 pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    if let Some(hwnd) = hwnd(window) {
+        // SAFETY: The HWND belongs to this UI thread and the subclass holds no Rust state.
+        unsafe { SetWindowSubclass(hwnd, Some(caption_cursor), 0, 0) };
+    }
     let selection = crate::app_icon::selected(workspace.read(cx).layout.app_icon);
     apply_app_icon(selection, window, cx);
     let name = activation_name();
+    // SAFETY: The name is NUL terminated and null selects default security attributes.
     let event = unsafe { CreateEventW(ptr::null(), 0, 0, name.as_ptr()) };
     if event.is_null() {
         diagnostics::event(
@@ -81,6 +91,7 @@ pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &m
         );
         return;
     }
+    // SAFETY: The successful call transferred ownership of the event handle.
     let activate = unsafe { OwnedHandle::from_raw_handle(event) };
     let language = Language::resolve(workspace.read(cx).layout.language);
     let open = MenuItem::new(translate(language, "trayOpen", None), true, None);
@@ -122,6 +133,37 @@ pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &m
     });
 }
 
+/// Overrides the caption cursor while Windows handles clicks, resizing, and Snap Layouts.
+///
+/// # Safety
+/// Windows must call this on the owner thread with a live, subclassed HWND
+/// and the original message parameters. The callback carries no Rust pointer.
+unsafe extern "system" fn caption_cursor(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    subclass: usize,
+    _: usize,
+) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // SAFETY: This removes the active subclass from its window on its owner thread.
+        unsafe { RemoveWindowSubclass(hwnd, Some(caption_cursor), subclass) };
+    } else if message == WM_SETCURSOR
+        && matches!(lparam as u16 as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE)
+    {
+        // SAFETY: IDC_HAND is a system resource identified with a null module.
+        let hand = unsafe { LoadCursorW(ptr::null_mut(), IDC_HAND) };
+        if !hand.is_null() {
+            // SAFETY: The shared system cursor returned above is valid for this call.
+            unsafe { SetCursor(hand) };
+            return 1;
+        }
+    }
+    // SAFETY: Forward the HWND and message parameters received from Windows.
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
 fn build_icon(
     open: &MenuItem,
     updates: &MenuItem,
@@ -157,6 +199,7 @@ impl Drop for WindowIcons {
     fn drop(&mut self) {
         for icon in self.handles {
             if !icon.is_null() {
+                // SAFETY: Each icon was loaded without LR_SHARED and is owned by this value.
                 unsafe { DestroyIcon(icon) };
             }
         }
@@ -164,6 +207,7 @@ impl Drop for WindowIcons {
 }
 
 fn window_dpi(hwnd: HWND) -> u32 {
+    // SAFETY: The caller obtained the HWND from its live GPUI window.
     match unsafe { GetDpiForWindow(hwnd) } {
         0 => 96,
         dpi => dpi,
@@ -174,11 +218,13 @@ pub(crate) fn apply_app_icon(selection: u8, window: &Window, cx: &mut App) {
     if let Some(hwnd) = hwnd(window) {
         let dpi = window_dpi(hwnd);
         let sizes = [(SM_CXSMICON, SM_CYSMICON), (SM_CXICON, SM_CYICON)];
+        // SAFETY: A null name selects the current executable, which remains loaded.
         let module = unsafe { GetModuleHandleW(ptr::null()) };
         if !module.is_null() {
             let resource = usize::from(crate::app_icon::resource_id(selection)) as *const u16;
             let icons = WindowIcons {
                 dpi,
+                // SAFETY: The module is live and resource is an integer icon resource ID.
                 handles: sizes.map(|(x, y)| unsafe {
                     let mut width = GetSystemMetricsForDpi(x, dpi);
                     let mut height = GetSystemMetricsForDpi(y, dpi);
@@ -194,6 +240,7 @@ pub(crate) fn apply_app_icon(selection: u8, window: &Window, cx: &mut App) {
             if icons.handles.iter().all(|icon| !icon.is_null()) {
                 // Keep both handles alive until Windows has accepted their replacements.
                 for (kind, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(icons.handles) {
+                    // SAFETY: The window and owned icon stay live through the synchronous call.
                     unsafe { SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize) };
                 }
                 cx.set_global(icons);
@@ -238,6 +285,7 @@ pub(crate) fn hide_on_close(window: &Window, cx: &mut App) -> bool {
     let Some(hwnd) = hwnd(window) else {
         return false;
     };
+    // SAFETY: The HWND was obtained from the live window.
     if unsafe { ShowWindowAsync(hwnd, SW_HIDE) } == 0 {
         return false;
     }
@@ -247,6 +295,7 @@ pub(crate) fn hide_on_close(window: &Window, cx: &mut App) -> bool {
 
 fn restore(window: &Window) {
     if let Some(hwnd) = hwnd(window) {
+        // SAFETY: The HWND was obtained from the live window.
         unsafe { ShowWindowAsync(hwnd, SW_SHOW) };
     }
     window.activate_window();
@@ -274,6 +323,7 @@ fn poll(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
         tray.quit.set_text(translate(language, "trayQuit", None));
         tray.language = language;
     }
+    // SAFETY: The tray owns the event handle for the duration of this non-blocking wait.
     let mut show =
         unsafe { WaitForSingleObject(tray.activate.as_raw_handle(), 0) } == WAIT_OBJECT_0;
     while let Ok(event) = TrayIconEvent::receiver().try_recv() {

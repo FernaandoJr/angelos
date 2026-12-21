@@ -53,6 +53,8 @@ Switch to the reviewer’s tab to see the request and reply in its open conversa
 | **GitHub Copilot CLI** | Yes | — | Open conversation tokens |
 | **Google Antigravity** | Preview | — | — |
 
+**Verified on Windows with Grok Build 2.0.15.** A signed-in Grok Build account completed browser sign-in, sent a prompt and received a reply, resumed a saved conversation after restarting the CLI connection, and reported its account quota. Native Angelos MCP discovery also passed. See the [validation details](docs/provider-ecosystem.md#native-qualification-log).
+
 See the [provider capability matrix](docs/provider-ecosystem.md#preview-capabilities-in-angelos) for login and resume details, tested CLI versions, and pending validation. Independent quotas depend on accounts with separately metered allowances from the provider.
 
 ## Build from source
