@@ -225,7 +225,10 @@ impl Worker {
             }
             Command::Unlink => {
                 // Disable automatic reconnection before attempting a remote revocation.
-                self.save(Config::default());
+                if !self.save(Config::default()) {
+                    self.config.enabled = false;
+                    self.publish_config();
+                }
                 let confirmed = self.disconnect(true).await;
                 match clear_store(&self.directory) {
                     Ok(()) => {
@@ -391,7 +394,7 @@ impl Worker {
             Ok((request, Ok(Some(reply)))) => {
                 if let Some(transport) = &self.transport {
                     if transport.reply(&request, reply).await.is_ok() {
-                        record("delivered");
+                        record("reply_sent");
                     } else {
                         self.notice(Some(Notice::Delivery));
                     }
@@ -461,18 +464,27 @@ impl Worker {
 fn load_config(directory: &Path) -> io::Result<Config> {
     match std::fs::read(directory.join("config.json")) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if directory.join(DATABASE).try_exists()? {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "orphaned WhatsApp session",
+                ));
+            }
+            Ok(Config::default())
+        }
         Err(error) => Err(error),
     }
 }
 
 fn clear_store(directory: &Path) -> io::Result<()> {
     for name in [
+        "config.json",
         DATABASE,
+        "session.sqlite3-journal",
         "session.sqlite3-wal",
         "session.sqlite3-shm",
         REPLAY,
-        "config.json",
     ] {
         match std::fs::remove_file(directory.join(name)) {
             Ok(()) => {}
@@ -525,6 +537,16 @@ mod tests {
         drop(snapshot);
         service.shutdown().await;
         assert!(!fixture.path().join("whatsapp").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn an_orphaned_session_stays_disabled_until_its_files_are_removed() -> io::Result<()> {
+        let fixture = tempfile::tempdir()?;
+        std::fs::write(fixture.path().join(DATABASE), b"synthetic orphan")?;
+        assert!(load_config(fixture.path()).is_err());
+        clear_store(fixture.path())?;
+        assert!(!load_config(fixture.path())?.enabled);
         Ok(())
     }
 
