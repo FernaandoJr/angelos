@@ -260,6 +260,15 @@ mod tests {
             admitted_text(info, &message, &own, expiration, 100, 103)
         };
         assert_eq!(accept(&info, None), Some("check fixtures"));
+        assert!(admitted_text(&info, &message, &own, None, 103, 104).is_none());
+        let after_reconnect = MessageInfo {
+            timestamp: whatsapp_rust::time::Timestamp::from_secs(104).unwrap(),
+            ..info.clone()
+        };
+        assert_eq!(
+            admitted_text(&after_reconnect, &message, &own, None, 103, 104),
+            Some("check fixtures")
+        );
         assert!(accept(&info, Some(3600)).is_none());
         let mut unrelated = info.clone();
         unrelated.source.chat = "12025550101@s.whatsapp.net".parse().unwrap();

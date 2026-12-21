@@ -576,32 +576,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_revoked_turn_cannot_publish_even_if_agent_finishes_successfully() -> io::Result<()> {
+    async fn pausing_discards_the_response_of_an_in_flight_turn() -> io::Result<()> {
         let fixture = tempfile::tempdir()?;
         let directory = fixture.path().join("whatsapp");
         std::fs::create_dir(&directory)?;
         let (status, output) = watch::channel(Snapshot {
+            enabled: true,
+            linked: true,
             running: true,
             ..Snapshot::default()
         });
         let (did_finish, result) = tokio::sync::oneshot::channel();
+        let revoked = Arc::new(AtomicBool::new(false));
         let mut worker = Worker {
             data: fixture.path().to_owned(),
             directory,
-            config: Config::default(),
+            config: Config {
+                enabled: true,
+                linked: true,
+                ..Config::default()
+            },
             seen: Seen::default(),
             storage_invalid: false,
             status,
             transport: None,
             turn: Some(Turn {
-                revoked: Arc::new(AtomicBool::new(false)),
+                revoked: Arc::clone(&revoked),
                 task: tokio::spawn(async move { result.await.expect("fixture completion") }),
             }),
         };
         assert!(!worker.reserve_turn("while-busy"));
         assert!(matches!(output.borrow().notice, Some(Notice::Busy)));
-        worker.notice(None);
-        worker.revoke();
+        worker.command(Command::Pause).await;
+        assert!(revoked.load(Ordering::Acquire));
+        assert!(!output.borrow().enabled);
+        assert!(output.borrow().linked);
+        assert!(output.borrow().running);
+        assert!(!load_config(&worker.directory)?.enabled);
         assert!(
             did_finish
                 .send((
