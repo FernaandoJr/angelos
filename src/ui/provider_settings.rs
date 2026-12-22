@@ -232,7 +232,7 @@ impl Workspace {
                     }),
             )
             .when(provider == ProviderId::CODEX, |section| {
-                section.child(self.rotation_settings(&accounts, cx))
+                section.child(self.rotation_settings(cx))
             })
     }
 

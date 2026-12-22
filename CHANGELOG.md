@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Improved
+
+- Configure automatic Codex account rotation once for the provider. Rank eligible accounts by five-hour quota remaining or nearest five-hour reset.
+- Make the rotation percentage field easier to read and edit.
+
 ## v0.12.0
 
 Angelos 0.12.0 resumes pending Codex work after automatic account rotation.

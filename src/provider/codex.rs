@@ -302,6 +302,9 @@ pub(crate) fn reserve_meets_policy(
     policy: Option<&crate::account_rotation::Policy>,
 ) -> io::Result<bool> {
     let limits = decode_sparse_usage(primary_rate_limits(response))?.pair;
+    if let Some(policy) = policy {
+        return Ok(policy.reserve_score(limits.windows(), now).is_some());
+    }
     Ok(limits.windows().next().is_some()
         && limits.windows().all(|window| {
             window.resets_at.is_none_or(|reset| reset > now)
@@ -309,8 +312,7 @@ pub(crate) fn reserve_meets_policy(
                     .precise_used_percent
                     .unwrap_or(f64::from(window.used_percent))
                     < 100.0
-        })
-        && !policy.is_some_and(|policy| policy.windows_trigger(limits.windows(), now)))
+        }))
 }
 
 #[test]

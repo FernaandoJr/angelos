@@ -48,11 +48,9 @@ impl Workspace {
                         crate::account_rotation::desktop::received_notification(&account);
                         let Ok(home) = this.update_in(cx, |this, _, _| {
                             let policy = this.layout.account_rotation.get(&ProviderId::CODEX);
-                            policy
-                                .filter(|policy| policy.includes(&account))
-                                .and_then(|_| {
-                                    this.agent(&account).map(|account| account.home.clone())
-                                })
+                            policy.filter(|policy| policy.enabled).and_then(|_| {
+                                this.agent(&account).map(|account| account.home.clone())
+                            })
                         }) else {
                             break;
                         };
@@ -98,8 +96,6 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<serde_json::Value> {
-        use crate::account_rotation::Policy;
-
         let policy = self
             .layout
             .account_rotation
@@ -110,19 +106,9 @@ impl Workspace {
         let mut statuses = Vec::new();
         for (project, chat, account) in self.rotation_chats(profile) {
             let status = (|| {
-                let binding = self.project_chat_binding(project, chat)?;
-                if binding.rotation_disabled || self.agent(&account)?.provider != ProviderId::CODEX
-                {
+                if !policy.enabled || self.agent(&account)?.provider != ProviderId::CODEX {
                     return Some("disabled");
                 }
-                let effective = if binding.fallback_account.is_some() {
-                    // Explicit reserves keep the existing exhaustion-only behavior.
-                    Policy::default()
-                } else if policy.includes(&account) {
-                    policy.clone()
-                } else {
-                    return Some("disabled");
-                };
                 if self.archive_busy || self.codex_sign_ins.contains_key(&account) {
                     return Some("waiting_for_session");
                 }
@@ -132,9 +118,6 @@ impl Workspace {
                     _ => return Some("session_unavailable"),
                 };
                 let working = live.turn_status() == live::TurnStatus::Working;
-                if !working && let Some(failure) = live.take_quota_failure() {
-                    return Some(self.begin_quota_rotation(project, chat, failure, window, cx));
-                }
                 let Some(limits) = self
                     .usage
                     .get(&account)
@@ -145,14 +128,14 @@ impl Workspace {
                 if limits.observed_at == 0 || limits.stale(now) {
                     return Some("quota_unavailable");
                 }
-                if !effective.triggered(limits, now) {
+                if !policy.triggered(limits, now) {
                     self.rotation_attempts.remove(&chat);
                     return Some("below_threshold");
                 }
                 if working {
                     return Some("waiting_for_turn");
                 }
-                let failure = live.quota_witness()?;
+                let failure = live.take_quota_failure().or_else(|| live.quota_witness())?;
                 // The first completed turn can make a previously unsaved thread eligible.
                 let attempt = (account, limits.observed_at, failure.completed_turn);
                 if self.rotation_attempts.get(&chat) == Some(&attempt) {
