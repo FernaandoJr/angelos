@@ -39,7 +39,9 @@ Use a local authenticated transport.
 - Windows uses a named pipe with a user-only security descriptor.
 - Linux uses a Unix domain socket with mode `0600`.
 - A random per-user capability authenticates the connection.
-- The host never listens on TCP.
+- The first working transport uses loopback TCP with the capability as a
+  temporary implementation boundary. Production hardening replaces it with
+  named pipes and Unix domain sockets before the feature leaves draft.
 
 Versioned messages should cover `host_status`, `create_session`, `attach_session`, `list_sessions`, `input`, `resize`, `request_replay`, `send_signal`, `close_session`, `shutdown_host`, `session_output`, `session_exit`, and `host_error`.
 
