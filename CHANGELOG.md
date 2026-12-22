@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## v0.12.0
+
+Angelos 0.12.0 resumes pending Codex work after automatic account rotation.
+
+### Improved
+
+- Send one continuation message after a successful account switch when Codex reports pending work. The project chat, conversation history, and worktree stay with the session.
+- Leave the chat ready for input when the previous task has finished.
+
+### Fixed
+
+- Keep a new Codex chat open until its first turn is saved when the account is already at the rotation threshold.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
 ## v0.11.0
 
 Angelos 0.11.0 adds an experimental WhatsApp self-chat integration for builds that enable the optional `whatsapp` feature.

@@ -6,6 +6,110 @@ use super::{
     *,
 };
 
+const ACCOUNT_CONTINUATION: &str = "Continue where you left off. Retry with the same models you were using, including for subagents.";
+
+pub(crate) struct AccountHandoff {
+    pub(crate) identity: String,
+    pub(crate) unfinished: bool,
+}
+
+pub(crate) struct AccountContinuation {
+    endpoint: Endpoint,
+    state: Arc<RelayState>,
+    stopped: Arc<AtomicBool>,
+    thread: String,
+}
+
+impl AccountContinuation {
+    pub(crate) fn submit(
+        self,
+        project: Uuid,
+        chat: Uuid,
+        worktree: Uuid,
+        account: crate::accounts::AccountId,
+    ) -> io::Result<Option<String>> {
+        if self.endpoint.workspace_session != Some(chat) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            match read_thread_id(&self.endpoint.active_thread_path())? {
+                Some(thread) if thread == self.thread => break,
+                Some(_) => return Ok(None),
+                None if Instant::now() >= deadline => return Err(io::ErrorKind::TimedOut.into()),
+                None => std::thread::sleep(Duration::from_millis(75)),
+            }
+        }
+
+        let checkout = self
+            .endpoint
+            .checkout
+            .as_ref()
+            .ok_or_else(fallback_unavailable)?;
+        let route = crate::delegations::ProjectRoute {
+            data: crate::platform::data_dir()?,
+            project,
+            chat,
+            account,
+            worktree,
+            checkout: checkout.clone(),
+            thread: self.thread.clone(),
+            branch: None,
+        };
+        let mut rpc = Rpc::connect_until(&self.endpoint, Instant::now() + Duration::from_secs(4))?;
+        let _binding = self.endpoint.binding_lock()?;
+        if self.stopped.load(Ordering::Acquire)
+            || self.state.completed_turn.load(Ordering::Acquire) != 0
+            || session_busy(&self.endpoint, &self.state)?
+            || self.endpoint.active_thread()? != self.thread
+        {
+            return Ok(None);
+        }
+        if !continuation_thread_ready(&mut rpc, &self.thread, &checkout.root)? {
+            return Ok(None);
+        }
+        route.verify()?;
+        let response = rpc.call(
+            "turn/start",
+            json!({
+                "threadId": self.thread,
+                "input": [{"type":"text", "text":ACCOUNT_CONTINUATION, "text_elements":[]}]
+            }),
+        )?;
+        let turn = response["turn"]["id"]
+            .as_str()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(Some(turn.to_owned()))
+    }
+}
+
+fn session_busy(endpoint: &Endpoint, state: &RelayState) -> io::Result<bool> {
+    Ok(state.quota_fallback.turn_pending.load(Ordering::Acquire)
+        || state.turn_status.load(Ordering::Acquire) == TurnStatus::Working as u8
+        || has_delegation(endpoint)?)
+}
+
+fn continuation_thread_ready(rpc: &mut Rpc<'_>, thread: &str, cwd: &Path) -> io::Result<bool> {
+    let state = rpc.call(
+        "thread/read",
+        json!({"threadId": thread, "includeTurns": false}),
+    )?;
+    let record = &state["thread"];
+    Ok(record["id"].as_str() == Some(thread)
+        && record["status"]["type"] == "idle"
+        && thread_in_checkout(record, cwd))
+}
+
+fn has_active_goal(rpc: &mut Rpc<'_>, thread: &str) -> bool {
+    rpc.call("thread/goal/get", json!({"threadId": thread}))
+        .is_ok_and(|result| {
+            result["goal"]["threadId"] == thread && result["goal"]["status"] == "active"
+        })
+}
+
 impl LiveSession {
     pub(super) fn verify_resume(rpc: &mut Rpc<'_>, thread: &str, cwd: &Path) -> io::Result<()> {
         let response = rpc.call(
@@ -13,6 +117,7 @@ impl LiveSession {
             json!({
                 "threadId": thread,
                 "cwd": crate::platform::terminal_directory(cwd),
+                "excludeTurns": true,
             }),
         )?;
         if response["thread"]["id"].as_str() != Some(thread)
@@ -28,14 +133,7 @@ impl LiveSession {
 
     fn idle_binding(&self) -> io::Result<Option<fs::File>> {
         let binding = self.endpoint.binding_lock()?;
-        let busy = self
-            .relay_state
-            .quota_fallback
-            .turn_pending
-            .load(Ordering::Acquire)
-            || self.turn_status() == TurnStatus::Working
-            || has_delegation(&self.endpoint)?;
-        Ok((!busy).then_some(binding))
+        Ok((!session_busy(&self.endpoint, &self.relay_state)?).then_some(binding))
     }
 
     fn stop_forwarding(&self) -> io::Result<()> {
@@ -66,7 +164,11 @@ impl LiveSession {
         Ok(true)
     }
 
-    pub(crate) fn confirm_account_fallback(&self, email: &str) -> io::Result<()> {
+    pub(crate) fn confirm_account_fallback(
+        &self,
+        email: &str,
+        unfinished: bool,
+    ) -> io::Result<Option<AccountContinuation>> {
         let thread = self
             .resume_thread
             .as_deref()
@@ -80,14 +182,24 @@ impl LiveSession {
         if read_thread_id(&checkpoint)?.is_some_and(|saved| saved != thread) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let mut rpc = Rpc::connect(&self.endpoint)?;
+        let mut rpc = Rpc::connect_until(&self.endpoint, Instant::now() + Duration::from_secs(8))?;
         if !account_identity(&mut rpc)?
             .is_some_and(|identity| identity.email.eq_ignore_ascii_case(email))
         {
             return Err(fallback_unavailable());
         }
         Self::verify_resume(&mut rpc, thread, cwd)?;
-        accounts::write_atomic(&checkpoint, thread.as_bytes())
+        accounts::write_atomic(&checkpoint, thread.as_bytes())?;
+        if !unfinished {
+            return Ok(None);
+        }
+        let (stopped, _) = self.relay.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        Ok(Some(AccountContinuation {
+            endpoint: self.endpoint.clone(),
+            state: Arc::clone(&self.relay_state),
+            stopped: Arc::clone(stopped),
+            thread: thread.to_owned(),
+        }))
     }
 
     pub(crate) fn prepare_account_fallback(
@@ -95,7 +207,7 @@ impl LiveSession {
         destination: &Path,
         failure: &QuotaFailure,
         policy: Option<&crate::account_rotation::Policy>,
-    ) -> io::Result<String> {
+    ) -> io::Result<AccountHandoff> {
         let source = self
             .registration
             .parent()
@@ -162,21 +274,20 @@ impl LiveSession {
             .as_str()
             .map(Path::new)
             .ok_or_else(fallback_unavailable)?;
-        let expected_suffix = format!("-{thread}.jsonl");
-        if !path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(&expected_suffix))
-        {
-            return Err(fallback_unavailable());
-        }
+        // An empty thread can report a path before Codex writes its first turn.
+        let path = saved_handoff_rollout(source, path, thread)?;
+        let unfinished = self.relay_state.unfinished_work.load(Ordering::Acquire)
+            || has_active_goal(&mut rpc, thread);
         // Fence both the terminal relay and captured MCP destinations before stopping the writer.
         self.stop_forwarding()?;
         self.server.kill()?;
         self.server.wait()?;
         drop(binding);
-        copy_account_rollout(source, destination, path)?;
-        Ok(destination_identity.email)
+        copy_account_rollout(source, destination, &path)?;
+        Ok(AccountHandoff {
+            identity: destination_identity.email,
+            unfinished,
+        })
     }
 }
 
@@ -213,6 +324,44 @@ fn fallback_unavailable() -> io::Error {
     crate::i18n::io_message(io::ErrorKind::Other, "projectChatFallbackUnavailable")
 }
 
+fn saved_handoff_rollout(source: &Path, path: &Path, thread: &str) -> io::Result<PathBuf> {
+    let sessions = source.join("sessions").canonicalize()?;
+    let path = path.canonicalize()?;
+    let expected_suffix = format!("-{thread}.jsonl");
+    if path.starts_with(sessions)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(&expected_suffix))
+        && path.metadata()?.is_file()
+    {
+        Ok(path)
+    } else {
+        Err(fallback_unavailable())
+    }
+}
+
+#[test]
+fn account_handoff_requires_a_saved_rollout_before_stopping_the_source() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let sessions = home.path().join("sessions");
+    fs::create_dir(&sessions)?;
+    let path = sessions.join("rollout-expected.jsonl");
+    assert_eq!(
+        saved_handoff_rollout(home.path(), &path, "expected")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    fs::write(&path, "first turn")?;
+    assert_eq!(
+        saved_handoff_rollout(home.path(), &path, "expected")?,
+        path.canonicalize()?
+    );
+    assert!(saved_handoff_rollout(home.path(), &path, "other").is_err());
+    Ok(())
+}
+
 pub(super) fn is_quota_failure(turn: &Value) -> bool {
     turn["status"] == "failed" && turn["error"]["codexErrorInfo"] == "usageLimitExceeded"
 }
@@ -231,6 +380,51 @@ fn account_fallback_requires_a_confirmed_quota_failure() {
     assert!(!is_quota_failure(
         &json!({"status": "interrupted", "error": {"codexErrorInfo": "usageLimitExceeded"}})
     ));
+}
+
+#[test]
+fn continuation_recognizes_only_an_active_goal_on_the_same_thread() -> io::Result<()> {
+    let active = |reply: Value| -> io::Result<bool> {
+        let replies = format!("{}\n{}\n", json!({"id":1,"result":{}}), reply);
+        let mut rpc = Rpc::over_stdio(
+            std::io::sink(),
+            std::io::Cursor::new(replies.into_bytes()),
+            Instant::now() + Duration::from_secs(2),
+        )?;
+        Ok(has_active_goal(&mut rpc, "expected"))
+    };
+    let goal =
+        |thread, status| json!({"id":2,"result":{"goal":{"threadId":thread,"status":status}}});
+    assert!(active(goal("expected", "active"))?);
+    assert!(!active(goal("expected", "paused"))?);
+    assert!(!active(goal("other", "active"))?);
+    assert!(!active(json!({"id":2,"error":{"code":-32601}}))?);
+    Ok(())
+}
+
+#[test]
+fn continuation_checks_the_live_thread_and_checkout_before_starting_a_turn() -> io::Result<()> {
+    let checkout = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let checkout_path = checkout.path().canonicalize()?;
+    let ready = |id: &str, status: &str, cwd: &Path| -> io::Result<bool> {
+        let replies = format!(
+            "{}\n{}\n",
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{"thread":{"id":id,"cwd":cwd,"status":{"type":status}}}})
+        );
+        let mut rpc = Rpc::over_stdio(
+            std::io::sink(),
+            std::io::Cursor::new(replies.into_bytes()),
+            Instant::now() + Duration::from_secs(2),
+        )?;
+        continuation_thread_ready(&mut rpc, "expected", &checkout_path)
+    };
+    assert!(ready("expected", "idle", checkout.path())?);
+    assert!(!ready("other", "idle", checkout.path())?);
+    assert!(!ready("expected", "active", checkout.path())?);
+    assert!(!ready("expected", "idle", other.path())?);
+    Ok(())
 }
 
 #[test]

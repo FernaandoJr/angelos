@@ -9,8 +9,8 @@ use relay::run_relay;
 mod account_handoff;
 
 use crate::usage;
-pub(crate) use account_handoff::browser_sign_in;
 use account_handoff::is_quota_failure;
+pub(crate) use account_handoff::{AccountContinuation, AccountHandoff, browser_sign_in};
 use delivery::thread_is_active;
 pub(crate) use delivery::{Destination, send_to};
 pub(crate) use history::{
@@ -222,13 +222,14 @@ struct RelayState {
     selected_thread: Mutex<Option<String>>,
     approvals: Approvals,
     completed_turn: AtomicU64,
+    unfinished_work: AtomicBool,
     turn_status: AtomicU8,
     quota_fallback: QuotaFallback,
 }
 
 pub(crate) struct QuotaFailure {
     pub(crate) thread: String,
-    completed_turn: u64,
+    pub(crate) completed_turn: u64,
 }
 
 pub struct LiveSession {
@@ -260,10 +261,14 @@ impl LiveSession {
     }
 
     pub(crate) fn quota_witness(&self) -> Option<QuotaFailure> {
+        let completed_turn = self.relay_state.completed_turn.load(Ordering::Acquire);
+        if self.resume_thread.is_none() && completed_turn == 0 {
+            return None;
+        }
         let thread = self.relay_state.selected_thread.lock().ok()?.clone()?;
         Some(QuotaFailure {
             thread,
-            completed_turn: self.relay_state.completed_turn.load(Ordering::Acquire),
+            completed_turn,
         })
     }
 
