@@ -766,3 +766,6 @@ whatsappDestination = Conversation associée
 whatsappUnbound = Ouvrez une discussion Codex active dans un projet, puis associez-la ici.
 whatsappBind = Associer la discussion actuelle
 whatsappUnbind = Supprimer l’association
+
+previewWindow = Aperçu
+previewUpdatesDisabled = Les mises à jour sont désactivées dans les fenêtres d’aperçu.

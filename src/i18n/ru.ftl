@@ -772,3 +772,6 @@ whatsappDestination = Привязанная беседа
 whatsappUnbound = Откройте активный чат Codex в проекте, затем привяжите его здесь.
 whatsappBind = Привязать текущий чат
 whatsappUnbind = Удалить привязку
+
+previewWindow = Предпросмотр
+previewUpdatesDisabled = В окнах предпросмотра обновления отключены.

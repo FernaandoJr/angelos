@@ -757,3 +757,6 @@ whatsappDestination = 関連付けた会話
 whatsappUnbound = プロジェクトで有効な Codex チャットを開き、ここで関連付けてください。
 whatsappBind = 現在のチャットを関連付ける
 whatsappUnbind = 関連付けを解除
+
+previewWindow = プレビュー
+previewUpdatesDisabled = プレビューウィンドウでは更新が無効です。

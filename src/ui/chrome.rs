@@ -101,6 +101,16 @@ impl Workspace {
                         .child(self.tab_bar(window, cx))
                         .child(div().w(crate::theme::ui_rem(32.)).h_full().flex_shrink_0())
                         .child(div().flex_shrink_0().occlude().child(self.git_toggle(cx)))
+                    })
+                    .when(crate::preview::data().is_some(), |bar| {
+                        bar.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_2()
+                                .text_xs()
+                                .text_color(rgb(colors(cx).muted))
+                                .child(message!(language, "previewWindow")),
+                        )
                     }),
             );
         div().relative().flex_shrink_0().child(title_bar).child(
@@ -127,6 +137,7 @@ impl Workspace {
         let name = self.layout.local_profile_name.clone();
         let email = self.layout.local_profile_email.clone();
         let checking_updates = matches!(self.update_check, UpdateCheck::Checking);
+        let updates_enabled = crate::preview::data().is_none();
         let language = crate::i18n::Language::resolve(self.layout.language);
         let photo = self.local_profile_photo.clone();
         let target = cx.weak_entity();
@@ -253,7 +264,7 @@ impl Workspace {
                                 None,
                             ),
                             LucideIcon::RefreshCw,
-                            !checking_updates,
+                            updates_enabled && !checking_updates,
                             false,
                         )
                         .on_click(move |_, window, cx| {

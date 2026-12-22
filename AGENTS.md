@@ -20,7 +20,7 @@ Angelos is a Rust and GPUI desktop app for running agents with separate local pr
 - A conversation belongs to its profile and workspace. Resume the saved conversation and verify the expected thread before sending a delegated turn. An agent's usage belongs to its own profile. There is no global primary agent.
 - Keep profile authentication isolated. Use the CLI account context selected by the user. Keep provider differences near the provider boundary. See [issue #5](https://github.com/FernaandoJr/angelos/issues/5) before generalizing provider code.
 - Revalidate the checkout and preview before destructive Git operations. Preserve branches and conversation history by default when archiving.
-- The desktop has one window per user session. The terminal supports Windows ABNT2 and AltGr, along with Linux keyboard input. Rebuild and restart the local preview when asked to show a desktop change.
+- The normal desktop has one window per user session. Use `--preview` or `--preview-name` to show a local build alongside the normal desktop. Rebuild and restart the local preview when asked to show a desktop change. The terminal supports Windows ABNT2 and AltGr, along with Linux keyboard input.
 
 ## Verification
 
