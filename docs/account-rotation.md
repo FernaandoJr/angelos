@@ -65,11 +65,11 @@ and turn completion can also initiate evaluation without an MCP call.
   tests and 12 ignored.
 - [x] Ubuntu x64 under WSL. The same suite passed with 163 tests and 11 ignored.
 - [x] Built with `cargo build --locked` and opened the Windows demonstration preview.
-- [x] Windows x64, authenticated Codex with GPT-6 Luna. A test reading of 89%
-  remaining triggered the five-hour policy while the source profile reported
-  90% real quota. One continuation turn used the active goal and completed on
-  the destination in the same chat, thread, and worktree. Restarting the desktop
-  restored the destination without a second continuation.
+- [x] Windows x64, authenticated Codex with GPT-6 Luna. The desktop used a real
+  reading of 90% remaining to trigger the 90% five-hour threshold. One
+  continuation turn used the active goal and completed on the destination in
+  the same chat, thread, and worktree. A separate fixture at 89% also verified
+  that restarting restored the destination without another continuation.
 - [ ] Exercise two concurrent MCP calls against one active desktop chat and
   verify that there is one handoff.
 - [ ] With two authenticated profiles and the desktop continuously open, call

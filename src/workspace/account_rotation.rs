@@ -149,15 +149,16 @@ impl Workspace {
                     self.rotation_attempts.remove(&chat);
                     return Some("below_threshold");
                 }
-                let observed = limits.observed_at;
                 if working {
                     return Some("waiting_for_turn");
                 }
-                if self.rotation_attempts.get(&chat) == Some(&(account.clone(), observed)) {
+                let failure = live.quota_witness()?;
+                // The first completed turn can make a previously unsaved thread eligible.
+                let attempt = (account, limits.observed_at, failure.completed_turn);
+                if self.rotation_attempts.get(&chat) == Some(&attempt) {
                     return Some("already_evaluated");
                 }
-                let failure = live.quota_witness()?;
-                self.rotation_attempts.insert(chat, (account, observed));
+                self.rotation_attempts.insert(chat, attempt);
                 Some(self.begin_quota_rotation(project, chat, failure, window, cx))
             })()
             .unwrap_or("session_unavailable");

@@ -229,7 +229,7 @@ struct RelayState {
 
 pub(crate) struct QuotaFailure {
     pub(crate) thread: String,
-    completed_turn: u64,
+    pub(crate) completed_turn: u64,
 }
 
 pub struct LiveSession {
@@ -261,10 +261,14 @@ impl LiveSession {
     }
 
     pub(crate) fn quota_witness(&self) -> Option<QuotaFailure> {
+        let completed_turn = self.relay_state.completed_turn.load(Ordering::Acquire);
+        if self.resume_thread.is_none() && completed_turn == 0 {
+            return None;
+        }
         let thread = self.relay_state.selected_thread.lock().ok()?.clone()?;
         Some(QuotaFailure {
             thread,
-            completed_turn: self.relay_state.completed_turn.load(Ordering::Acquire),
+            completed_turn,
         })
     }
 

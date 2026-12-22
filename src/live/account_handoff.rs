@@ -288,14 +288,8 @@ impl LiveSession {
             .as_str()
             .map(Path::new)
             .ok_or_else(fallback_unavailable)?;
-        let expected_suffix = format!("-{thread}.jsonl");
-        if !path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(&expected_suffix))
-        {
-            return Err(fallback_unavailable());
-        }
+        // An empty thread can report a path before Codex writes its first turn.
+        let path = saved_handoff_rollout(source, path, thread)?;
         let continuation_prompt = continuation_prompt(
             &mut rpc,
             thread,
@@ -306,7 +300,7 @@ impl LiveSession {
         self.server.kill()?;
         self.server.wait()?;
         drop(binding);
-        copy_account_rollout(source, destination, path)?;
+        copy_account_rollout(source, destination, &path)?;
         Ok(AccountHandoff {
             identity: destination_identity.email,
             continuation_prompt,
@@ -345,6 +339,44 @@ fn handoff_waits_while_a_delegation_owns_its_queue_ticket() -> io::Result<()> {
 
 fn fallback_unavailable() -> io::Error {
     crate::i18n::io_message(io::ErrorKind::Other, "projectChatFallbackUnavailable")
+}
+
+fn saved_handoff_rollout(source: &Path, path: &Path, thread: &str) -> io::Result<PathBuf> {
+    let sessions = source.join("sessions").canonicalize()?;
+    let path = path.canonicalize()?;
+    let expected_suffix = format!("-{thread}.jsonl");
+    if path.starts_with(sessions)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(&expected_suffix))
+        && path.metadata()?.is_file()
+    {
+        Ok(path)
+    } else {
+        Err(fallback_unavailable())
+    }
+}
+
+#[test]
+fn account_handoff_requires_a_saved_rollout_before_stopping_the_source() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let sessions = home.path().join("sessions");
+    fs::create_dir(&sessions)?;
+    let path = sessions.join("rollout-expected.jsonl");
+    assert_eq!(
+        saved_handoff_rollout(home.path(), &path, "expected")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::NotFound
+    );
+    fs::write(&path, "first turn")?;
+    assert_eq!(
+        saved_handoff_rollout(home.path(), &path, "expected")?,
+        path.canonicalize()?
+    );
+    assert!(saved_handoff_rollout(home.path(), &path, "other").is_err());
+    Ok(())
 }
 
 pub(super) fn is_quota_failure(turn: &Value) -> bool {

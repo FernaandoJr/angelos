@@ -222,7 +222,7 @@ pub(crate) struct Workspace {
     usage_manual: Option<UsageRefresh>,
     usage_wake: Option<futures_channel::oneshot::Sender<()>>,
     pub(crate) usage_now: u64,
-    pub(crate) rotation_attempts: std::collections::HashMap<Uuid, (AccountId, u64)>,
+    pub(crate) rotation_attempts: std::collections::HashMap<Uuid, (AccountId, u64, u64)>,
     pub(crate) accounts: Vec<Account>,
     pub(crate) layout: WorkspaceState,
     navigation_writes: std::sync::Arc<navigation_save::NavigationWrites>,
