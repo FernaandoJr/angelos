@@ -102,6 +102,12 @@ pub(crate) struct TerminalColors {
     pub selection: Option<HexColor>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ansi: Option<[HexColor; 16]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dim_foreground: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor_foreground: Option<HexColor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_foreground: Option<HexColor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,6 +186,9 @@ impl ThemeFile {
                 .map(|color| color.0)
                 .or(palette.selection);
             palette.cursor = terminal.cursor.map(|color| color.0).or(palette.cursor);
+            palette.dim_foreground = terminal.dim_foreground.map(|color| color.0);
+            palette.cursor_foreground = terminal.cursor_foreground.map(|color| color.0);
+            palette.selection_foreground = terminal.selection_foreground.map(|color| color.0);
             if let Some(ansi) = terminal.ansi {
                 palette.ansi = ansi.map(|color| color.0);
             }

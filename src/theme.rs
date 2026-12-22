@@ -364,9 +364,12 @@ pub(crate) fn terminal_style(
         terminal_palette(None)
     });
     let active = resolved(cx);
+    style.ensure_text_contrast = true;
+    if follow_appearance && active.base == Appearance::HighContrast {
+        style.contrast_floor_override = Some(7.);
+    }
     if follow_appearance && (active.base == Appearance::Light || active.custom_terminal) {
         style.light_prompt_background = active.terminal.selection;
-        style.ensure_text_contrast = true;
     }
     style.proportional_font = family.is_some_and(|name| !is_monospace(name, cx));
     style
@@ -407,6 +410,7 @@ fn terminal_palette(appearance: Option<Appearance>) -> TerminalPalette {
         cursor: appearance.is_none().then_some(0xb4cbff),
         selection: Some(selection),
         ansi,
+        ..TerminalPalette::default()
     }
 }
 

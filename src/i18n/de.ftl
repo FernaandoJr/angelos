@@ -769,3 +769,16 @@ whatsappUnbind = Verknüpfung entfernen
 
 previewWindow = Vorschau
 previewUpdatesDisabled = Updates sind in Vorschaufenstern deaktiviert.
+
+terminalDimIntensity = Intensität für sekundären Text
+terminalDimIntensityHelp = Passt gedimmten Terminaltext an. 50 % ist der xterm-Standard.
+terminalRegularWeight = Normale Schriftstärke
+terminalBoldWeight = Fette Schriftstärke
+terminalFontWeightHelp = Wähle die Schriftstärke innerhalb der aktuellen Terminalschrift.
+terminalBoldBright = Helle ANSI-Farben für Fettschrift
+terminalBoldBrightHelp = Verwendet die hellen Varianten der ersten acht ANSI-Farben für Fettschrift.
+terminalPreviewDim = Tests laufen im Hintergrund…
+terminalColorSettingsHelp = Bearbeite Text, sekundären Text, Cursor, Auswahl und ANSI-Farben im Designeditor.
+terminalDimColor = Sekundärer Text
+terminalSelectionText = Ausgewählter Text
+terminalCursorText = Text unter dem Cursor

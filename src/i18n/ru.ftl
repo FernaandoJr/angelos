@@ -775,3 +775,16 @@ whatsappUnbind = Удалить привязку
 
 previewWindow = Предпросмотр
 previewUpdatesDisabled = В окнах предпросмотра обновления отключены.
+
+terminalDimIntensity = Яркость вторичного текста
+terminalDimIntensityHelp = Регулирует яркость приглушённого текста терминала. Значение xterm по умолчанию — 50%.
+terminalRegularWeight = Насыщенность обычного шрифта
+terminalBoldWeight = Насыщенность полужирного шрифта
+terminalFontWeightHelp = Выберите начертание в текущем семействе шрифтов терминала.
+terminalBoldBright = Яркие цвета ANSI для полужирного текста
+terminalBoldBrightHelp = Для первых восьми цветов ANSI полужирный текст использует яркие варианты.
+terminalPreviewDim = Тесты выполняются в фоновом режиме…
+terminalColorSettingsHelp = Настройте текст, вторичный текст, курсор, выделение и цвета ANSI в редакторе тем.
+terminalDimColor = Вторичный текст
+terminalSelectionText = Выделенный текст
+terminalCursorText = Текст под курсором

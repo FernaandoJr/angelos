@@ -760,3 +760,16 @@ whatsappUnbind = 解除绑定
 
 previewWindow = 预览
 previewUpdatesDisabled = 预览窗口中已禁用更新。
+
+terminalDimIntensity = 次要文本强度
+terminalDimIntensityHelp = 调整终端中淡化的文字。xterm 的默认值为 50%。
+terminalRegularWeight = 常规字重
+terminalBoldWeight = 粗体字重
+terminalFontWeightHelp = 在当前终端字体家族中选择字重。
+terminalBoldBright = 粗体使用高亮 ANSI 颜色
+terminalBoldBrightHelp = 使用前八种 ANSI 颜色的粗体文字会采用相应的高亮颜色。
+terminalPreviewDim = 正在后台运行测试…
+terminalColorSettingsHelp = 在主题编辑器中调整文本、次要文本、光标、选区和 ANSI 颜色。
+terminalDimColor = 次要文本
+terminalSelectionText = 选中的文本
+terminalCursorText = 光标下的文本

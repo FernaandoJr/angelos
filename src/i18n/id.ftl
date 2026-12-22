@@ -760,3 +760,16 @@ whatsappUnbind = Hapus tautan
 
 previewWindow = Pratinjau
 previewUpdatesDisabled = Pembaruan dinonaktifkan di jendela pratinjau.
+
+terminalDimIntensity = Intensitas teks sekunder
+terminalDimIntensityHelp = Atur teks terminal yang diredupkan. Nilai bawaan xterm adalah 50%.
+terminalRegularWeight = Ketebalan fon normal
+terminalBoldWeight = Ketebalan fon tebal
+terminalFontWeightHelp = Pilih ketebalan dalam keluarga fon terminal saat ini.
+terminalBoldBright = Warna ANSI cerah untuk teks tebal
+terminalBoldBrightHelp = Gunakan varian cerah untuk teks tebal dengan salah satu dari delapan warna ANSI pertama.
+terminalPreviewDim = Menjalankan pengujian di latar belakang…
+terminalColorSettingsHelp = Edit teks, teks sekunder, kursor, seleksi, dan warna ANSI di editor tema.
+terminalDimColor = Teks sekunder
+terminalSelectionText = Teks yang dipilih
+terminalCursorText = Teks di bawah kursor

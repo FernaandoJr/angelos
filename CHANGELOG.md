@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve ANSI dim and bright bold styling throughout the terminal. Adjust secondary text, font weights, and terminal colors without changing the active theme.
+
 ## v0.13.0
 
 Angelos 0.13.0 adds isolated desktop previews so you can test local builds while keeping the installed app and its conversations open.

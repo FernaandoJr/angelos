@@ -101,7 +101,7 @@ fn warnings(theme: &ThemeFile) -> Vec<ContrastWarning> {
         check(
             "terminal.foreground",
             "terminal.selection",
-            terminal.foreground,
+            terminal.selection_foreground.unwrap_or(terminal.foreground),
             selection,
             4.5,
         );
