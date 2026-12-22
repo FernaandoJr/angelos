@@ -9,7 +9,6 @@ use std::{
     collections::VecDeque,
     fs,
     io::{self, BufRead, BufReader, Write},
-    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command},
     sync::{Arc, Mutex, mpsc},
@@ -19,6 +18,12 @@ use std::{
 
 use gpui_terminal::{
     GridSize, PtyCommand, PtyTransport, Terminal, TerminalBuilder, TerminalSink, Transport,
+};
+use interprocess::TryClone;
+use interprocess::local_socket::traits::{ListenerExt as _, Stream as _};
+use interprocess::local_socket::{
+    GenericFilePath, GenericNamespaced, ListenerOptions, Stream as LocalSocketStream, ToFsName,
+    ToNsName,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -142,7 +147,7 @@ struct HostSession {
 type Sessions = Arc<Mutex<std::collections::HashMap<SessionId, HostSession>>>;
 
 pub(crate) struct HostTransport {
-    stream: Arc<Mutex<TcpStream>>,
+    stream: Arc<Mutex<LocalSocketStream>>,
     session_id: SessionId,
     exited: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -157,8 +162,7 @@ impl HostTransport {
             io::Error::new(io::ErrorKind::InvalidInput, "terminal command is not UTF-8")
         })?;
         let endpoint = connect_or_start_host()?;
-        let stream = TcpStream::connect(&endpoint.address)?;
-        stream.set_nodelay(true)?;
+        let stream = LocalSocketStream::connect(socket_name(&endpoint.address)?)?;
         let writer = Arc::new(Mutex::new(stream.try_clone()?));
         let session_id = requested_session_id.unwrap_or_else(Uuid::new_v4);
         let descriptor = SessionDescriptor {
@@ -271,9 +275,18 @@ pub(crate) fn run_host() -> io::Result<()> {
 
 pub(crate) fn run_host_at(data: PathBuf) -> io::Result<()> {
     crate::platform::create_data_dir(&data)?;
-    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let address = if cfg!(windows) {
+        format!("angelos-terminal-host-{}", Uuid::new_v4())
+    } else {
+        data.join("terminal-host.sock")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let listener = ListenerOptions::new()
+        .name(socket_name(&address)?)
+        .create_sync()?;
     let endpoint = HostEndpoint {
-        address: listener.local_addr()?.to_string(),
+        address,
         capability: format!("{}{}", Uuid::new_v4(), Uuid::new_v4()),
         generation: Uuid::new_v4(),
     };
@@ -293,11 +306,10 @@ pub(crate) fn run_host_at(data: PathBuf) -> io::Result<()> {
 }
 
 fn handle_client(
-    stream: TcpStream,
+    stream: LocalSocketStream,
     endpoint: &HostEndpoint,
     sessions: &Sessions,
 ) -> io::Result<()> {
-    stream.set_nodelay(true)?;
     let writer = Arc::new(Mutex::new(stream.try_clone()?));
     let (events, output) = mpsc::channel::<Event>();
     let writer_task = {
@@ -516,7 +528,7 @@ fn lock_error<T>(_: std::sync::PoisonError<T>) -> io::Error {
 }
 
 fn send_request(
-    stream: &Arc<Mutex<TcpStream>>,
+    stream: &Arc<Mutex<LocalSocketStream>>,
     capability: &str,
     request: Request,
 ) -> io::Result<()> {
@@ -527,14 +539,14 @@ fn send_request(
     stream.flush()
 }
 
-fn write_event(stream: &Arc<Mutex<TcpStream>>, event: &Event) -> io::Result<()> {
+fn write_event(stream: &Arc<Mutex<LocalSocketStream>>, event: &Event) -> io::Result<()> {
     let mut stream = stream.lock().map_err(lock_error)?;
     serde_json::to_writer(&mut *stream, event)?;
     stream.write_all(b"\n")?;
     stream.flush()
 }
 
-fn read_event(reader: &mut BufReader<TcpStream>) -> io::Result<Event> {
+fn read_event(reader: &mut BufReader<LocalSocketStream>) -> io::Result<Event> {
     let mut line = String::new();
     if reader.read_line(&mut line)? == 0 {
         return Err(io::Error::new(
@@ -562,9 +574,17 @@ fn write_endpoint(data: &Path, endpoint: &HostEndpoint) -> io::Result<()> {
     Ok(())
 }
 
+fn socket_name(address: &str) -> io::Result<interprocess::local_socket::Name<'static>> {
+    if cfg!(windows) {
+        address.to_owned().to_ns_name::<GenericNamespaced>()
+    } else {
+        PathBuf::from(address).to_fs_name::<GenericFilePath>()
+    }
+}
+
 fn connect_or_start_host() -> io::Result<HostEndpoint> {
     if let Ok(endpoint) = read_endpoint_file()
-        && TcpStream::connect(&endpoint.address).is_ok()
+        && LocalSocketStream::connect(socket_name(&endpoint.address)?).is_ok()
     {
         return Ok(endpoint);
     }
@@ -588,7 +608,7 @@ fn connect_or_start_host() -> io::Result<HostEndpoint> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(endpoint) = read_endpoint_file()
-            && TcpStream::connect(&endpoint.address).is_ok()
+            && LocalSocketStream::connect(socket_name(&endpoint.address)?).is_ok()
         {
             return Ok(endpoint);
         }
