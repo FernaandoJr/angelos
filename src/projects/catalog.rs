@@ -124,7 +124,11 @@ fn change_identity_in(
 }
 
 pub(crate) fn list() -> io::Result<Vec<Project>> {
-    Ok(load(&crate::platform::data_dir()?)?.visible_projects())
+    list_in(&crate::platform::data_dir()?)
+}
+
+pub(crate) fn list_in(data: &Path) -> io::Result<Vec<Project>> {
+    Ok(load(data)?.visible_projects())
 }
 
 impl Catalog {

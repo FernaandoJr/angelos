@@ -15,19 +15,48 @@ pub(crate) enum State {
     Failed(String),
 }
 
-pub(crate) struct DelegationControl(Mutex<State>, Option<ProjectRoute>);
+pub(crate) struct DelegationControl {
+    state: Mutex<State>,
+    route: Option<ProjectRoute>,
+    #[cfg(feature = "whatsapp")]
+    revoked: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
 
 impl DelegationControl {
     pub(crate) fn new(route: Option<ProjectRoute>) -> Self {
-        Self(Mutex::new(State::Pending), route)
+        Self {
+            state: Mutex::new(State::Pending),
+            route,
+            #[cfg(feature = "whatsapp")]
+            revoked: None,
+        }
+    }
+
+    #[cfg(feature = "whatsapp")]
+    pub(crate) fn revocable(
+        route: ProjectRoute,
+        revoked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self {
+            revoked: Some(revoked),
+            ..Self::new(Some(route))
+        }
     }
 
     pub(crate) fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|error| error.into_inner())
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
     }
 
     pub(crate) fn cancelled(&self) -> bool {
-        matches!(*self.state(), State::Cancelled)
+        self.revoked() || matches!(*self.state(), State::Cancelled)
+    }
+
+    fn revoked(&self) -> bool {
+        #[cfg(feature = "whatsapp")]
+        if let Some(revoked) = &self.revoked {
+            return revoked.load(std::sync::atomic::Ordering::Acquire);
+        }
+        false
     }
 
     pub(crate) fn mark_queued(&self) {
@@ -42,11 +71,11 @@ impl DelegationControl {
         if self.cancelled() {
             return Err(cancelled());
         }
-        if let Some(route) = &self.1 {
+        if let Some(route) = &self.route {
             route.verify()?;
         }
         let mut state = self.state();
-        if matches!(*state, State::Cancelled) {
+        if self.revoked() || matches!(*state, State::Cancelled) {
             return Err(cancelled());
         }
         *state = State::Sending;

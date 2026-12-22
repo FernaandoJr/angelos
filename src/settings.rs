@@ -3,6 +3,8 @@ mod general;
 mod history;
 mod terminal;
 mod update_ui;
+#[cfg(feature = "whatsapp")]
+mod whatsapp;
 
 pub(crate) use terminal::TerminalFontPicker;
 mod projects;
@@ -30,6 +32,8 @@ pub(crate) enum SettingsPage {
     Projects,
     Providers,
     Permissions,
+    #[cfg(feature = "whatsapp")]
+    WhatsApp,
     Appearance,
     Shortcuts,
     Terminal,
@@ -47,6 +51,8 @@ impl SettingsPage {
             Self::Projects => "projectSettings",
             Self::Providers => "providers",
             Self::Permissions => "permissions",
+            #[cfg(feature = "whatsapp")]
+            Self::WhatsApp => "whatsappTitle",
             Self::Appearance => "appearance",
             Self::Shortcuts => "shortcuts",
             Self::Terminal => "terminal",
@@ -69,6 +75,12 @@ const GROUPS: &[(&str, &[SettingsEntry])] = &[
                 SettingsPage::Permissions,
                 LucideIcon::Shield,
                 "permissionsSearch",
+            ),
+            #[cfg(feature = "whatsapp")]
+            (
+                SettingsPage::WhatsApp,
+                LucideIcon::MessageCircle,
+                "whatsappSearch",
             ),
         ],
     ),
@@ -464,6 +476,8 @@ impl Workspace {
             SettingsPage::Projects => self.project_identity_settings(cx).into_any_element(),
             SettingsPage::Providers => self.accounts_view(cx).into_any_element(),
             SettingsPage::Permissions => self.permissions_settings(cx),
+            #[cfg(feature = "whatsapp")]
+            SettingsPage::WhatsApp => self.whatsapp_settings(cx),
             SettingsPage::History => self.history_view(cx).into_any_element(),
             SettingsPage::Notifications => self.notification_settings(cx),
             SettingsPage::LocalProfile => self.local_profile_settings(cx).into_any_element(),

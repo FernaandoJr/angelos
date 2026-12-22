@@ -5,7 +5,7 @@ mod creation;
 use crate::platform::lock_file;
 
 pub(crate) use catalog::{
-    change_identity, clone_project, import_checkout_in, list, list_all, register,
+    change_identity, clone_project, import_checkout_in, list, list_all, list_in, register,
     update_preferences,
 };
 #[cfg(test)]
