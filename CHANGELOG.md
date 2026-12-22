@@ -2,7 +2,24 @@
 
 ## Unreleased
 
-- Align terminal glyphs on a shared baseline and keep accented text at a consistent size across ANSI styles.
+## v0.14.1
+
+Angelos 0.14.1 fixes clipped letters and distorted accents in the terminal.
+
+### Fixed
+
+- Keep the lower strokes of letters such as g and y visible by using a consistent baseline across terminal text.
+- Keep accented characters at a consistent size across text colors, font weights, and links. Preserve the original text when copying.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
+### Contributors
+
+- Terminal glyph alignment by @FernaandoJr in [#49](https://github.com/FernaandoJr/angelos/pull/49).
 
 ## v0.14.0
 
