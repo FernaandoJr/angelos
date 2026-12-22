@@ -242,3 +242,25 @@ Terminals created by a pre-host version cannot be safely adopted after that proc
 - [ ] Replace a desktop build while a long-lived command is active and reattach to the same process.
 - [ ] Verify the final Windows and Linux CI jobs, cross-user access rules, and manual input matrix.
 - [ ] Record representative performance measurements.
+
+## Provider ownership audit
+
+The desktop currently creates the full provider runtime in
+[project_chat_launch.rs](../src/workspace/project_chat_launch.rs). The retained
+`AgentSession` owns resources that the PTY alone cannot preserve.
+
+| Provider path | Resources that must live with the session |
+| --- | --- |
+| Codex | App server, relay, session lock, token file, conversation binding, and checkout guard. Dropping `LiveSession` stops the server, joins the relay, and removes its registration. [LiveSession](../src/live.rs) |
+| Claude Code | Profile lease, hook runtime, and saved conversation binding. Hook cleanup belongs to the active owner. [Claude adapter](../src/provider/claude.rs), [hook runtime](../src/provider/claude_live.rs) |
+| OpenCode | Server child, Windows job, generated terminal plugin and configuration, and active relay registration. [Server](../src/provider/opencode/server.rs), [terminal runtime](../src/provider/opencode/terminal.rs) |
+| ACP-backed adapters | Profile lock, conversation ID, provider-specific resource, and checkout guard. A local ACP client owns its own child process and Windows job. [ACP session](../src/provider/acp/session.rs), [ACP client](../src/provider/acp.rs) |
+
+Move runtime creation and the retained session to the host together. The IPC
+request should identify an existing project and chat. The host should resolve
+the saved profile and workspace through the existing catalog, then verify the
+expected conversation before claiming the session. Keep the existing command,
+authentication, and recovery behavior inside the provider adapters. Desktop
+polling needs a bounded state snapshot for turn status, conversation identity,
+approvals, and quota signals. Operations that stop, move, or hand off a
+conversation need explicit results keyed to the session and its generation.

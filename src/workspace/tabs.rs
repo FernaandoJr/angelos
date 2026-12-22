@@ -196,7 +196,13 @@ impl Workspace {
         self.navigation
             .remembered
             .retain(|_, active| active != &tab);
-        self.split_terminals.retain(|split| split.owner != tab);
+        self.split_terminals.retain(|split| {
+            let keep = split.owner != tab;
+            if !keep {
+                let _ = split.view.read(cx).terminal().terminate();
+            }
+            keep
+        });
         if let Tab::ProjectChat { project, chat } = &tab {
             if let Some(session) = self
                 .project_sessions

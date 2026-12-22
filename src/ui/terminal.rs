@@ -67,7 +67,7 @@ impl Workspace {
                         |this, event: &DragMoveEvent<TerminalDivider>, _, cx| {
                             let Some(split) = this
                                 .split_terminals
-                                .iter_mut()
+                                .iter()
                                 .find(|split| this.active.as_ref() == Some(&split.owner))
                             else {
                                 return;
@@ -83,8 +83,7 @@ impl Workspace {
                                 ),
                             };
                             if size > px(0.) {
-                                split.ratio = (offset / size).clamp(0.23, 0.77);
-                                cx.notify();
+                                this.set_split_ratio((offset / size).clamp(0.23, 0.77), cx);
                             }
                         },
                     ))

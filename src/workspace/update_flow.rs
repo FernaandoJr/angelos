@@ -242,6 +242,7 @@ impl Workspace {
                     .any(|(terminal, _, view)| terminal == *id && view.is_ok())
             })
             .map(|(id, checkout)| (checkout.project, *id))
+            .chain(self.split_terminals.iter().filter_map(|split| split.hosted))
             .collect();
         self.stage_navigation_save(false);
         let writes = self.navigation_writes();

@@ -204,11 +204,14 @@ impl Workspace {
                     else {
                         continue;
                     };
-                    if !this.projects.iter().any(|entry| entry.id == project)
-                        || !session.tabs.iter().any(|tab| tab.id == descriptor.id)
-                    {
+                    if !this.projects.iter().any(|entry| entry.id == project) {
                         continue;
                     }
+                    let Some(current) = session.tabs.iter().find(|tab| tab.id == descriptor.id)
+                    else {
+                        continue;
+                    };
+                    let split = current.split.clone();
                     let selected =
                         session.active_tab == Some(descriptor.id) || session.active_tab.is_none();
                     let tab = match descriptor.content {
@@ -236,6 +239,17 @@ impl Workspace {
                             Tab::Terminal(descriptor.id)
                         }
                     };
+                    if let Some(saved) = split
+                        && !this.split_terminals.iter().any(|split| split.owner == tab)
+                        && let Err(error) = this.install_split(
+                            tab.clone(),
+                            Some((project, &saved)),
+                            saved.direction,
+                            cx,
+                        )
+                    {
+                        this.error = Some(error);
+                    }
                     if selected {
                         this.navigation
                             .remembered

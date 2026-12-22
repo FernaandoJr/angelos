@@ -138,11 +138,7 @@ pub(crate) enum Tab {
     Terminal(Uuid),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SplitDirection {
-    Right,
-    Down,
-}
+pub(crate) use crate::project_sessions::SplitDirection;
 
 pub(crate) struct TerminalSplit {
     pub(crate) owner: Tab,
@@ -150,7 +146,7 @@ pub(crate) struct TerminalSplit {
     pub(crate) direction: SplitDirection,
     pub(crate) ratio: f32,
     pub(crate) expanded: Option<bool>,
-    _guard: Option<crate::projects::ActivityGuard>,
+    hosted: Option<(Uuid, Uuid)>,
 }
 
 pub(crate) enum AgentState {

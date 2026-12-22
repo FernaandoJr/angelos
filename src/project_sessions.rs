@@ -39,6 +39,23 @@ pub(crate) struct ProjectChat {
 pub(crate) struct ProjectTab {
     pub id: Uuid,
     pub content: ProjectTabContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<ProjectSplit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SplitDirection {
+    Right,
+    Down,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ProjectSplit {
+    pub id: Uuid,
+    pub directory: PathBuf,
+    pub direction: SplitDirection,
+    pub ratio: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,12 +165,17 @@ impl ProjectSession {
         self.tabs.push(ProjectTab {
             id,
             content: ProjectTabContent::Terminal { worktree, checkout },
+            split: None,
         });
     }
 
     fn open_tab(&mut self, content: ProjectTabContent) -> Uuid {
         let id = Uuid::new_v4();
-        self.tabs.push(ProjectTab { id, content });
+        self.tabs.push(ProjectTab {
+            id,
+            content,
+            split: None,
+        });
         self.active_tab = Some(id);
         id
     }
@@ -307,6 +329,13 @@ mod tests {
         let session = state.projects.entry(project).or_default();
         session.record_terminal(first, None, Some(checkout.clone()));
         session.record_terminal(second, None, None);
+        let split_id = Uuid::new_v4();
+        session.tabs[0].split = Some(ProjectSplit {
+            id: split_id,
+            directory: checkout.clone(),
+            direction: SplitDirection::Down,
+            ratio: 0.65,
+        });
         session.active_tab = Some(first);
         state.save(data.path())?;
 
@@ -324,6 +353,12 @@ mod tests {
                 checkout: Some(checkout),
             }
         );
+        let split = session.tabs[0].split.as_ref().expect("persisted split");
+        assert_eq!(split.id, split_id);
+        assert_eq!(split.direction, SplitDirection::Down);
+        assert_eq!(split.ratio, 0.65);
+        assert_eq!(split.directory, data.path().join("feature checkout"));
+        assert!(session.tabs[1].split.is_none());
         Ok(())
     }
 

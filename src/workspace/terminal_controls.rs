@@ -123,48 +123,105 @@ impl Workspace {
         if self.archive_busy {
             return;
         }
-        let mut command = self.shell_command().1;
-        let mut guard = None;
-        if let Some(path) = self.layout.selected_checkout.as_ref()
-            && let Some(project) = self
-                .projects
-                .iter()
-                .find(|p| Some(p.id) == self.selected_project)
-        {
-            let checkout = crate::platform::data_dir().and_then(|data| {
-                let guard = project.session_guard(&data)?;
-                Ok((project.resolve_directory(path)?, guard))
+        let scope = self.split_project(&tab);
+        let saved = scope
+            .and_then(|_| self.layout.selected_checkout.clone())
+            .map(|directory| crate::project_sessions::ProjectSplit {
+                id: Uuid::new_v4(),
+                directory,
+                direction,
+                ratio: 0.5,
             });
-            match checkout {
-                Ok((path, activity)) => {
-                    command = command.cwd(crate::platform::terminal_directory(&path));
-                    guard = Some(activity);
-                }
-                Err(error) => {
-                    self.set_io_error(error);
-                    cx.notify();
-                    return;
-                }
+        let view = match self.install_split(tab.clone(), scope.zip(saved.as_ref()), direction, cx) {
+            Ok(view) => view,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
             }
+        };
+        if let Some(saved) = saved
+            && let Some(descriptor) = self.split_descriptor(&tab)
+        {
+            descriptor.split = Some(saved);
+            self.queue_navigation_save(true, cx);
         }
-        match terminal(None, command, self.terminal_view_style(cx), None, cx) {
-            Ok(view) => {
-                view.focus_handle(cx).focus(window, cx);
-                self.split_terminals.push(TerminalSplit {
-                    owner: tab,
-                    view,
-                    direction,
-                    ratio: 0.5,
-                    expanded: None,
-                    _guard: guard,
-                });
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error),
-        }
+        view.focus_handle(cx).focus(window, cx);
+        self.error = None;
         cx.notify();
     }
 
+    fn split_project(&self, tab: &Tab) -> Option<Uuid> {
+        match tab {
+            Tab::ProjectChat { project, .. } => Some(*project),
+            Tab::Terminal(id) => Some(self.terminal_checkout_guards.get(id)?.project),
+        }
+    }
+
+    fn split_descriptor(&mut self, tab: &Tab) -> Option<&mut crate::project_sessions::ProjectTab> {
+        let project = self.split_project(tab)?;
+        self.project_sessions
+            .as_mut()?
+            .projects
+            .get_mut(&project)?
+            .tabs
+            .iter_mut()
+            .find(|record| match tab {
+                Tab::ProjectChat { chat, .. } => matches!(record.content,
+                    crate::project_sessions::ProjectTabContent::Chat { chat: id } if id == *chat),
+                Tab::Terminal(id) => record.id == *id,
+            })
+    }
+
+    pub(super) fn install_split(
+        &mut self,
+        tab: Tab,
+        hosted: Option<(Uuid, &crate::project_sessions::ProjectSplit)>,
+        direction: SplitDirection,
+        cx: &mut Context<Self>,
+    ) -> Result<Entity<Terminal>, UiError> {
+        let mut command = self.shell_command().1;
+        if let Some((_, saved)) = hosted {
+            command = command.cwd(crate::platform::terminal_directory(&saved.directory));
+        }
+        let view = terminal(
+            hosted.map(|(project, saved)| (project, saved.id)),
+            command,
+            self.terminal_view_style(cx),
+            None,
+            cx,
+        )?;
+        self.split_terminals.push(TerminalSplit {
+            owner: tab,
+            view: view.clone(),
+            direction,
+            ratio: hosted.map_or(0.5, |(_, saved)| saved.ratio.clamp(0.23, 0.77)),
+            expanded: None,
+            hosted: hosted.map(|(project, saved)| (project, saved.id)),
+        });
+        Ok(view)
+    }
+
+    pub(crate) fn set_split_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.clone() else {
+            return;
+        };
+        if let Some(split) = self
+            .split_terminals
+            .iter_mut()
+            .find(|split| split.owner == tab)
+        {
+            split.ratio = ratio;
+        }
+        if let Some(saved) = self
+            .split_descriptor(&tab)
+            .and_then(|descriptor| descriptor.split.as_mut())
+        {
+            saved.ratio = ratio;
+            self.queue_navigation_save(true, cx);
+        }
+        cx.notify();
+    }
     pub(crate) fn main_terminal(&self, tab: &Tab) -> Option<&Entity<Terminal>> {
         match tab {
             Tab::ProjectChat { chat, .. } => match self.project_agents.get(chat) {
@@ -292,7 +349,12 @@ impl Workspace {
             .iter()
             .position(|split| split.owner == tab)
         {
-            self.split_terminals.remove(index);
+            let split = self.split_terminals.remove(index);
+            let _ = split.view.read(cx).terminal().terminate();
+            if let Some(descriptor) = self.split_descriptor(&tab) {
+                descriptor.split = None;
+                self.queue_navigation_save(true, cx);
+            }
             self.activate(tab, window, cx);
         }
     }
