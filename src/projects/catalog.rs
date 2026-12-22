@@ -16,7 +16,7 @@ pub(crate) fn import_checkout_in(data: &Path, id: Uuid, path: &Path) -> io::Resu
             .find(|project| project.id == id)
             .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "projectUnavailable"))?;
         let selected = Repository::discover(path)?;
-        if selected.common_dir != project.common_dir {
+        if Some(&selected.common_dir) != project.common_dir.as_ref() {
             return Err(crate::i18n::io_message(
                 io::ErrorKind::Other,
                 "worktreeOtherRepository",
@@ -150,6 +150,70 @@ pub(crate) fn register(path: &Path) -> io::Result<Project> {
     register_in(&crate::platform::data_dir()?, path)
 }
 
+pub(crate) fn register_folder(path: &Path) -> io::Result<Project> {
+    register_folder_in(&crate::platform::data_dir()?, path)
+}
+
+fn register_folder_in(directory: &Path, path: &Path) -> io::Result<Project> {
+    ProjectOperation::run("project.register_folder", None, None, |op| {
+        let path = super::canonical_directory(path)?;
+        fs::read_dir(&path)?;
+        // Git is optional for a folder. In particular, opening it never writes
+        // repository metadata or replaces the requested directory with a parent.
+        let git = Repository::discover(&path).ok();
+        crate::platform::create_data_dir(directory)?;
+        let _lock = lock_file(&directory.join("projects.lock"))?;
+        let mut catalog = load(directory)?;
+        if let Some(project) = catalog
+            .projects
+            .iter_mut()
+            .find(|p| p.primary_checkout == path)
+        {
+            op.project = Some(project.id);
+            let mut changed = project.hidden;
+            project.hidden = false;
+            if project.folder_backed {
+                let common = git.as_ref().map(|repo| repo.common_dir.clone());
+                let id = git
+                    .as_ref()
+                    .and_then(|repo| repository_id(repo).ok().flatten());
+                changed |= project.common_dir != common || project.repository_id != id;
+                project.common_dir = common;
+                project.repository_id = id;
+            }
+            let project = project.clone();
+            if changed {
+                save(directory, &catalog)?;
+            }
+            return Ok(project);
+        }
+        let project = Project {
+            id: Uuid::new_v4(),
+            name: path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
+            primary_checkout: path,
+            repository_id: git
+                .as_ref()
+                .and_then(|repo| repository_id(repo).ok().flatten()),
+            common_dir: git.map(|repo| repo.common_dir),
+            folder_backed: true,
+            previous_primary_checkouts: Vec::new(),
+            hidden: false,
+            identity: Default::default(),
+            imported_checkouts: Vec::new(),
+            preferences: ProjectPreferences::default(),
+        };
+        op.project = Some(project.id);
+        op.stage("persist");
+        catalog.projects.push(project.clone());
+        save(directory, &catalog)?;
+        Ok(project)
+    })
+}
+
 pub(crate) fn clone_project(
     source: &str,
     parent: &Path,
@@ -258,11 +322,10 @@ pub(crate) fn register_in(directory: &Path, path: &Path) -> io::Result<Project> 
         crate::platform::create_data_dir(directory)?;
         let _lock = lock_file(&directory.join("projects.lock"))?;
         let mut catalog = load(directory)?;
-        if let Some(project) = catalog
-            .projects
-            .iter_mut()
-            .find(|project| project.common_dir == repo.common_dir)
-        {
+        if let Some(project) = catalog.projects.iter_mut().find(|project| {
+            project.common_dir.as_ref() == Some(&repo.common_dir)
+                && (!project.folder_backed || project.primary_checkout == primary_checkout)
+        }) {
             if project.repository_id.is_some() && repository_id(&repo)? != project.repository_id {
                 return Err(crate::i18n::io_message(
                     io::ErrorKind::Other,
@@ -291,7 +354,8 @@ pub(crate) fn register_in(directory: &Path, path: &Path) -> io::Result<Project> 
                 .to_string_lossy()
                 .into_owned(),
             primary_checkout,
-            common_dir: repo.common_dir,
+            common_dir: Some(repo.common_dir),
+            folder_backed: false,
             repository_id,
             previous_primary_checkouts: Vec::new(),
             hidden: false,
@@ -311,6 +375,68 @@ pub(crate) fn register_in(directory: &Path, path: &Path) -> io::Result<Project> 
 mod identity_tests {
     use super::*;
     use crate::project_identity::{Change, ProjectIcon, photo_path_in};
+
+    #[test]
+    fn plain_folder_is_persisted_and_keeps_its_id_on_reopen() -> io::Result<()> {
+        let data = tempfile::tempdir()?;
+        let fixture = tempfile::tempdir()?;
+        let folder = fixture.path().join("pasta com acentos – ação");
+        fs::create_dir(&folder)?;
+        let first = register_folder_in(data.path(), &folder)?;
+        assert!(!first.has_git());
+        assert!(first.folder_backed);
+        assert_eq!(first.primary_checkout, folder.canonicalize()?);
+        assert_eq!(
+            first.resolve_directory(&first.primary_checkout)?,
+            first.primary_checkout
+        );
+        assert!(first.resolve_checkout(&first.primary_checkout).is_err());
+        assert!(first.managed_checkouts(data.path())?.is_empty());
+        assert!(!folder.join(".git").exists());
+        hide_in(data.path(), first.id)?;
+        let reopened = register_folder_in(data.path(), &folder)?;
+        assert_eq!(first.id, reopened.id);
+        assert_eq!(list_in(data.path())?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn git_subfolder_keeps_its_exact_working_directory() -> io::Result<()> {
+        let data = tempfile::tempdir()?;
+        let repository = tempfile::tempdir()?;
+        crate::git::run(repository.path(), &["init", "-q"])?;
+        let folder = repository.path().join("frontend");
+        fs::create_dir(&folder)?;
+        let project = register_folder_in(data.path(), &folder)?;
+        assert!(project.has_git());
+        assert_eq!(
+            project.resolve_directory(&project.primary_checkout)?,
+            folder.canonicalize()?
+        );
+        assert_eq!(
+            project.resolve_checkout(&project.primary_checkout)?,
+            repository.path().canonicalize()?
+        );
+        assert!(
+            !repository
+                .path()
+                .join(".git/angelos-repository-id")
+                .exists()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn git_registration_reuses_a_project_added_at_the_repository_root() -> io::Result<()> {
+        let data = tempfile::tempdir()?;
+        let repository = tempfile::tempdir()?;
+        crate::git::run(repository.path(), &["init", "-q"])?;
+        let folder = register_folder_in(data.path(), repository.path())?;
+        let git = register_in(data.path(), repository.path())?;
+        assert_eq!(folder.id, git.id);
+        assert_eq!(list_in(data.path())?.len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn project_identity_keeps_checkout_and_survives_visibility_changes() -> io::Result<()> {

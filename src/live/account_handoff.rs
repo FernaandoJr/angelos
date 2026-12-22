@@ -25,7 +25,7 @@ impl AccountContinuation {
         self,
         project: Uuid,
         chat: Uuid,
-        worktree: Uuid,
+        worktree: Option<Uuid>,
         account: crate::accounts::AccountId,
     ) -> io::Result<Option<String>> {
         if self.endpoint.workspace_session != Some(chat) {

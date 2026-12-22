@@ -31,6 +31,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !project.has_git() {
+            return;
+        }
         self.git_panel.open = true;
         if self
             .git_panel
@@ -93,6 +96,9 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if !project.has_git() {
+            return;
+        }
         let request = Uuid::new_v4();
         let mutating = action.is_some();
         let committing = matches!(action, Some(crate::git::ChangeAction::Commit(_)));

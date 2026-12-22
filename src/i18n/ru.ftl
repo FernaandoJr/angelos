@@ -788,3 +788,6 @@ terminalColorSettingsHelp = Настройте текст, вторичный т
 terminalDimColor = Вторичный текст
 terminalSelectionText = Выделенный текст
 terminalCursorText = Текст под курсором
+
+addLocalFolder = Добавить локальную папку
+selectProjectFolder = Выбрать папку проекта

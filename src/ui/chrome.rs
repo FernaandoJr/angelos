@@ -100,7 +100,9 @@ impl Workspace {
                         })
                         .child(self.tab_bar(window, cx))
                         .child(div().w(crate::theme::ui_rem(32.)).h_full().flex_shrink_0())
-                        .child(div().flex_shrink_0().occlude().child(self.git_toggle(cx)))
+                        .when(self.selected_project_has_git(), |bar| {
+                            bar.child(div().flex_shrink_0().occlude().child(self.git_toggle(cx)))
+                        })
                     })
                     .when(crate::preview::data().is_some(), |bar| {
                         bar.child(

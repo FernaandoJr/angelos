@@ -102,7 +102,7 @@ fn capture(
     let destination = capture_project_target(&account, *chat)?;
     let mut route = ProjectRoute::checked(
         data,
-        (*project, *chat, *worktree),
+        (*project, *chat, Some(*worktree)),
         &account,
         &path,
         destination.as_ref(),

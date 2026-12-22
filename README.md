@@ -21,7 +21,7 @@ Get the packages and `SHA256SUMS.txt` from the [latest GitHub release](https://g
 
 1. Install a supported provider’s CLI and make it available on your PATH. For supported installations, you can start the installer from **Settings → Providers**.
 2. In **Settings → Providers**, add a named profile and complete the provider’s browser sign-in where offered. For OpenCode, use its native `/connect` flow.
-3. Use **+** in the sidebar to add a Git repository. Select its existing checkout or create a worktree for a separate branch.
+3. Use **+** in the sidebar to add any local folder. Chats and terminals can use the selected directory directly. Git projects also support source control and worktrees.
 4. Open an agent tab using the profile you added. Pick your model in the provider terminal and start a conversation.
 
 ### Try agent-to-agent delegation

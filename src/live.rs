@@ -139,16 +139,17 @@ struct Endpoint {
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct CheckoutIdentity {
     root: PathBuf,
-    git_dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    git_dir: Option<PathBuf>,
 }
 
 impl CheckoutIdentity {
     pub(crate) fn capture(path: &Path) -> io::Result<Self> {
-        let repo = crate::git::Repository::discover(path)?;
-        Ok(Self {
-            root: repo.root,
-            git_dir: repo.git_dir,
-        })
+        let root = crate::projects::canonical_directory(path)?;
+        let git_dir = crate::git::Repository::discover(&root)
+            .ok()
+            .map(|repo| repo.git_dir);
+        Ok(Self { root, git_dir })
     }
 
     pub(crate) fn validate(&self) -> io::Result<()> {

@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::{argument, optional_uuid, wait_for_project_chat};
 use crate::{
-    delegations::{ProjectRoute, capture_project_target, project_checkout},
+    delegations::{ProjectRoute, capture_project_target, project_directory},
     provider::{Capability, DelegationTarget},
 };
 
@@ -192,18 +192,14 @@ pub(super) fn resolve_destination(
                 .and_then(|session| session.chats().get(&id))
                 .filter(|binding| binding.enabled && binding.account == account.id)
                 .ok_or_else(|| io::Error::other("The destination project chat changed."))?;
+            if binding.worktree.is_none() && !project.folder_backed {
+                return Ok(None);
+            }
+            let path = project_directory(&project, &data, binding.worktree)?;
             Ok::<_, io::Error>(
-                binding
-                    .worktree
-                    .map(|worktree| {
-                        project_checkout(&project, &data, worktree).map(|path| (worktree, path))
-                    })
-                    .transpose()?
-                    .and_then(|(worktree, path)| {
-                        capture_project_target(account, id)
-                            .ok()
-                            .map(|target| (worktree, path, target))
-                    }),
+                capture_project_target(account, id)
+                    .ok()
+                    .map(|target| (binding.worktree, path, target)),
             )
         };
         let (worktree, path, target) = if request.open_if_closed {
@@ -224,10 +220,8 @@ pub(super) fn resolve_destination(
                 }
             }
         } else {
-            let worktree = chat
-                .worktree
-                .ok_or_else(|| io::Error::other("Open the destination project chat first."))?;
-            let path = project_checkout(&project, &data, worktree)?;
+            let worktree = chat.worktree;
+            let path = project_directory(&project, &data, worktree)?;
             (worktree, path, capture_project_target(account, id)?)
         };
         let route = ProjectRoute::checked(
