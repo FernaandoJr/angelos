@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Allow Codex rotation back to a profile with an older copy of the same conversation. Keep the current session open when a destination has conflicting history.
+
 - Add any local folder as a project. Open chats and terminals in the selected directory and show source control only when Git is available.
 
 ## v0.14.1

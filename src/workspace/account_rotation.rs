@@ -105,46 +105,53 @@ impl Workspace {
         let now = usage::now();
         let mut statuses = Vec::new();
         for (project, chat, account) in self.rotation_chats(profile) {
-            let status = (|| {
-                if !policy.enabled || self.agent(&account)?.provider != ProviderId::CODEX {
-                    return Some("disabled");
-                }
-                if self.archive_busy || self.codex_sign_ins.contains_key(&account) {
-                    return Some("waiting_for_session");
-                }
-                let live = match self.project_agents.get(&chat) {
-                    Some(AgentState::Starting { .. }) => return Some("switch_pending"),
-                    Some(AgentState::Ready { live, .. }) => live,
-                    _ => return Some("session_unavailable"),
-                };
-                let working = live.turn_status() == live::TurnStatus::Working;
-                let Some(limits) = self
-                    .usage
-                    .get(&account)
-                    .and_then(|usage| usage.limits.as_ref())
-                else {
-                    return Some("quota_unavailable");
-                };
-                if limits.observed_at == 0 || limits.stale(now) {
-                    return Some("quota_unavailable");
-                }
-                if !policy.triggered(limits, now) {
-                    self.rotation_attempts.remove(&chat);
-                    return Some("below_threshold");
-                }
-                if working {
-                    return Some("waiting_for_turn");
-                }
-                let failure = live.take_quota_failure().or_else(|| live.quota_witness())?;
-                // The first completed turn can make a previously unsaved thread eligible.
-                let attempt = (account, limits.observed_at, failure.completed_turn);
-                if self.rotation_attempts.get(&chat) == Some(&attempt) {
-                    return Some("already_evaluated");
-                }
-                self.rotation_attempts.insert(chat, attempt);
-                Some(self.begin_quota_rotation(project, chat, failure, window, cx))
-            })()
-            .unwrap_or("session_unavailable");
+            let status =
+                (|| {
+                    if !policy.enabled || self.agent(&account)?.provider != ProviderId::CODEX {
+                        return Some("disabled");
+                    }
+                    if self.archive_busy || self.codex_sign_ins.contains_key(&account) {
+                        return Some("waiting_for_session");
+                    }
+                    let live = match self.project_agents.get(&chat) {
+                        Some(AgentState::Starting { .. }) => return Some("switch_pending"),
+                        Some(AgentState::Ready { live, .. }) => live,
+                        _ => return Some("session_unavailable"),
+                    };
+                    let working = live.turn_status() == live::TurnStatus::Working;
+                    let Some(limits) = self
+                        .usage
+                        .get(&account)
+                        .and_then(|usage| usage.limits.as_ref())
+                    else {
+                        return Some("quota_unavailable");
+                    };
+                    if limits.observed_at == 0 || limits.stale(now) {
+                        return Some("quota_unavailable");
+                    }
+                    if !policy.triggered(limits, now) {
+                        self.rotation_attempts.remove(&chat);
+                        return Some("below_threshold");
+                    }
+                    if working {
+                        return Some("waiting_for_turn");
+                    }
+                    let failure = live.take_quota_failure().or_else(|| live.quota_witness())?;
+                    // The first completed turn can make a previously unsaved thread eligible.
+                    let attempt = (account, Some(limits.observed_at), failure.completed_turn);
+                    if self.rotation_attempts.get(&chat).is_some_and(
+                        |(profile, observation, turn)| {
+                            profile == &attempt.0
+                                && *turn == attempt.2
+                                && observation.is_none_or(|observed| Some(observed) == attempt.1)
+                        },
+                    ) {
+                        return Some("already_evaluated");
+                    }
+                    self.rotation_attempts.insert(chat, attempt);
+                    Some(self.begin_quota_rotation(project, chat, failure, window, cx))
+                })()
+                .unwrap_or("session_unavailable");
             statuses.push(json!({"project_id": project, "chat_id": chat, "status": status}));
         }
         statuses

@@ -278,12 +278,39 @@ impl LiveSession {
         let path = saved_handoff_rollout(source, path, thread)?;
         let unfinished = self.relay_state.unfinished_work.load(Ordering::Acquire)
             || has_active_goal(&mut rpc, thread);
-        // Fence both the terminal relay and captured MCP destinations before stopping the writer.
+        // Hold both session locks while checking and updating the saved history.
+        // A conflicting destination must leave the source live for the next candidate.
+        let chat = self.endpoint.workspace_session;
+        let destination_lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(session_lock_path(destination, chat))?;
+        destination_lock.try_lock().map_err(io::Error::from)?;
+        if read_thread_id(&checkpoint_path(destination, chat))?.is_some_and(|saved| saved != thread)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Destination is bound to a different conversation",
+            ));
+        }
+        let saved_size = fs::metadata(&path)?.len();
+        copy_account_rollout(source, destination, &path)?;
+        rpc.deadline = Instant::now() + Duration::from_secs(2);
+        if self.relay_state.completed_turn.load(Ordering::Acquire) != failure.completed_turn
+            || fs::metadata(&path)?.len() != saved_size
+            || thread_is_active(&mut rpc, thread)?
+        {
+            return Err(fallback_unavailable());
+        }
+
         self.stop_forwarding()?;
         self.server.kill()?;
         self.server.wait()?;
+        if fs::metadata(&path)?.len() != saved_size {
+            copy_account_rollout(source, destination, &path)?;
+        }
         drop(binding);
-        copy_account_rollout(source, destination, &path)?;
         Ok(AccountHandoff {
             identity: destination_identity.email,
             unfinished,
@@ -453,6 +480,39 @@ fn account_fallback_copies_one_rollout_and_refuses_to_overwrite_history() -> io:
     Ok(())
 }
 
+#[test]
+fn account_handoff_updates_only_an_older_copy_when_returning_to_a_profile() -> io::Result<()> {
+    let homes = tempfile::tempdir()?;
+    let first = homes.path().join("first");
+    let second = homes.path().join("second");
+    let relative = Path::new("sessions/rollout.jsonl");
+    let first_rollout = first.join(relative);
+    let second_rollout = second.join(relative);
+    fs::create_dir_all(first_rollout.parent().unwrap())?;
+    fs::create_dir(&second)?;
+    fs::write(&first_rollout, "first turn\n")?;
+    copy_account_rollout(&first, &second, &first_rollout)?;
+
+    let updated = "first turn\nsecond turn\n";
+    fs::write(&second_rollout, updated)?;
+    copy_account_rollout(&second, &first, &second_rollout)?;
+    assert_eq!(fs::read_to_string(&first_rollout)?, updated);
+    assert_eq!(fs::read_to_string(&second_rollout)?, updated);
+
+    fs::write(&first_rollout, format!("{updated}newer turn\n"))?;
+    assert_eq!(
+        copy_account_rollout(&second, &first, &second_rollout)
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        fs::read_to_string(&first_rollout)?,
+        format!("{updated}newer turn\n")
+    );
+    Ok(())
+}
+
 fn copy_account_rollout(source: &Path, destination: &Path, rollout: &Path) -> io::Result<()> {
     let sessions = source.join("sessions").canonicalize()?;
     let rollout = rollout.canonicalize()?;
@@ -472,40 +532,75 @@ fn copy_account_rollout(source: &Path, destination: &Path, rollout: &Path) -> io
             return Err(io::ErrorKind::PermissionDenied.into());
         }
     }
-    match fs::symlink_metadata(&target) {
-        Ok(metadata) => return verify_existing_rollout(&rollout, &target, metadata),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
     let mut source = fs::File::open(rollout)?;
+    let replace = match fs::symlink_metadata(&target) {
+        Ok(metadata) => match compare_rollout(&mut source, &target, &metadata)? {
+            RolloutMatch::Identical => return Ok(()),
+            RolloutMatch::OlderPrefix => true,
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
     let mut copy = tempfile::NamedTempFile::new_in(parent)?;
     io::copy(&mut source, copy.as_file_mut())?;
     copy.as_file().sync_all()?;
-    if let Err(error) = copy.persist_noclobber(&target) {
-        if error.error.kind() != io::ErrorKind::AlreadyExists {
-            return Err(error.error);
-        }
-        verify_existing_rollout(error.file.path(), &target, fs::symlink_metadata(&target)?)?;
+    if replace {
+        // Recheck against the staged bytes immediately before replacing the destination.
+        let mut staged = copy.reopen()?;
+        match compare_rollout(&mut staged, &target, &fs::symlink_metadata(&target)?)? {
+            RolloutMatch::Identical => return Ok(()),
+            RolloutMatch::OlderPrefix => copy.persist(&target)?,
+        };
+    } else {
+        copy.persist_noclobber(&target)?;
     }
     Ok(())
 }
 
-fn verify_existing_rollout(source: &Path, target: &Path, metadata: fs::Metadata) -> io::Result<()> {
-    use sha2::{Digest, Sha256};
+enum RolloutMatch {
+    Identical,
+    OlderPrefix,
+}
 
-    let hash = |path: &Path| -> io::Result<_> {
-        let mut digest = Sha256::new();
-        io::copy(&mut fs::File::open(path)?, &mut digest)?;
-        Ok(digest.finalize())
-    };
-    if metadata.is_file()
-        && metadata.len() == source.metadata()?.len()
-        && hash(source)? == hash(target)?
-    {
-        Ok(())
-    } else {
-        Err(io::ErrorKind::AlreadyExists.into())
+fn compare_rollout(
+    source: &mut fs::File,
+    target: &Path,
+    metadata: &fs::Metadata,
+) -> io::Result<RolloutMatch> {
+    use std::io::{Read, Seek};
+
+    fn conflict() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "Destination conversation history diverged",
+        )
     }
+
+    let source_len = source.metadata()?.len();
+    if !metadata.is_file() || metadata.len() > source_len {
+        return Err(conflict());
+    }
+    let mut prefix = [0; 8192];
+    let mut target = io::BufReader::with_capacity(prefix.len(), fs::File::open(target)?);
+    loop {
+        let chunk = target.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        let bytes = &mut prefix[..chunk.len()];
+        source.read_exact(bytes)?;
+        if bytes != chunk {
+            return Err(conflict());
+        }
+        let len = chunk.len();
+        target.consume(len);
+    }
+    source.rewind()?;
+    Ok(if metadata.len() == source_len {
+        RolloutMatch::Identical
+    } else {
+        RolloutMatch::OlderPrefix
+    })
 }
 
 fn browser_login_url(result: &Value) -> Option<&str> {
