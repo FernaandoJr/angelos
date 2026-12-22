@@ -81,9 +81,10 @@ fn prompt_border_accepts_only_eight_or_more_contiguous_rule_cells() {
 
 #[test]
 fn a_one_cell_glyph_keeps_its_font_size() {
-    assert_eq!(glyph_fit_scale(8.5, 8.5), None);
-    assert_eq!(glyph_fit_scale(8.51, 8.5), None);
-    assert_eq!(glyph_fit_scale(10., 8.5), Some(0.8));
+    assert_eq!(glyph_fit_scale(8.5, 8.5, true), None);
+    assert_eq!(glyph_fit_scale(8.51, 8.5, true), None);
+    assert_eq!(glyph_fit_scale(10., 8.5, false), None);
+    assert_eq!(glyph_fit_scale(10., 8.5, true), Some(0.85));
 }
 
 fn swapping() -> TerminalPalette {
@@ -174,4 +175,32 @@ fn custom_selected_and_cursor_ink_take_precedence_over_dim() {
     let row = super::row_spans(&grid, 0, Some((1, 0)), grid.selection_range(), &style.palette, None, &style, None);
     assert_eq!((row[0].foreground, row[0].background), (0xccccdd, 0x111122));
     assert_eq!((row[1].foreground, row[1].background), (0x123456, 0xeeeeff));
+}
+
+
+#[test]
+fn accented_clusters_and_styled_links_keep_their_grid_cells() {
+    use crate::{Grid, GridSize, TerminalStyle};
+    use gpui_kit::px;
+
+    let mut grid = Grid::new(GridSize { columns: 20, rows: 5 });
+    grid.feed("Angelos \x1b[31mã\x1b[0m a\u{0303} é\r\n\x1b[4mhttps://example.com/angelo-h\x1b[0m".as_bytes());
+
+    let style = TerminalStyle::new("monospace", px(13.5));
+    let row = super::row_spans(&grid, 0, None, None, &style.palette, None, &style, None);
+    for accent in ["ã", "a\u{0303}", "é"] {
+        let span = row.iter().find(|span| span.text == accent).unwrap();
+        assert_eq!(span.cells, 1, "{accent}");
+    }
+    assert_eq!(row.iter().map(|span| span.cells).sum::<usize>(), 20);
+
+    for (column, row) in [(8, 1), (2, 2)] {
+        let link = super::super::links::link_at(&grid, column, row).unwrap();
+        let spans = super::row_spans(&grid, row, None, None, &style.palette, Some(link.columns), &style, None);
+        assert_eq!(spans.iter().map(|span| span.cells).sum::<usize>(), 20);
+        assert!(spans.iter().any(|span| span.hovered));
+    }
+    grid.start_selection(0, 1);
+    grid.update_selection(7, 2);
+    assert_eq!(grid.selection_text().as_deref(), Some("https://example.com/angelo-h"));
 }

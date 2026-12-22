@@ -308,7 +308,7 @@ dependencies = [
 
 [[package]]
 name = "angelos"
-version = "0.14.0"
+version = "0.14.1"
 dependencies = [
  "chrono",
  "dunce",
@@ -3563,6 +3563,7 @@ dependencies = [
  "raw-window-handle",
  "tempfile",
  "thiserror 2.0.21",
+ "unicode-normalization",
  "windows-sys 0.61.2",
 ]
 
