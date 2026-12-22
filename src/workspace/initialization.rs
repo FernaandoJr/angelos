@@ -394,6 +394,7 @@ impl Workspace {
                 );
             }
         }
+        self.restore_standalone_terminals(cx);
         if !self
             .active
             .as_ref()

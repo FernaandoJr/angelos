@@ -2,11 +2,24 @@ use super::*;
 
 #[test]
 fn project_pty_retains_its_process_and_output_between_clients() -> io::Result<()> {
+    exercise_pty_reconnect(true)
+}
+
+#[test]
+fn standalone_pty_retains_its_process_and_output_between_clients() -> io::Result<()> {
+    exercise_pty_reconnect(false)
+}
+
+fn exercise_pty_reconnect(project_scoped: bool) -> io::Result<()> {
     let data = tempfile::tempdir()?;
     let folder = tempfile::tempdir()?;
     let directory = folder.path().canonicalize()?;
-    crate::git::run(&directory, &["init", "-q"])?;
-    let project = crate::projects::register_in(data.path(), &directory)?;
+    let project_id = if project_scoped {
+        crate::git::run(&directory, &["init", "-q"])?;
+        Some(crate::projects::register_in(data.path(), &directory)?.id)
+    } else {
+        None
+    };
     let working_directory = crate::platform::terminal_directory(&directory)
         .display()
         .to_string();
@@ -21,7 +34,7 @@ fn project_pty_retains_its_process_and_output_between_clients() -> io::Result<()
     let descriptor = SessionDescriptor {
         session_id,
         profile_id: "desktop".into(),
-        project_id: Some(project.id),
+        project_id,
         chat_id: None,
         working_directory: working_directory.clone(),
         shell: shell.into(),
@@ -78,7 +91,7 @@ fn project_pty_retains_its_process_and_output_between_clients() -> io::Result<()
         &first,
         Request::CreateSession {
             descriptor: descriptor.clone(),
-            command: command.clone(),
+            command,
         },
     )?;
     assert!(matches!(
@@ -147,17 +160,20 @@ fn project_pty_retains_its_process_and_output_between_clients() -> io::Result<()
         .join()
         .map_err(|_| io::Error::other("terminal client panicked"))?;
     let (second, mut second_output) = connect()?;
-    request(
-        &second,
-        Request::CreateSession {
-            descriptor,
-            command,
-        },
-    )?;
-    assert!(matches!(
-        read_event(&mut second_output)?,
-        Event::SessionCreated { .. }
-    ));
+    request(&second, Request::ListSessions)?;
+    let Event::Sessions { sessions: listed } = read_event(&mut second_output)? else {
+        return Err(io::Error::other("missing terminal catalog after reconnect"));
+    };
+    assert!(
+        listed
+            .iter()
+            .any(|saved| matches_terminal(saved, &descriptor))
+    );
+    let other = SessionDescriptor {
+        project_id: Some(Uuid::new_v4()),
+        ..descriptor
+    };
+    assert!(!listed.iter().any(|saved| matches_terminal(saved, &other)));
     request(&second, Request::AttachSession { session_id })?;
     let Event::Replay { chunks } = read_event(&mut second_output)? else {
         return Err(io::Error::other("missing replay after reconnect"));

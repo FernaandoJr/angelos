@@ -18,6 +18,8 @@ use crate::accounts::AccountId;
 pub(crate) struct ProjectSessions {
     pub selected_project: Option<Uuid>,
     pub projects: BTreeMap<Uuid, ProjectSession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standalone: Vec<StandaloneTerminal>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -39,6 +41,16 @@ pub(crate) struct ProjectChat {
 pub(crate) struct ProjectTab {
     pub id: Uuid,
     pub content: ProjectTabContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<ProjectSplit>,
+    #[serde(default)]
+    pub terminal_hosted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct StandaloneTerminal {
+    pub id: Uuid,
+    pub directory: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<ProjectSplit>,
 }
@@ -166,6 +178,7 @@ impl ProjectSession {
             id,
             content: ProjectTabContent::Terminal { worktree, checkout },
             split: None,
+            terminal_hosted: true,
         });
     }
 
@@ -175,6 +188,7 @@ impl ProjectSession {
             id,
             content,
             split: None,
+            terminal_hosted: false,
         });
         self.active_tab = Some(id);
         id
@@ -337,6 +351,12 @@ mod tests {
             ratio: 0.65,
         });
         session.active_tab = Some(first);
+        let standalone = Uuid::new_v4();
+        state.standalone.push(StandaloneTerminal {
+            id: standalone,
+            directory: checkout.clone(),
+            split: None,
+        });
         state.save(data.path())?;
 
         let restored = ProjectSessions::load(data.path())?;
@@ -359,6 +379,9 @@ mod tests {
         assert_eq!(split.ratio, 0.65);
         assert_eq!(split.directory, data.path().join("feature checkout"));
         assert!(session.tabs[1].split.is_none());
+        assert!(session.tabs[0].terminal_hosted);
+        assert_eq!(restored.standalone[0].id, standalone);
+        assert_eq!(restored.standalone[0].directory, split.directory);
         Ok(())
     }
 

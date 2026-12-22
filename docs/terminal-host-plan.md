@@ -234,14 +234,22 @@ Terminals created by a pre-host version cannot be safely adopted after that proc
 - [x] Hold the project activity lock for the lifetime of the hosted session.
 - [x] Capture startup output before the desktop attaches and bound live delivery.
 - [x] Release the input lease on detach. Close a tab by terminating its hosted PTY.
-- [ ] Restore standalone shell tabs and split panes with their layout.
+- [x] Save standalone shells, project shells, and split panes with their layout.
+- [ ] Qualify the visual restore of all tab types through a desktop restart.
 - [ ] Surface all attach, loss, and recovery states and allow an explicit new shell.
-- [ ] Add a host shutdown action and clean up unused executable copies.
+- [x] Add a confirmed host shutdown action and clean up unused executable copies.
 - [ ] Move provider runtime ownership and verify profile, project, chat, and thread identity.
 - [ ] Add update preflight for registered host sessions, legacy terminals, and provider sessions.
 - [ ] Replace a desktop build while a long-lived command is active and reattach to the same process.
 - [ ] Verify the final Windows and Linux CI jobs, cross-user access rules, and manual input matrix.
 - [ ] Record representative performance measurements.
+
+The installer preflight checks the IDs of attached hosted terminals. It saves
+navigation before starting the helper and retains the staged update when the
+preflight fails. When an update would close local terminals or provider
+sessions, the desktop asks for confirmation. A saved hosted terminal attaches
+to an existing session. Its restoration path does not launch a replacement if
+the host no longer has the session.
 
 ## Provider ownership audit
 

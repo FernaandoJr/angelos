@@ -17,6 +17,43 @@ fn adjusted_zoom(current: u16, step: i8) -> u16 {
 }
 
 impl Workspace {
+    pub(crate) fn confirm_terminal_host_stop(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.installing_update() {
+            return;
+        }
+        let language = crate::i18n::Language::resolve(self.layout.language);
+        let title = crate::i18n::message!(language, "stopBackgroundTerminals");
+        let detail = crate::i18n::message!(language, "confirmStopBackgroundTerminals");
+        let cancel = crate::i18n::message!(language, "cancel");
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &title,
+            Some(&detail),
+            &[title.as_str(), cancel.as_str()],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let result = cx
+                    .background_spawn(async { crate::terminal_host::stop_host() })
+                    .await;
+                if let Err(error) = result
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    let _ = this.update_in(cx, |this, _, cx| {
+                        this.set_io_error(error);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn bind_zoom_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for surface in [ZoomSurface::Interface, ZoomSurface::Terminal] {
             let input = self.zoom_input(surface).clone();
@@ -61,7 +98,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.archive_busy {
+        if self.archive_busy || self.installing_update() {
             return;
         }
         let id = Uuid::new_v4();
@@ -74,18 +111,12 @@ impl Workspace {
         id: Uuid,
         name: TerminalTitle,
         command: PtyCommand,
-        project: Option<Uuid>,
+        hosted: Option<crate::terminal_host::Launch>,
         cx: &mut Context<Self>,
     ) {
-        let view = terminal(
-            project.map(|project| (project, id)),
-            command,
-            self.terminal_view_style(cx),
-            None,
-            cx,
-        );
+        let view = terminal(hosted, command, self.terminal_view_style(cx), None, cx);
         if let Ok(view) = &view
-            && project.is_some()
+            && hosted.is_some()
         {
             cx.subscribe(view, move |this, _, event: &TerminalEvent, cx| {
                 if let TerminalEvent::TransportFailed(error) = event
@@ -120,19 +151,36 @@ impl Workspace {
         if self.split_terminals.iter().any(|split| split.owner == tab) {
             return;
         }
-        if self.archive_busy {
+        if self.archive_busy || self.installing_update() {
             return;
         }
-        let scope = self.split_project(&tab);
-        let saved = scope
-            .and_then(|_| self.layout.selected_checkout.clone())
-            .map(|directory| crate::project_sessions::ProjectSplit {
-                id: Uuid::new_v4(),
-                directory,
-                direction,
-                ratio: 0.5,
-            });
-        let view = match self.install_split(tab.clone(), scope.zip(saved.as_ref()), direction, cx) {
+        let project = self.split_project(&tab);
+        let directory = if project.is_some() {
+            self.layout.selected_checkout.clone()
+        } else if let Tab::Terminal(id) = tab {
+            self.project_sessions.as_ref().and_then(|state| {
+                state
+                    .standalone
+                    .iter()
+                    .find(|record| record.id == id)
+                    .map(|record| record.directory.clone())
+            })
+        } else {
+            None
+        };
+        let saved = directory.map(|directory| crate::project_sessions::ProjectSplit {
+            id: Uuid::new_v4(),
+            directory,
+            direction,
+            ratio: 0.5,
+        });
+        let view = match self.install_split(
+            tab.clone(),
+            saved.as_ref().map(|saved| (project, saved)),
+            direction,
+            false,
+            cx,
+        ) {
             Ok(view) => view,
             Err(error) => {
                 self.error = Some(error);
@@ -141,9 +189,9 @@ impl Workspace {
             }
         };
         if let Some(saved) = saved
-            && let Some(descriptor) = self.split_descriptor(&tab)
+            && let Some(split) = self.saved_split(&tab)
         {
-            descriptor.split = Some(saved);
+            *split = Some(saved);
             self.queue_navigation_save(true, cx);
         }
         view.focus_handle(cx).focus(window, cx);
@@ -158,10 +206,21 @@ impl Workspace {
         }
     }
 
-    fn split_descriptor(&mut self, tab: &Tab) -> Option<&mut crate::project_sessions::ProjectTab> {
-        let project = self.split_project(tab)?;
-        self.project_sessions
-            .as_mut()?
+    fn saved_split(
+        &mut self,
+        tab: &Tab,
+    ) -> Option<&mut Option<crate::project_sessions::ProjectSplit>> {
+        let project = self.split_project(tab);
+        let sessions = self.project_sessions.as_mut()?;
+        let Some(project) = project else {
+            let Tab::Terminal(id) = tab else { return None };
+            return sessions
+                .standalone
+                .iter_mut()
+                .find(|record| record.id == *id)
+                .map(|record| &mut record.split);
+        };
+        sessions
             .projects
             .get_mut(&project)?
             .tabs
@@ -171,13 +230,15 @@ impl Workspace {
                     crate::project_sessions::ProjectTabContent::Chat { chat: id } if id == *chat),
                 Tab::Terminal(id) => record.id == *id,
             })
+            .map(|record| &mut record.split)
     }
 
     pub(super) fn install_split(
         &mut self,
         tab: Tab,
-        hosted: Option<(Uuid, &crate::project_sessions::ProjectSplit)>,
+        hosted: Option<(Option<Uuid>, &crate::project_sessions::ProjectSplit)>,
         direction: SplitDirection,
+        restore: bool,
         cx: &mut Context<Self>,
     ) -> Result<Entity<Terminal>, UiError> {
         let mut command = self.shell_command().1;
@@ -185,7 +246,11 @@ impl Workspace {
             command = command.cwd(crate::platform::terminal_directory(&saved.directory));
         }
         let view = terminal(
-            hosted.map(|(project, saved)| (project, saved.id)),
+            hosted.map(|(project, saved)| crate::terminal_host::Launch {
+                project,
+                id: saved.id,
+                restore,
+            }),
             command,
             self.terminal_view_style(cx),
             None,
@@ -213,10 +278,7 @@ impl Workspace {
         {
             split.ratio = ratio;
         }
-        if let Some(saved) = self
-            .split_descriptor(&tab)
-            .and_then(|descriptor| descriptor.split.as_mut())
-        {
+        if let Some(saved) = self.saved_split(&tab).and_then(Option::as_mut) {
             saved.ratio = ratio;
             self.queue_navigation_save(true, cx);
         }
@@ -351,8 +413,8 @@ impl Workspace {
         {
             let split = self.split_terminals.remove(index);
             let _ = split.view.read(cx).terminal().terminate();
-            if let Some(descriptor) = self.split_descriptor(&tab) {
-                descriptor.split = None;
+            if let Some(saved) = self.saved_split(&tab) {
+                *saved = None;
                 self.queue_navigation_save(true, cx);
             }
             self.activate(tab, window, cx);
@@ -539,13 +601,74 @@ impl Workspace {
                 .unwrap_or_else(|| project.primary_checkout.clone());
             self.launch_checkout_terminal(project, path, false, window, cx);
         } else {
-            let (key, command) = self.shell_command();
-            self.open_terminal(
-                TerminalTitle::Shell { key, folder: None },
-                command,
-                window,
+            if self.archive_busy || self.installing_update() {
+                return;
+            }
+            let directory = match std::env::current_dir() {
+                Ok(directory) => directory,
+                Err(error) => {
+                    self.set_io_error(error);
+                    cx.notify();
+                    return;
+                }
+            };
+            let id = Uuid::new_v4();
+            let saved = crate::project_sessions::StandaloneTerminal {
+                id,
+                directory,
+                split: None,
+            };
+            self.install_standalone(&saved, false, cx);
+            if let Some(sessions) = &mut self.project_sessions {
+                sessions.standalone.push(saved);
+                self.queue_navigation_save(true, cx);
+            }
+            self.activate(Tab::Terminal(id), window, cx);
+        }
+    }
+
+    fn install_standalone(
+        &mut self,
+        saved: &crate::project_sessions::StandaloneTerminal,
+        restore: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (key, command) = self.shell_command();
+        self.add_terminal(
+            saved.id,
+            TerminalTitle::Shell { key, folder: None },
+            command.cwd(crate::platform::terminal_directory(&saved.directory)),
+            Some(crate::terminal_host::Launch {
+                id: saved.id,
+                project: None,
+                restore,
+            }),
+            cx,
+        );
+        if let Some(split) = &saved.split
+            && let Err(error) = self.install_split(
+                Tab::Terminal(saved.id),
+                Some((None, split)),
+                split.direction,
+                restore,
                 cx,
-            );
+            )
+        {
+            self.error = Some(error);
+        }
+    }
+
+    pub(super) fn restore_standalone_terminals(&mut self, cx: &mut Context<Self>) {
+        if self.layout.start_without_unpinned_tabs {
+            return;
+        }
+        let Some(sessions) = &self.project_sessions else {
+            return;
+        };
+        for record in sessions.standalone.clone() {
+            if !self.tabs.contains(&Tab::Terminal(record.id)) {
+                self.install_standalone(&record, true, cx);
+            }
         }
     }
 

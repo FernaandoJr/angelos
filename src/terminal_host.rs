@@ -37,6 +37,13 @@ const HOST_STOPPED: u8 = 2;
 
 pub(crate) type SessionId = Uuid;
 
+#[derive(Clone, Copy)]
+pub(crate) struct Launch {
+    pub(crate) project: Option<Uuid>,
+    pub(crate) id: SessionId,
+    pub(crate) restore: bool,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct SessionDescriptor {
     pub(crate) session_id: SessionId,
@@ -148,7 +155,7 @@ struct HostSession {
     terminal: Terminal<PtyTransport>,
     replay: ReplayBuffer,
     subscriber: Option<Subscriber>,
-    _activity: crate::projects::ActivityGuard,
+    _activity: Option<crate::projects::ActivityGuard>,
 }
 
 type Sessions = Arc<Mutex<std::collections::HashMap<SessionId, HostSession>>>;
@@ -179,28 +186,30 @@ impl HostSession {
 pub(crate) struct HostTransport {
     requests: mpsc::SyncSender<Request>,
     session_id: SessionId,
-    exited: Arc<std::sync::atomic::AtomicBool>,
+    exited: Arc<AtomicBool>,
+    closing: Arc<AtomicBool>,
 }
 
 impl HostTransport {
     pub(crate) fn spawn(
-        project_id: Uuid,
-        session_id: SessionId,
+        launch: Launch,
         command: PtyCommand,
         sink: TerminalSink,
     ) -> io::Result<Self> {
-        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let exited = Arc::new(AtomicBool::new(false));
+        let closing = Arc::new(AtomicBool::new(false));
         let worker_exited = Arc::clone(&exited);
+        let worker_closing = Arc::clone(&closing);
         let (requests, pending) = mpsc::sync_channel(32);
         thread::Builder::new()
             .name("angelos-terminal-host-input".into())
             .spawn(move || {
                 if let Err(error) = Self::connect(
-                    project_id,
-                    session_id,
+                    launch,
                     &command,
                     &sink,
                     &worker_exited,
+                    &worker_closing,
                     pending,
                 ) {
                     worker_exited.store(true, std::sync::atomic::Ordering::Release);
@@ -210,23 +219,28 @@ impl HostTransport {
             })?;
         Ok(Self {
             requests,
-            session_id,
+            session_id: launch.id,
             exited,
+            closing,
         })
     }
 
     fn connect(
-        project_id: Uuid,
-        session_id: SessionId,
+        launch: Launch,
         command: &PtyCommand,
         sink: &TerminalSink,
-        exited: &Arc<std::sync::atomic::AtomicBool>,
+        exited: &Arc<AtomicBool>,
+        closing: &AtomicBool,
         pending: mpsc::Receiver<Request>,
     ) -> io::Result<()> {
         let (program, args, cwd) = command.host_components().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "terminal command is not UTF-8")
         })?;
-        let endpoint = connect_or_start_host()?;
+        let endpoint = if launch.restore {
+            read_endpoint_file()?
+        } else {
+            connect_or_start_host()?
+        };
         let working_directory = cwd.into_os_string().into_string().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -236,9 +250,9 @@ impl HostTransport {
         let stream = LocalSocketStream::connect(socket_name(&endpoint.address)?)?;
         let writer = Arc::new(Mutex::new(stream.try_clone()?));
         let descriptor = SessionDescriptor {
-            session_id,
+            session_id: launch.id,
             profile_id: "desktop".into(),
-            project_id: Some(project_id),
+            project_id: launch.project,
             chat_id: None,
             working_directory: working_directory.clone(),
             shell: program.clone(),
@@ -246,29 +260,52 @@ impl HostTransport {
             columns: sink.size().columns as u16,
             host_generation: endpoint.generation,
         };
-        send_request(
-            &writer,
-            &endpoint.capability,
-            Request::CreateSession {
-                descriptor,
-                command: CommandSpec {
-                    program,
-                    args,
-                    working_directory,
-                },
-            },
-        )?;
         let mut reader = BufReader::new(stream);
-        let created = read_event(&mut reader)?;
-        if !matches!(created, Event::SessionCreated { .. }) {
-            return Err(io::Error::other("terminal host rejected session creation"));
+        if launch.restore {
+            send_request(&writer, &endpoint.capability, Request::ListSessions)?;
+            let Event::Sessions { sessions } = read_event(&mut reader)? else {
+                return Err(io::Error::other(
+                    "terminal host did not return its session catalog",
+                ));
+            };
+            if !sessions
+                .iter()
+                .any(|saved| matches_terminal(saved, &descriptor))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "the previous terminal session is unavailable",
+                ));
+            }
+        } else {
+            send_request(
+                &writer,
+                &endpoint.capability,
+                Request::CreateSession {
+                    descriptor,
+                    command: CommandSpec {
+                        program,
+                        args,
+                        working_directory,
+                    },
+                },
+            )?;
+            match read_event(&mut reader)? {
+                Event::SessionCreated { .. } => {}
+                Event::Error { detail, .. } => return Err(io::Error::other(detail)),
+                _ => return Err(io::Error::other("terminal host rejected session creation")),
+            }
         }
         send_request(
             &writer,
             &endpoint.capability,
-            Request::AttachSession { session_id },
+            Request::AttachSession {
+                session_id: launch.id,
+            },
         )?;
         let reader_exited = Arc::clone(exited);
+        let disconnected = Arc::new(AtomicBool::new(false));
+        let reader_disconnected = Arc::clone(&disconnected);
         let sink = sink.clone();
         thread::Builder::new()
             .name("angelos-terminal-host-reader".into())
@@ -284,23 +321,54 @@ impl HostTransport {
                         Event::SessionExit { code, .. } => {
                             reader_exited.store(true, std::sync::atomic::Ordering::Release);
                             sink.exited(gpui_terminal::ExitReport::new(code));
-                            break;
+                            return;
                         }
                         Event::Error { detail, .. } => {
                             sink.input_failed(io::Error::other(detail).into());
-                            break;
+                            reader_disconnected.store(true, Ordering::Release);
+                            reader_exited.store(true, Ordering::Release);
+                            sink.exited(gpui_terminal::ExitReport::new(None));
+                            return;
                         }
                         _ => {}
                     }
                 }
                 reader_exited.store(true, std::sync::atomic::Ordering::Release);
+                reader_disconnected.store(true, Ordering::Release);
+                sink.input_failed(
+                    io::Error::new(io::ErrorKind::BrokenPipe, "terminal host disconnected").into(),
+                );
                 sink.exited(gpui_terminal::ExitReport::new(None));
             })?;
-        while let Ok(request) = pending.recv() {
-            send_request(&writer, &endpoint.capability, request)?;
+        while !closing.load(Ordering::Acquire) && !disconnected.load(Ordering::Acquire) {
+            match pending.recv_timeout(Duration::from_millis(250)) {
+                Ok(request) if !closing.load(Ordering::Acquire) => {
+                    send_request(&writer, &endpoint.capability, request)?;
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        if closing.load(Ordering::Acquire) {
+            send_request(
+                &writer,
+                &endpoint.capability,
+                Request::CloseSession {
+                    session_id: launch.id,
+                },
+            )?;
         }
         send_request(&writer, &endpoint.capability, Request::Detach)
     }
+}
+
+fn matches_terminal(saved: &SessionDescriptor, requested: &SessionDescriptor) -> bool {
+    saved.session_id == requested.session_id
+        && saved.host_generation == requested.host_generation
+        && saved.project_id == requested.project_id
+        && saved.profile_id == requested.profile_id
+        && saved.chat_id == requested.chat_id
+        && saved.working_directory == requested.working_directory
 }
 
 impl Transport for HostTransport {
@@ -337,11 +405,9 @@ impl Transport for HostTransport {
     }
 
     fn terminate(&mut self) -> gpui_terminal::Result<()> {
-        self.requests
-            .try_send(Request::CloseSession {
-                session_id: self.session_id,
-            })
-            .map_err(channel_error)?;
+        self.closing.store(true, Ordering::Release);
+        // A full queue already wakes the writer. Prioritize close over queued input.
+        let _ = self.requests.try_send(Request::Detach);
         Ok(())
     }
 }
@@ -578,11 +644,7 @@ fn handle_request(
             }
             if let Some(session) = table.get(&id) {
                 let saved = &session.descriptor;
-                if saved.project_id != descriptor.project_id
-                    || saved.profile_id != descriptor.profile_id
-                    || saved.chat_id != descriptor.chat_id
-                    || saved.working_directory != descriptor.working_directory
-                {
+                if !matches_terminal(saved, &descriptor) {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "terminal identity changed",
@@ -597,18 +659,26 @@ fn handle_request(
             if table.len() >= 32 {
                 return Err(io::Error::other("terminal host session limit reached"));
             }
-            let project = crate::projects::list_in(data)?
-                .into_iter()
-                .find(|project| Some(project.id) == descriptor.project_id)
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "terminal project unavailable")
-                })?;
-            let activity = project.session_guard(data)?;
             let directory = Path::new(&command.working_directory).canonicalize()?;
-            if project.resolve_directory(&directory)? != directory {
+            let mut activity = None;
+            if let Some(project_id) = descriptor.project_id {
+                let project = crate::projects::list_in(data)?
+                    .into_iter()
+                    .find(|project| project.id == project_id)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::NotFound, "terminal project unavailable")
+                    })?;
+                activity = Some(project.session_guard(data)?);
+                if project.resolve_directory(&directory)? != directory {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "terminal directory changed",
+                    ));
+                }
+            } else if !directory.is_dir() {
                 return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "terminal directory changed",
+                    io::ErrorKind::NotADirectory,
+                    "terminal directory unavailable",
                 ));
             }
             let output_sessions = Arc::downgrade(sessions);
@@ -799,7 +869,7 @@ fn read_endpoint_file() -> io::Result<HostEndpoint> {
     Ok(serde_json::from_slice(&fs::read(endpoint_path()?)?)?)
 }
 
-pub(crate) fn verify_sessions(expected: &[(Uuid, Uuid)]) -> io::Result<()> {
+pub(crate) fn verify_sessions(expected: &[(Option<Uuid>, Uuid)]) -> io::Result<()> {
     if expected.is_empty() {
         return Ok(());
     }
@@ -812,7 +882,7 @@ pub(crate) fn verify_sessions(expected: &[(Uuid, Uuid)]) -> io::Result<()> {
     if expected.iter().any(|(project, terminal)| {
         !sessions.iter().any(|session| {
             session.session_id == *terminal
-                && session.project_id == Some(*project)
+                && session.project_id == *project
                 && session.host_generation == generation
         })
     }) {

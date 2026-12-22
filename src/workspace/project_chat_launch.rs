@@ -262,7 +262,7 @@ impl Workspace {
             }
             _ => false,
         };
-        if self.archive_busy || busy {
+        if self.archive_busy || busy || self.installing_update() {
             if target.is_some() {
                 self.error = Some(UiError::message("projectChatWaitForIdle"));
                 cx.notify();

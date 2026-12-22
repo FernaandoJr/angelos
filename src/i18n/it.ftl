@@ -660,7 +660,7 @@ updateInstalling = Preparazione dell’installazione…
 updateDownloadFailed = Impossibile scaricare o verificare l’aggiornamento. Riprova.
 updateInstallFailed = Impossibile installare l’aggiornamento. Consulta il log diagnostico.
 updateInstalled = Angelos è stato aggiornato.
-updateActiveAgents = Un agente sta ancora lavorando. Installare e riavviare ora?
+updateLocalSessions = I terminali locali e le sessioni degli agenti verranno chiusi. Installare e riavviare ora?
 
 projectChatPrivateWorktree = Worktree privata
 projectChatMoveWorktree = Sposta la chat nella worktree
@@ -785,3 +785,5 @@ terminalCursorText = Testo sotto il cursore
 
 addLocalFolder = Aggiungi cartella locale
 selectProjectFolder = Seleziona la cartella del progetto
+stopBackgroundTerminals = Chiudi i terminali in background
+confirmStopBackgroundTerminals = I comandi in esecuzione in questi terminali verranno interrotti.

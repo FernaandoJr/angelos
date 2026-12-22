@@ -218,6 +218,9 @@ impl Workspace {
                 let _ = view.read(cx).terminal().terminate();
             }
             self.terminals.retain(|row| row.0 != id);
+            if let Some(sessions) = &mut self.project_sessions {
+                sessions.standalone.retain(|record| record.id != id);
+            }
             if let Some(terminal) = self.terminal_checkout_guards.remove(&id)
                 && let Some(session) = self
                     .project_sessions

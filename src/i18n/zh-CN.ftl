@@ -651,7 +651,7 @@ updateInstalling = 正在准备安装…
 updateDownloadFailed = 无法下载或验证更新。请重试。
 updateInstallFailed = 无法安装更新。详情请查看诊断日志。
 updateInstalled = Angelos 已更新。
-updateActiveAgents = 代理仍在工作。要立即安装更新并重启吗？
+updateLocalSessions = 本地终端和代理会话将停止。立即安装并重启吗？
 
 projectChatPrivateWorktree = 私有工作树
 projectChatMoveWorktree = 将聊天移至工作树
@@ -776,3 +776,5 @@ terminalCursorText = 光标下的文本
 
 addLocalFolder = 添加本地文件夹
 selectProjectFolder = 选择项目文件夹
+stopBackgroundTerminals = 停止后台终端
+confirmStopBackgroundTerminals = 这些终端中正在运行的命令将停止。

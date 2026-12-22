@@ -146,7 +146,7 @@ pub(crate) struct TerminalSplit {
     pub(crate) direction: SplitDirection,
     pub(crate) ratio: f32,
     pub(crate) expanded: Option<bool>,
-    hosted: Option<(Uuid, Uuid)>,
+    hosted: Option<(Option<Uuid>, Uuid)>,
 }
 
 pub(crate) enum AgentState {
@@ -412,6 +412,7 @@ impl Workspace {
         })
     }
 
+    #[cfg(windows)]
     pub(crate) fn has_active_agent_turns(&self) -> bool {
         self.project_agents.values().any(|state| {
             matches!(
@@ -950,7 +951,7 @@ fn start_agent(
     })
 }
 fn terminal(
-    hosted: Option<(Uuid, Uuid)>,
+    hosted: Option<crate::terminal_host::Launch>,
     command: PtyCommand,
     style: gpui_terminal::TerminalStyle,
     prompt_input: Option<gpui_terminal::PromptInput>,
@@ -958,8 +959,8 @@ fn terminal(
 ) -> Result<Entity<Terminal>, UiError> {
     TerminalBuilder::new()
         .connect(|sink| {
-            if let Some((project, session)) = hosted {
-                crate::terminal_host::HostTransport::spawn(project, session, command, sink)
+            if let Some(launch) = hosted {
+                crate::terminal_host::HostTransport::spawn(launch, command, sink)
                     .map(TerminalTransport::Host)
             } else {
                 PtyTransport::spawn(&command, sink)
