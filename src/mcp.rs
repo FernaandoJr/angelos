@@ -3,8 +3,8 @@ mod usage;
 
 pub(crate) use routing::capture_target_in;
 use routing::{
-    DelegationRequest, ResolvedDestination, caller_chat, capture_project_target, capture_target,
-    participants, resolve_destination,
+    DelegationRequest, ResolvedDestination, caller_chat, capture_target, participants,
+    resolve_destination,
 };
 use usage::get_usage;
 
@@ -16,7 +16,9 @@ use std::{
 };
 
 use crate::{
-    delegations::{DelegationControl, DelegationState as State, project_checkout},
+    delegations::{
+        DelegationControl, DelegationState as State, capture_project_target, project_checkout,
+    },
     diagnostics,
     provider::Capability,
 };
@@ -285,6 +287,7 @@ mod tests {
             worktree: original,
             checkout,
             thread: "captured".into(),
+            branch: None,
         }));
         control.mark_queued();
         let error = control.begin_send().unwrap_err();

@@ -180,6 +180,10 @@ impl Workspace {
                 project_chat_paths: Default::default(),
                 focus: cx.focus_handle(),
                 settings_page: None,
+                #[cfg(feature = "whatsapp")]
+                whatsapp: None,
+                #[cfg(feature = "whatsapp")]
+                whatsapp_status: Default::default(),
                 project_identity: Default::default(),
                 terminal_font_picker: None,
                 settings_search,
@@ -248,6 +252,8 @@ impl Workspace {
             }
         });
         entity.update(cx, |this, cx| {
+            #[cfg(feature = "whatsapp")]
+            this.start_whatsapp(cx);
             this.observe_inputs(window, cx);
             this.start_watchers(window, cx);
             this.restore_initial_views(&homes, window, cx);

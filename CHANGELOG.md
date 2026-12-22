@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## v0.11.0
+
+Angelos 0.11.0 adds an experimental WhatsApp self-chat integration for builds that enable the optional `whatsapp` feature.
+
+### Added
+
+- In WhatsApp-enabled builds, send an explicit `/angelos` request in Message yourself to a bound, open Codex project chat and receive its reply in the same self-chat.
+- WhatsApp settings provide a pre-pairing disclosure, device pairing, binding, pause, and unlink controls. The integration starts only after opt-in.
+
+### Fixed
+
+- Release the Copilot session probe lock explicitly so inherited descriptors cannot keep an idle profile locked.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+- The standard packages use the default Cargo features. Build from source with `cargo build --locked --features whatsapp` to try the experimental integration.
+
 ## v0.10.0
 
 Angelos 0.10.0 makes routine profile and project changes less disruptive and keeps Git panel state tied to the current checkout. It includes the conversation history and batch archive improvements documented in 0.9.0.

@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::{argument, optional_uuid, wait_for_project_chat};
 use crate::{
-    delegations::{ProjectRoute, project_checkout},
+    delegations::{ProjectRoute, capture_project_target, project_checkout},
     provider::{Capability, DelegationTarget},
 };
 
@@ -36,17 +36,6 @@ pub(crate) fn capture_target_in(
         .delegation()
         .ok_or_else(|| io::Error::other("Delegação indisponível."))?
         .capture(&agent.home)
-}
-
-pub(super) fn capture_project_target(
-    agent: &crate::accounts::Account,
-    chat: uuid::Uuid,
-) -> io::Result<Box<dyn DelegationTarget>> {
-    crate::provider::registry()
-        .require(&agent.provider, Capability::Delegation)?
-        .delegation()
-        .ok_or_else(|| io::Error::other("Delegação indisponível."))?
-        .capture_project(&agent.home, chat)
 }
 
 pub(super) fn caller_chat(
@@ -241,17 +230,14 @@ pub(super) fn resolve_destination(
             let path = project_checkout(&project, &data, worktree)?;
             (worktree, path, capture_project_target(account, id)?)
         };
-        target.check_workspace(id, &path)?;
-        target.check_conversation(expected)?;
-        let route = ProjectRoute {
-            data,
-            project: project_id,
-            chat: id,
-            account: account.id.clone(),
-            worktree,
-            checkout: crate::live::CheckoutIdentity::capture(&path)?,
-            thread: target.conversation().to_owned(),
-        };
+        let route = ProjectRoute::checked(
+            &data,
+            (project_id, id, worktree),
+            account,
+            &path,
+            target.as_ref(),
+            expected,
+        )?;
         return Ok(ResolvedDestination {
             sender,
             agent: account.name.clone(),

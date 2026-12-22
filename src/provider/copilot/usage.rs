@@ -49,8 +49,14 @@ impl UsageSource for CopilotUsage {
             .write(true)
             .open(home.join("angelos-session.lock"))
             .ok()?;
-        if !matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)) {
-            return None;
+        match lock.try_lock() {
+            Ok(()) => {
+                // Release the probe even if a fork inherited its file descriptor.
+                let _ = lock.unlock();
+                return None;
+            }
+            Err(fs::TryLockError::WouldBlock) => {}
+            Err(_) => return None,
         }
         let id = fs::read_to_string(home.join(ACTIVE_SESSION)).ok()?;
         Uuid::parse_str(&id).ok().map(|id| id.to_string())

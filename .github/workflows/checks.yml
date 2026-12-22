@@ -37,3 +37,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run application tests
         run: cargo test --locked -- --test-threads=4
+      - name: Check the experimental WhatsApp feature
+        run: cargo clippy --locked --all-targets --features whatsapp -- -D warnings
+      - name: Run tests with the WhatsApp feature
+        run: cargo test --locked --features whatsapp -- --test-threads=4

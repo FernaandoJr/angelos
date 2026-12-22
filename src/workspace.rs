@@ -180,6 +180,10 @@ pub(crate) struct Workspace {
     pub(crate) history_search: Entity<InputState>,
     history: history::HistoryState,
     pub(crate) settings_page: Option<SettingsPage>,
+    #[cfg(feature = "whatsapp")]
+    pub(crate) whatsapp: Option<crate::whatsapp::Bridge>,
+    #[cfg(feature = "whatsapp")]
+    pub(crate) whatsapp_status: crate::whatsapp::Snapshot,
     pub(crate) project_identity: crate::project_identity::Editor,
     pub(crate) terminal_font_picker: Option<Entity<crate::settings::TerminalFontPicker>>,
     pub(crate) settings_search: Entity<InputState>,

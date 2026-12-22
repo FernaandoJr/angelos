@@ -2,7 +2,9 @@ mod control;
 mod route;
 
 pub(crate) use control::{DelegationControl, State as DelegationState};
-pub(crate) use route::{ProjectRoute, project_checkout};
+#[cfg(feature = "whatsapp")]
+pub(crate) use route::checked_head;
+pub(crate) use route::{ProjectRoute, capture_project_target, project_checkout};
 
 use serde::Deserialize;
 use std::{
