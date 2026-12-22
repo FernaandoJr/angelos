@@ -2,7 +2,28 @@
 
 ## Unreleased
 
-- Preserve ANSI dim and bright bold styling throughout the terminal. Adjust secondary text, font weights, and terminal colors without changing the active theme.
+## v0.14.0
+
+Angelos 0.14.0 restores the visual distinction between regular text, dim details, and bold output across the terminal.
+
+### Added
+
+- Adjust secondary text intensity, regular and bold font weights, and bright ANSI colors for bold text in Terminal settings.
+- Set optional secondary text, selection text, and cursor text colors in the theme editor while keeping your existing palette.
+
+### Fixed
+
+- Render ANSI dim, bright bold, and concealed text throughout the terminal, including Codex command details and tool output.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
+### Contributors
+
+- Terminal text appearance by @FernaandoJr in [#47](https://github.com/FernaandoJr/angelos/pull/47).
 
 ## v0.13.0
 
