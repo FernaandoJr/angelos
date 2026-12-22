@@ -71,19 +71,145 @@ impl AccountContinuation {
         if !continuation_thread_ready(&mut rpc, &self.thread, &checkout.root)? {
             return Ok(None);
         }
+        rpc.deadline = Instant::now() + Duration::from_secs(2);
+        let before = recent_continuations(&mut rpc, &self.thread).ok();
+        if self.stopped.load(Ordering::Acquire)
+            || self.state.completed_turn.load(Ordering::Acquire) != 0
+            || session_busy(&self.endpoint, &self.state)?
+        {
+            return Ok(None);
+        }
         route.verify()?;
-        let response = rpc.call(
+        rpc.deadline = Instant::now() + Duration::from_secs(4);
+        let submitted = rpc.call(
             "turn/start",
             json!({
                 "threadId": self.thread,
                 "input": [{"type":"text", "text":ACCOUNT_CONTINUATION, "text_elements":[]}]
             }),
-        )?;
-        let turn = response["turn"]["id"]
-            .as_str()
-            .ok_or(io::ErrorKind::InvalidData)?;
-        Ok(Some(turn.to_owned()))
+        );
+        match submitted.and_then(|result| {
+            result["turn"]["id"]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| io::ErrorKind::InvalidData.into())
+        }) {
+            Ok(turn) => Ok(Some(turn)),
+            Err(error)
+                if error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<super::protocol::RpcRejection>()) =>
+            {
+                diagnostics::event(
+                    "codex.account_handoff.submission",
+                    json!({"thread": self.thread, "outcome": "rejected"}),
+                );
+                Err(io::Error::new(
+                    error.kind(),
+                    "Codex rejected the continuation submission",
+                ))
+            }
+            Err(error) => {
+                // A lost reply is not permission to submit another turn.
+                if let Some(before) = before
+                    && !self.stopped.load(Ordering::Acquire)
+                    && route.verify().is_ok()
+                    && let Ok(mut probe) =
+                        Rpc::connect_until(&self.endpoint, Instant::now() + Duration::from_secs(3))
+                    && let Ok(after) = recent_continuations(&mut probe, &self.thread)
+                    && let Some(turn) = newly_accepted_continuation(&before, after)
+                {
+                    diagnostics::event(
+                        "codex.account_handoff.submission",
+                        json!({"thread": self.thread, "turn": turn, "outcome": "reconciled"}),
+                    );
+                    return Ok(Some(turn));
+                }
+                diagnostics::event(
+                    "codex.account_handoff.submission",
+                    json!({"thread": self.thread, "outcome": "unconfirmed"}),
+                );
+                Err(io::Error::new(
+                    error.kind(),
+                    "Could not confirm the continuation submission",
+                ))
+            }
+        }
     }
+}
+
+fn recent_continuations(rpc: &mut Rpc<'_>, thread: &str) -> io::Result<Vec<String>> {
+    let page = rpc.call(
+        "thread/turns/list",
+        json!({"threadId": thread, "limit": 8, "itemsView": "full"}),
+    )?;
+    let turns = page["data"].as_array().ok_or(io::ErrorKind::InvalidData)?;
+    Ok(turns
+        .iter()
+        .filter(|turn| {
+            turn["items"].as_array().into_iter().flatten().any(|item| {
+                item["type"] == "userMessage"
+                    && item["content"].as_array().is_some_and(|content| {
+                        content.len() == 1
+                            && content[0]["type"] == "text"
+                            && content[0]["text"] == ACCOUNT_CONTINUATION
+                    })
+            })
+        })
+        .filter_map(|turn| turn["id"].as_str().map(str::to_owned))
+        .collect())
+}
+
+fn newly_accepted_continuation(before: &[String], after: Vec<String>) -> Option<String> {
+    let mut new = after.into_iter().filter(|turn| !before.contains(turn));
+    let accepted = new.next()?;
+    new.next().is_none().then_some(accepted)
+}
+
+#[test]
+fn ambiguous_continuation_requires_a_single_new_turn() {
+    let before = ["old".to_owned()];
+    assert_eq!(
+        newly_accepted_continuation(&before, vec!["new".to_owned(), "old".to_owned()]).as_deref(),
+        Some("new")
+    );
+    assert_eq!(newly_accepted_continuation(&before, before.to_vec()), None);
+    assert_eq!(
+        newly_accepted_continuation(&[], vec!["one".to_owned(), "two".to_owned()]),
+        None
+    );
+}
+
+#[test]
+fn recent_continuations_distinguish_new_acceptance_from_context_and_task_completion()
+-> io::Result<()> {
+    let row = |id, status, message, role| {
+        json!({
+            "id": id, "status": status,
+            "items": [{"type": role, "content": [{"type": "text", "text": message}]}]
+        })
+    };
+    let replies = format!(
+        "{}\n{}\n",
+        json!({"id":1,"result":{}}),
+        json!({"id":2,"result":{"data":[
+            row("accepted","inProgress",ACCOUNT_CONTINUATION,"userMessage"),
+            row("quoted","completed",ACCOUNT_CONTINUATION,"agentMessage"),
+            row("compacted","completed","Use the checkpoint in the worktree","userMessage"),
+            row("old","completed",ACCOUNT_CONTINUATION,"userMessage")
+        ]}})
+    );
+    let mut rpc = Rpc::over_stdio(
+        std::io::sink(),
+        std::io::Cursor::new(replies.into_bytes()),
+        Instant::now() + Duration::from_secs(2),
+    )?;
+    let matches = recent_continuations(&mut rpc, "thread")?;
+    assert_eq!(
+        newly_accepted_continuation(&["old".into()], matches).as_deref(),
+        Some("accepted")
+    );
+    Ok(())
 }
 
 fn session_busy(endpoint: &Endpoint, state: &RelayState) -> io::Result<bool> {

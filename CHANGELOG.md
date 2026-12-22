@@ -5,6 +5,8 @@
 ### Fixed
 
 - Allow Codex rotation back to a profile with an older copy of the same conversation. Keep the current session open when a destination has conflicting history.
+- Skip reserves with an active exhausted weekly quota. Keep five-hour quota as the rotation trigger and ranking input.
+- Guard concurrent handoffs to the same profile, suppress repeated recovery failures on quota refresh, and check saved turn history when the continuation reply is lost.
 
 - Add any local folder as a project. Open chats and terminals in the selected directory and show source control only when Git is available.
 
