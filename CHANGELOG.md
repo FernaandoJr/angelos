@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## Unreleased`r`n`r`n## v0.14.3`r`n`r`n- Speed up CI and release packaging with Rust build caching and without duplicate release tests.
 
 - Add any local folder as a project. Open chats and terminals in the selected directory and show source control only when Git is available.
 
