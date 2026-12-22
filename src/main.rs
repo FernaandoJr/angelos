@@ -21,6 +21,10 @@ mod project_sessions;
 mod projects;
 mod provider;
 mod settings;
+// The protocol is introduced before PTY ownership moves to the host. Keep the
+// contract compiled so desktop and host changes cannot drift between phases.
+#[allow(dead_code)]
+mod terminal_host;
 #[cfg(test)]
 mod test_support;
 mod theme;
