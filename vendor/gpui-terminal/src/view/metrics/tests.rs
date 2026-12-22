@@ -5,7 +5,8 @@ use gpui_kit::{point, px, size};
 use super::*;
 
 const CELL: CellMetrics = CellMetrics { width:  8.,
-                                        height: 16., };
+                                        height: 16.,
+                                      baseline: 12., };
 
 #[test]
 fn a_pane_holds_the_whole_cells_that_fit() {
@@ -51,9 +52,9 @@ fn pixels_scroll_by_whole_and_partial_lines() {
 /// glyphs.
 #[test]
 fn a_row_holds_the_ascent_and_descent_whatever_the_descents_sign() {
-    assert_eq!(line_height(13.3, -3.6), 17.);
-    assert_eq!(line_height(13.3, 3.6), 17.);
-    assert_eq!(line_height(0., 0.), 1., "never collapses");
+    assert_eq!(line_geometry(13.3, -3.6).0, 17.);
+    assert_eq!(line_geometry(13.3, 3.6).0, 17.);
+    assert_eq!(line_geometry(0., 0.).0, 1., "never collapses");
 }
 
 /// Measured from a real (headless) text system, whose font reports its
@@ -79,4 +80,14 @@ fn a_cell_fits_the_fonts_full_line_at_every_size(cx: &mut gpui_kit::TestAppConte
                       "and only round up to a whole pixel");
           }
       });
+}
+
+
+#[test]
+fn baseline_keeps_descenders_inside_the_row_with_signed_descent() {
+    for descent in [-3.25, 3.25] {
+        let (height, baseline) = line_geometry(11.5, descent);
+        assert_eq!((height, baseline), (15., 11.625));
+        assert!(baseline + descent.abs() <= height);
+    }
 }
