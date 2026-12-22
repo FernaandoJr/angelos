@@ -154,7 +154,13 @@ struct PreparedChat {
     worktree: Uuid,
     path: PathBuf,
     live: Box<dyn AgentSession>,
-    fallback: Option<(AccountId, String)>,
+    fallback: Option<PreparedFallback>,
+}
+
+struct PreparedFallback {
+    account: AccountId,
+    thread: String,
+    continuation: Option<live::AccountContinuation>,
 }
 
 struct ChatPreparation {
@@ -216,19 +222,27 @@ impl ChatPreparation {
                             &failure,
                             policy.as_ref(),
                         ) {
-                            Ok(identity) => {
-                                destination = Some((account, identity));
+                            Ok(handoff) => {
+                                destination = Some((account, handoff));
                                 break;
                             }
                             Err(error) if !source.account_fallback_stopped() => last_error = error,
                             Err(error) => return Err(error),
                         }
                     }
-                    let (account, identity) = destination.ok_or(last_error)?;
+                    let (account, handoff) = destination.ok_or(last_error)?;
                     drop(previous_live.take());
                     let live = start_agent(&account, Some(&failure.thread), checkout, permissions)?;
-                    live.confirm_account_fallback(&identity)?;
-                    (live, Some((account.id, failure.thread)))
+                    let continuation = live
+                        .confirm_account_fallback(&handoff.identity, handoff.continuation_prompt)?;
+                    (
+                        live,
+                        Some(PreparedFallback {
+                            account: account.id,
+                            thread: failure.thread,
+                            continuation,
+                        }),
+                    )
                 }
                 ordinary => {
                     drop(previous_live.take());
@@ -403,8 +417,8 @@ impl Workspace {
                     .as_ref()
                     .ok()
                     .and_then(|prepared| prepared.fallback.as_ref())
-                    .is_some_and(|(id, _)| {
-                        this.available_codex_profile(id).is_none()
+                    .is_some_and(|fallback| {
+                        this.available_codex_profile(&fallback.account).is_none()
                             || expected_policy.as_ref().is_some_and(|expected| {
                                 this.layout.account_rotation.get(&ProviderId::CODEX)
                                     != Some(expected)
@@ -469,9 +483,9 @@ impl Workspace {
                     .chat_mut(&chat)
                     .unwrap();
                 binding.worktree = Some(worktree);
-                if let Some((id, thread)) = fallback {
-                    binding.account = id;
-                    binding.thread = Some(thread);
+                if let Some(fallback) = &fallback {
+                    binding.account = fallback.account.clone();
+                    binding.thread = Some(fallback.thread.clone());
                     binding.fallback_account = None;
                 }
             });
@@ -517,6 +531,29 @@ impl Workspace {
                 cx.notify();
             }
         });
+        if let Some(PreparedFallback {
+            account,
+            continuation: Some(continuation),
+            ..
+        }) = fallback
+        {
+            cx.background_spawn(async move {
+                let result = continuation.submit(project, chat, worktree, account);
+                let (outcome, turn, error_kind) = match result {
+                    Ok(Some(turn)) => ("started", Some(turn), None),
+                    Ok(None) => ("superseded", None, None),
+                    Err(error) => ("failed", None, Some(format!("{:?}", error.kind()))),
+                };
+                diagnostics::event(
+                    "codex.account_handoff.continuation",
+                    json!({
+                        "project": project, "chat": chat, "outcome": outcome,
+                        "turn": turn, "error_kind": error_kind,
+                    }),
+                );
+            })
+            .detach();
+        }
         Ok(AgentState::Ready {
             terminal,
             turn_status: live.turn_status(),

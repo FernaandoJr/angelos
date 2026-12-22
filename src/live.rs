@@ -9,8 +9,8 @@ use relay::run_relay;
 mod account_handoff;
 
 use crate::usage;
-pub(crate) use account_handoff::browser_sign_in;
 use account_handoff::is_quota_failure;
+pub(crate) use account_handoff::{AccountContinuation, AccountHandoff, browser_sign_in};
 use delivery::thread_is_active;
 pub(crate) use delivery::{Destination, send_to};
 pub(crate) use history::{
@@ -222,6 +222,7 @@ struct RelayState {
     selected_thread: Mutex<Option<String>>,
     approvals: Approvals,
     completed_turn: AtomicU64,
+    unfinished_work: AtomicBool,
     turn_status: AtomicU8,
     quota_fallback: QuotaFallback,
 }

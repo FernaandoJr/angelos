@@ -6,6 +6,123 @@ use super::{
     *,
 };
 
+const ACCOUNT_CONTINUATION: &str = "The account changed while this conversation had unfinished work. \
+    Continue the pending task from the conversation history and current workspace state. \
+    Check what has already been completed before taking action. Preserve existing work, \
+    avoid repeating completed actions, and wait if the user needs to make a decision or approve a step.";
+
+pub(crate) struct AccountHandoff {
+    pub(crate) identity: String,
+    pub(crate) continuation_prompt: Option<String>,
+}
+
+pub(crate) struct AccountContinuation {
+    endpoint: Endpoint,
+    state: Arc<RelayState>,
+    stopped: Arc<AtomicBool>,
+    thread: String,
+    prompt: String,
+}
+
+impl AccountContinuation {
+    pub(crate) fn submit(
+        self,
+        project: Uuid,
+        chat: Uuid,
+        worktree: Uuid,
+        account: crate::accounts::AccountId,
+    ) -> io::Result<Option<String>> {
+        if self.endpoint.workspace_session != Some(chat) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if self.stopped.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            match read_thread_id(&self.endpoint.active_thread_path())? {
+                Some(thread) if thread == self.thread => break,
+                Some(_) => return Ok(None),
+                None if Instant::now() >= deadline => return Err(io::ErrorKind::TimedOut.into()),
+                None => std::thread::sleep(Duration::from_millis(75)),
+            }
+        }
+
+        let checkout = self
+            .endpoint
+            .checkout
+            .as_ref()
+            .ok_or_else(fallback_unavailable)?;
+        let route = crate::delegations::ProjectRoute {
+            data: crate::platform::data_dir()?,
+            project,
+            chat,
+            account,
+            worktree,
+            checkout: checkout.clone(),
+            thread: self.thread.clone(),
+            branch: None,
+        };
+        let mut rpc = Rpc::connect_until(&self.endpoint, Instant::now() + Duration::from_secs(4))?;
+        let _binding = self.endpoint.binding_lock()?;
+        if self.stopped.load(Ordering::Acquire)
+            || self.state.completed_turn.load(Ordering::Acquire) != 0
+            || session_busy(&self.endpoint, &self.state)?
+            || self.endpoint.active_thread()? != self.thread
+        {
+            return Ok(None);
+        }
+        if !continuation_thread_ready(&mut rpc, &self.thread, &checkout.root)? {
+            return Ok(None);
+        }
+        route.verify()?;
+        let response = rpc.call(
+            "turn/start",
+            json!({
+                "threadId": self.thread,
+                "input": [{"type":"text", "text":self.prompt, "text_elements":[]}]
+            }),
+        )?;
+        let turn = response["turn"]["id"]
+            .as_str()
+            .ok_or(io::ErrorKind::InvalidData)?;
+        Ok(Some(turn.to_owned()))
+    }
+}
+
+fn session_busy(endpoint: &Endpoint, state: &RelayState) -> io::Result<bool> {
+    Ok(state.quota_fallback.turn_pending.load(Ordering::Acquire)
+        || state.turn_status.load(Ordering::Acquire) == TurnStatus::Working as u8
+        || has_delegation(endpoint)?)
+}
+
+fn continuation_thread_ready(rpc: &mut Rpc<'_>, thread: &str, cwd: &Path) -> io::Result<bool> {
+    let state = rpc.call(
+        "thread/read",
+        json!({"threadId": thread, "includeTurns": false}),
+    )?;
+    let record = &state["thread"];
+    Ok(record["id"].as_str() == Some(thread)
+        && record["status"]["type"] == "idle"
+        && thread_in_checkout(record, cwd))
+}
+
+fn continuation_prompt(rpc: &mut Rpc<'_>, thread: &str, unfinished_turn: bool) -> Option<String> {
+    // Providers that predate goals can still hand off a failed turn or an open plan.
+    if let Ok(result) = rpc.call("thread/goal/get", json!({"threadId": thread}))
+        && result["goal"]["threadId"] == thread
+        && result["goal"]["status"] == "active"
+    {
+        let mut prompt = ACCOUNT_CONTINUATION.to_owned();
+        if let Some(objective) = result["goal"]["objective"].as_str() {
+            prompt.push_str("\n\nActive Codex goal from this conversation:\n");
+            prompt.push_str(objective);
+        }
+        return Some(prompt);
+    }
+    unfinished_turn.then(|| ACCOUNT_CONTINUATION.to_owned())
+}
+
 impl LiveSession {
     pub(super) fn verify_resume(rpc: &mut Rpc<'_>, thread: &str, cwd: &Path) -> io::Result<()> {
         let response = rpc.call(
@@ -13,6 +130,7 @@ impl LiveSession {
             json!({
                 "threadId": thread,
                 "cwd": crate::platform::terminal_directory(cwd),
+                "excludeTurns": true,
             }),
         )?;
         if response["thread"]["id"].as_str() != Some(thread)
@@ -28,14 +146,7 @@ impl LiveSession {
 
     fn idle_binding(&self) -> io::Result<Option<fs::File>> {
         let binding = self.endpoint.binding_lock()?;
-        let busy = self
-            .relay_state
-            .quota_fallback
-            .turn_pending
-            .load(Ordering::Acquire)
-            || self.turn_status() == TurnStatus::Working
-            || has_delegation(&self.endpoint)?;
-        Ok((!busy).then_some(binding))
+        Ok((!session_busy(&self.endpoint, &self.relay_state)?).then_some(binding))
     }
 
     fn stop_forwarding(&self) -> io::Result<()> {
@@ -66,7 +177,11 @@ impl LiveSession {
         Ok(true)
     }
 
-    pub(crate) fn confirm_account_fallback(&self, email: &str) -> io::Result<()> {
+    pub(crate) fn confirm_account_fallback(
+        &self,
+        email: &str,
+        prompt: Option<String>,
+    ) -> io::Result<Option<AccountContinuation>> {
         let thread = self
             .resume_thread
             .as_deref()
@@ -80,14 +195,25 @@ impl LiveSession {
         if read_thread_id(&checkpoint)?.is_some_and(|saved| saved != thread) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let mut rpc = Rpc::connect(&self.endpoint)?;
+        let mut rpc = Rpc::connect_until(&self.endpoint, Instant::now() + Duration::from_secs(8))?;
         if !account_identity(&mut rpc)?
             .is_some_and(|identity| identity.email.eq_ignore_ascii_case(email))
         {
             return Err(fallback_unavailable());
         }
         Self::verify_resume(&mut rpc, thread, cwd)?;
-        accounts::write_atomic(&checkpoint, thread.as_bytes())
+        accounts::write_atomic(&checkpoint, thread.as_bytes())?;
+        let Some(prompt) = prompt else {
+            return Ok(None);
+        };
+        let (stopped, _) = self.relay.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        Ok(Some(AccountContinuation {
+            endpoint: self.endpoint.clone(),
+            state: Arc::clone(&self.relay_state),
+            stopped: Arc::clone(stopped),
+            thread: thread.to_owned(),
+            prompt,
+        }))
     }
 
     pub(crate) fn prepare_account_fallback(
@@ -95,7 +221,7 @@ impl LiveSession {
         destination: &Path,
         failure: &QuotaFailure,
         policy: Option<&crate::account_rotation::Policy>,
-    ) -> io::Result<String> {
+    ) -> io::Result<AccountHandoff> {
         let source = self
             .registration
             .parent()
@@ -170,13 +296,21 @@ impl LiveSession {
         {
             return Err(fallback_unavailable());
         }
+        let continuation_prompt = continuation_prompt(
+            &mut rpc,
+            thread,
+            self.relay_state.unfinished_work.load(Ordering::Acquire),
+        );
         // Fence both the terminal relay and captured MCP destinations before stopping the writer.
         self.stop_forwarding()?;
         self.server.kill()?;
         self.server.wait()?;
         drop(binding);
         copy_account_rollout(source, destination, path)?;
-        Ok(destination_identity.email)
+        Ok(AccountHandoff {
+            identity: destination_identity.email,
+            continuation_prompt,
+        })
     }
 }
 
@@ -231,6 +365,59 @@ fn account_fallback_requires_a_confirmed_quota_failure() {
     assert!(!is_quota_failure(
         &json!({"status": "interrupted", "error": {"codexErrorInfo": "usageLimitExceeded"}})
     ));
+}
+
+#[test]
+fn continuation_carries_the_active_goal_and_ignores_paused_or_unavailable_goals() -> io::Result<()>
+{
+    let prompt = |reply: Value, unfinished| -> io::Result<Option<String>> {
+        let replies = format!("{}\n{}\n", json!({"id":1,"result":{}}), reply);
+        let mut rpc = Rpc::over_stdio(
+            std::io::sink(),
+            std::io::Cursor::new(replies.into_bytes()),
+            Instant::now() + Duration::from_secs(2),
+        )?;
+        Ok(continuation_prompt(&mut rpc, "expected", unfinished))
+    };
+    let goal = |thread, status| {
+        json!({"id":2,"result":{"goal":{
+            "threadId":thread,"status":status,"objective":"Finish the second fixture step"
+        }}})
+    };
+    let active = prompt(goal("expected", "active"), false)?.expect("active goal");
+    assert!(active.ends_with("Finish the second fixture step"));
+    assert_eq!(prompt(goal("expected", "paused"), false)?, None);
+    assert_eq!(prompt(goal("other", "active"), false)?, None);
+    assert_eq!(
+        prompt(json!({"id":2,"error":{"code":-32601}}), true)?.as_deref(),
+        Some(ACCOUNT_CONTINUATION),
+    );
+    Ok(())
+}
+
+#[test]
+fn continuation_checks_the_live_thread_and_checkout_before_starting_a_turn() -> io::Result<()> {
+    let checkout = tempfile::tempdir()?;
+    let other = tempfile::tempdir()?;
+    let checkout_path = checkout.path().canonicalize()?;
+    let ready = |id: &str, status: &str, cwd: &Path| -> io::Result<bool> {
+        let replies = format!(
+            "{}\n{}\n",
+            json!({"id":1,"result":{}}),
+            json!({"id":2,"result":{"thread":{"id":id,"cwd":cwd,"status":{"type":status}}}})
+        );
+        let mut rpc = Rpc::over_stdio(
+            std::io::sink(),
+            std::io::Cursor::new(replies.into_bytes()),
+            Instant::now() + Duration::from_secs(2),
+        )?;
+        continuation_thread_ready(&mut rpc, "expected", &checkout_path)
+    };
+    assert!(ready("expected", "idle", checkout.path())?);
+    assert!(!ready("other", "idle", checkout.path())?);
+    assert!(!ready("expected", "active", checkout.path())?);
+    assert!(!ready("expected", "idle", other.path())?);
+    Ok(())
 }
 
 #[test]

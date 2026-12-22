@@ -178,12 +178,16 @@ impl AgentSession for live::LiveSession {
         destination: &Path,
         failure: &live::QuotaFailure,
         policy: Option<&crate::account_rotation::Policy>,
-    ) -> io::Result<String> {
+    ) -> io::Result<live::AccountHandoff> {
         live::LiveSession::prepare_account_fallback(self, destination, failure, policy)
     }
 
-    fn confirm_account_fallback(&self, email: &str) -> io::Result<()> {
-        live::LiveSession::confirm_account_fallback(self, email)
+    fn confirm_account_fallback(
+        &self,
+        email: &str,
+        prompt: Option<String>,
+    ) -> io::Result<Option<live::AccountContinuation>> {
+        live::LiveSession::confirm_account_fallback(self, email, prompt)
     }
 
     fn account_fallback_stopped(&self) -> bool {

@@ -23,7 +23,12 @@ Most quota remaining uses the smallest remaining percentage across the
 account's reported windows. Nearest reset uses a future reset in the selected
 window among profiles with available quota. An alternative that already meets
 the selected threshold is excluded. The handoff rechecks destination quota,
-identity, thread, and worktree, and leaves the resumed chat ready for input.
+identity, thread, and worktree. If quota interrupted the last turn, the last
+completed turn left plan steps open, or the thread has an active Codex goal,
+Angelos submits one continuation prompt after saving the destination binding
+and confirming that its thread is idle. The prompt asks Codex to continue from
+the current state and preserve completed work. It includes the objective when a
+Codex goal is active. A chat with no pending work opens ready for input.
 
 ## MCP verification
 
@@ -46,6 +51,7 @@ and turn completion can also initiate evaluation without an MCP call.
 - [x] Trigger evaluation from provider notifications and completed turns.
 - [x] Preserve one-time reserves and expose per-chat policy inheritance and opt-out.
 - [x] Reuse the same-thread handoff and recheck policy before saving the new binding.
+- [x] Continue pending work once on the validated destination session.
 
 ## Validation checklist
 
@@ -59,6 +65,11 @@ and turn completion can also initiate evaluation without an MCP call.
   tests and 12 ignored.
 - [x] Ubuntu x64 under WSL. The same suite passed with 163 tests and 11 ignored.
 - [x] Built with `cargo build --locked` and opened the Windows demonstration preview.
+- [x] Windows x64, authenticated Codex with GPT-6 Luna. A test reading of 89%
+  remaining triggered the five-hour policy while the source profile reported
+  90% real quota. One continuation turn used the active goal and completed on
+  the destination in the same chat, thread, and worktree. Restarting the desktop
+  restored the destination without a second continuation.
 - [ ] Exercise two concurrent MCP calls against one active desktop chat and
   verify that there is one handoff.
 - [ ] With two authenticated profiles and the desktop continuously open, call

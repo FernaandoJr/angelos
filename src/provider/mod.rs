@@ -267,11 +267,15 @@ pub trait AgentSession: Send {
         _destination: &Path,
         _failure: &crate::live::QuotaFailure,
         _policy: Option<&crate::account_rotation::Policy>,
-    ) -> io::Result<String> {
+    ) -> io::Result<crate::live::AccountHandoff> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
-    fn confirm_account_fallback(&self, _email: &str) -> io::Result<()> {
+    fn confirm_account_fallback(
+        &self,
+        _email: &str,
+        _prompt: Option<String>,
+    ) -> io::Result<Option<crate::live::AccountContinuation>> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

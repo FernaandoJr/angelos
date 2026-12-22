@@ -79,6 +79,7 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
     let RelayState {
         approvals,
         completed_turn,
+        unfinished_work,
         turn_status,
         quota_fallback,
         selected_thread,
@@ -122,6 +123,8 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
     let mut checkpoint_id = None;
     let mut next_checkpoint = None;
     let mut pending_turn = None;
+    let mut active_turn = Value::Null;
+    let mut pending_plan = false;
     while !stopped.load(Ordering::Acquire) {
         if let Some(mut message) = read_frame(&mut terminal)? {
             let mut turn_binding = None;
@@ -143,6 +146,9 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                     {
                         let _guard = endpoint.binding_lock()?;
                         endpoint.clear_binding()?;
+                        active_turn = Value::Null;
+                        pending_plan = false;
+                        unfinished_work.store(false, Ordering::Release);
                         *selected_thread
                             .lock()
                             .unwrap_or_else(|error| error.into_inner()) = None;
@@ -283,6 +289,12 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                         }
                     }
                 }
+                if !active_turn.is_null()
+                    && response["method"] == "turn/plan/updated"
+                    && response["params"]["turnId"] == active_turn
+                {
+                    pending_plan = plan_has_unfinished_steps(&response["params"]["plan"]);
+                }
                 if matches!(
                     response["method"].as_str(),
                     Some("turn/started" | "turn/completed")
@@ -292,15 +304,27 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                     record_activity(endpoint, &response["params"]);
                     let status = if response["method"] == "turn/completed" {
                         let turn = &response["params"]["turn"];
+                        let completed = turn["status"] == "completed";
+                        let interrupted = is_quota_failure(turn);
+                        unfinished_work.store(
+                            interrupted
+                                || (completed
+                                    && !active_turn.is_null()
+                                    && turn["id"] == active_turn
+                                    && pending_plan),
+                            Ordering::Release,
+                        );
+                        active_turn = Value::Null;
+                        pending_plan = false;
                         let sequence = COMPLETED_TURN_SEQUENCE.fetch_add(1, Ordering::Relaxed) + 1;
                         completed_turn.store(sequence, Ordering::Release);
                         // Codex can finish the turn that uses the last of the quota.
                         // Switch at that boundary without requiring another failed prompt.
-                        let exhausted = turn["status"] == "completed"
+                        let exhausted = completed
                             && usage::read(home, None)
                                 .limits
                                 .is_some_and(|limits| limits.exhausted(usage::now()));
-                        if is_quota_failure(turn) || exhausted {
+                        if interrupted || exhausted {
                             *quota_fallback
                                 .failure
                                 .lock()
@@ -311,6 +335,9 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
                         }
                         TurnStatus::from_turn(&response["params"]["turn"])
                     } else {
+                        active_turn = response["params"]["turn"]["id"].clone();
+                        pending_plan = false;
+                        unfinished_work.store(false, Ordering::Release);
                         quota_fallback
                             .failure
                             .lock()
@@ -356,6 +383,30 @@ fn relay_terminal(stream: TcpStream, context: &RelayContext<'_>) -> io::Result<(
         }
     }
     Ok(())
+}
+
+fn plan_has_unfinished_steps(plan: &Value) -> bool {
+    plan.as_array().is_some_and(|steps| {
+        steps
+            .iter()
+            .any(|step| matches!(step["status"].as_str(), Some("pending" | "inProgress")))
+    })
+}
+
+#[test]
+fn only_open_codex_plan_steps_request_continuation() {
+    assert!(plan_has_unfinished_steps(&json!([
+        {"status": "completed"},
+        {"status": "pending"}
+    ])));
+    assert!(plan_has_unfinished_steps(
+        &json!([{"status": "inProgress"}])
+    ));
+    assert!(!plan_has_unfinished_steps(
+        &json!([{"status": "completed"}])
+    ));
+    assert!(!plan_has_unfinished_steps(&json!([])));
+    assert!(!plan_has_unfinished_steps(&Value::Null));
 }
 
 struct TrackedThread {

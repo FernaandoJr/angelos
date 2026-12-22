@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Improved
+
+- Continue pending Codex work after automatic account rotation in the same project chat and worktree.
+
 ## v0.11.0
 
 Angelos 0.11.0 adds an experimental WhatsApp self-chat integration for builds that enable the optional `whatsapp` feature.
