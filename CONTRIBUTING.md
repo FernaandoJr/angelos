@@ -73,6 +73,11 @@ Reuse existing components and keep each PR focused. Add a regression test when t
 
 For user-facing changes, add an entry under `Unreleased` in the [changelog](CHANGELOG.md). Version bumps and tags are part of the release process. See the [README](README.md#releasing) for the current release workflow.
 
+Credit each change in the release notes using the contributor's GitHub handle
+and the pull request that delivered it, for example `by @contributor in #123`.
+For changes committed directly to `dev`, credit the commit author and link the
+release pull request.
+
 ## Reporting bugs
 
 Open an [issue](https://github.com/FernaandoJr/angelos/issues/new) with your Angelos version, operating system, steps to reproduce, expected behavior, and actual behavior. If logs would help, look for the event near the time of the failure in `%LOCALAPPDATA%/Angelos/logs` on Windows or `$XDG_DATA_HOME/angelos/logs` on Linux, which defaults to `~/.local/share/angelos/logs`.

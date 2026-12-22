@@ -21,6 +21,10 @@ Angelos 0.12.0 resumes pending Codex work after automatic account rotation.
 - Linux x64 tarball.
 - SHA-256 checksums for all three packages.
 
+### Contributors
+
+- Codex account rotation and continuation by @FernaandoJr in [#42](https://github.com/FernaandoJr/angelos/pull/42).
+
 ## v0.11.0
 
 Angelos 0.11.0 adds an experimental WhatsApp self-chat integration for builds that enable the optional `whatsapp` feature.
