@@ -368,6 +368,14 @@ impl Workspace {
             !self.layout.terminal_independent_palette,
             cx,
         );
+        style.dim_intensity_percent = self.layout.terminal_dim_intensity.unwrap_or(50).min(100);
+        style.bold_bright_colors = self.layout.terminal_bold_bright_colors.unwrap_or(true);
+        if let Some(weight) = self.layout.terminal_regular_weight {
+            style.regular_weight = gpui_kit::FontWeight(f32::from(weight.clamp(100, 900)));
+        }
+        if let Some(weight) = self.layout.terminal_bold_weight {
+            style.bold_weight = gpui_kit::FontWeight(f32::from(weight.clamp(100, 900)));
+        }
         style.link_click = match self.layout.terminal_link_click {
             accounts::TerminalLinkClick::Menu => gpui_terminal::LinkClick::Menu,
             accounts::TerminalLinkClick::Open => gpui_terminal::LinkClick::Open,

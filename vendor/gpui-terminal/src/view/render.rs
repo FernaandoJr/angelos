@@ -6,7 +6,7 @@
 use alacritty_terminal::{term::cell::Flags, vte::ansi::{Color, NamedColor}};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Context, Div, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
+    Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     Styled, Window, canvas, div, px, rgb,
 };
 
@@ -79,6 +79,7 @@ impl<T: Transport> Render for TerminalView<T> {
              .track_focus(&self.focus)
              .when(self.hover_link.is_some(), |pane| pane.cursor_pointer())
              .font_family(self.style.font_family.clone())
+             .font_weight(self.style.regular_weight)
              .text_size(self.style.font_size)
              // Rows exactly one measured cell tall, whatever line height the
              // host's theme sets - otherwise the rows drawn and the rows the
@@ -248,7 +249,7 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
     else {
         (foreground, background)
     };
-    let mut mark = |active: bool, color: Option<u32>| {
+    let mut mark = |active: bool, color: Option<u32>, ink: Option<u32>| {
         if !active {
             return;
         }
@@ -256,9 +257,12 @@ pub(super) fn cell_colors(foreground: u32, background: u32, inverse: bool, curso
             Some(color) => background = color,
             None => std::mem::swap(&mut foreground, &mut background),
         }
+        if let Some(ink) = ink {
+            foreground = ink;
+        }
     };
-    mark(selected, colors.selection);
-    mark(cursor, colors.cursor);
+    mark(selected, colors.selection, colors.selection_foreground);
+    mark(cursor, colors.cursor, colors.cursor_foreground);
     (foreground, background)
 }
 
@@ -266,7 +270,8 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
               selection: Option<alacritty_terminal::selection::SelectionRange>, colors: &TerminalPalette, hover: Option<std::ops::Range<usize>>, style: &super::TerminalStyle, history_background: Option<(u32, u32)>)
               -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
-    let mut last_contrast = None;
+    let mut last_ink = None;
+    let floor = style.contrast_floor(style.palette.background);
     for (column, cell) in grid.row_cells(row).enumerate() {
         // The second column of a wide character is a placeholder; the glyph
         // before it already covers it.
@@ -274,8 +279,21 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
             continue;
         }
         let inverse = cell.flags.contains(Flags::INVERSE);
-        let mut foreground = palette::resolve(cell.fg, true, colors);
-        let mut background = palette::resolve(cell.bg, false, colors);
+        let is_cursor = Some((column, row)) == cursor;
+        let selected = selection.is_some_and(|range| range.contains(grid.point_at(column, row)));
+        let dim = cell.flags.contains(Flags::DIM) && !selected && !is_cursor;
+        // Inverse is applied before styling the visible ink, as in xterm.
+        let bright = style.bold_bright_colors && cell.flags.contains(Flags::BOLD);
+        let mut foreground = if bright && !inverse {
+            palette::bold_foreground(cell.fg, colors)
+        } else {
+            palette::resolve(cell.fg, true, colors)
+        };
+        let mut background = if bright && inverse {
+            palette::bold_foreground(cell.bg, colors)
+        } else {
+            palette::resolve(cell.bg, false, colors)
+        };
         if let Some((original, themed)) = history_background
             && !inverse && background == original
         {
@@ -287,21 +305,30 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
         let (foreground, background) = cell_colors(foreground,
                                                    background,
                                                    inverse,
-                                                   Some((column, row)) == cursor,
-                                                   selection.is_some_and(|range| range.contains(grid.point_at(column, row))),
+                                                   is_cursor,
+                                                   selected,
                                                    colors);
         let hovered = hover.as_ref().is_some_and(|range| range.contains(&column));
-        let foreground = if hovered && Some((column, row)) != cursor { colors.ansi[12] } else { foreground };
-        let foreground = if style.ensure_text_contrast && !cell.c.is_whitespace()
-            && !matches!(cell.c, '\u{2580}'..='\u{259f}')
-        {
-            let pair = (foreground, background);
-            match last_contrast {
-                Some((previous, adjusted)) if previous == pair => adjusted,
+        let link_override = hovered && !is_cursor && (!selected || colors.selection_foreground.is_none());
+        let foreground = if link_override { colors.ansi[12] } else { foreground };
+        let custom_dim = colors.dim_foreground.filter(|_| dim && !inverse && !link_override
+            && cell.fg == Color::Named(NamedColor::Foreground));
+        let foreground = custom_dim.unwrap_or(foreground);
+        let skip_contrast = floor == 1. || cell.c.is_whitespace() || matches!(cell.c, '\u{2580}'..='\u{259f}');
+        let foreground = if cell.flags.contains(Flags::HIDDEN) {
+            background
+        } else if dim || !skip_contrast {
+            let key = (foreground, background, dim, custom_dim.is_some(), skip_contrast);
+            match last_ink {
+                Some((previous, ink)) if previous == key => ink,
                 _ => {
-                    let adjusted = palette::legible_foreground(foreground, background);
-                    last_contrast = Some((pair, adjusted));
-                    adjusted
+                    let ink = if dim {
+                        style.dimmed_ink(foreground, background, custom_dim.is_some(), floor / 2., skip_contrast)
+                    } else {
+                        palette::legible_foreground_at(foreground, background, floor)
+                    };
+                    last_ink = Some((key, ink));
+                    ink
                 }
             }
         } else {
@@ -380,9 +407,7 @@ fn render_span(span: Span, span_width: f32, style: &super::TerminalStyle, window
                            .child(text.clone());
     if !span.ascii {
         let mut font = gpui_kit::font(style.font_family.clone());
-        if span.flags.contains(Flags::BOLD) {
-            font.weight = FontWeight::BOLD;
-        }
+        font.weight = if span.flags.contains(Flags::BOLD) { style.bold_weight } else { style.regular_weight };
         if span.flags.contains(Flags::ITALIC) {
             font.style = gpui_kit::FontStyle::Italic;
         }
@@ -396,7 +421,7 @@ fn render_span(span: Span, span_width: f32, style: &super::TerminalStyle, window
         }
     }
     if span.flags.contains(Flags::BOLD) {
-        element = element.font_weight(FontWeight::BOLD);
+        element = element.font_weight(style.bold_weight);
     }
     if span.flags.contains(Flags::ITALIC) {
         element = element.italic();

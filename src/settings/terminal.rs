@@ -126,6 +126,7 @@ impl Workspace {
                     "terminalZoom",
                 )),
             )
+            .children(self.terminal_text_settings(cx))
             .child({
                 let style = self.terminal_view_style(cx);
                 let palette = style.palette;
@@ -135,11 +136,21 @@ impl Workspace {
                     .rounded_md()
                     .border_1()
                     .border_color(rgb(colors(cx).border))
-                    .font_family(style.font_family)
+                    .font_family(style.font_family.clone())
+                    .font_weight(style.regular_weight)
                     .text_size(style.font_size)
                     .bg(rgb(palette.background))
                     .text_color(rgb(palette.foreground))
-                    .child(div().child("$ cargo test  |  0123456789"))
+                    .child(div().font_weight(style.bold_weight).child("$ cargo test"))
+                    .child(
+                        div()
+                            .text_color(rgb(style.dimmed_foreground(
+                                palette.foreground,
+                                palette.background,
+                                true,
+                            )))
+                            .child(translate(language, "terminalPreviewDim", None)),
+                    )
                     .child(
                         div()
                             .text_color(rgb(palette.ansi[2]))
@@ -217,6 +228,108 @@ impl Workspace {
             )
             .child(self.terminal_snippets(cx))
             .into_any_element()
+    }
+
+    fn terminal_text_settings(&self, cx: &Context<Self>) -> [Div; 5] {
+        let language = Language::resolve(self.layout.language);
+        let style = self.terminal_view_style(cx);
+        let controls = |id, values: &[(u16, String)], selected, update: fn(&mut Workspace, u16)| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .children(values.iter().map(|(value, label)| {
+                    let value = *value;
+                    crate::ui::action_button((id, usize::from(value)))
+                        .small()
+                        .ghost()
+                        .label(label.clone())
+                        .selected(selected == value)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            update(this, value);
+                            this.apply_terminal_preferences(cx);
+                        }))
+                }))
+        };
+        let intensity = [25, 50, 75, 100].map(|value| {
+            (
+                value,
+                crate::i18n::message!(language, "quotaPercent", value = value),
+            )
+        });
+        let regular = [300, 400, 500].map(|value| (value, value.to_string()));
+        let bold = [500, 600, 700].map(|value| (value, value.to_string()));
+        [
+            setting_row(
+                cx,
+                translate(language, "terminalDimIntensity", None),
+                translate(language, "terminalDimIntensityHelp", None),
+            )
+            .child(controls(
+                "terminal-dim-intensity",
+                &intensity,
+                u16::from(style.dim_intensity_percent),
+                |this, value| {
+                    this.layout.terminal_dim_intensity = (value != 50).then_some(value as u8)
+                },
+            )),
+            setting_row(
+                cx,
+                translate(language, "terminalRegularWeight", None),
+                translate(language, "terminalFontWeightHelp", None),
+            )
+            .child(controls(
+                "terminal-regular-weight",
+                &regular,
+                style.regular_weight.0 as u16,
+                |this, value| this.layout.terminal_regular_weight = (value != 400).then_some(value),
+            )),
+            setting_row(
+                cx,
+                translate(language, "terminalBoldWeight", None),
+                translate(language, "terminalFontWeightHelp", None),
+            )
+            .child(controls(
+                "terminal-bold-weight",
+                &bold,
+                style.bold_weight.0 as u16,
+                |this, value| this.layout.terminal_bold_weight = (value != 700).then_some(value),
+            )),
+            setting_row(
+                cx,
+                translate(language, "terminalBoldBright", None),
+                translate(language, "terminalBoldBrightHelp", None),
+            )
+            .child(
+                choice(language, "terminal-bold-bright", style.bold_bright_colors).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.layout.terminal_bold_bright_colors = if style.bold_bright_colors {
+                            Some(false)
+                        } else {
+                            None
+                        };
+                        this.apply_terminal_preferences(cx);
+                    }),
+                ),
+            ),
+            setting_row(
+                cx,
+                translate(language, "themeTerminalColors", None),
+                translate(language, "terminalColorSettingsHelp", None),
+            )
+            .child(
+                crate::ui::action_button("terminal-color-settings")
+                    .small()
+                    .label(translate(language, "appearance", None))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_settings_page(
+                            crate::settings::SettingsPage::Appearance,
+                            window,
+                            cx,
+                        )
+                    })),
+            ),
+        ]
     }
 
     pub(crate) fn prepare_terminal_font_picker(

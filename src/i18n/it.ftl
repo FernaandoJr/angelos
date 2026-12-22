@@ -769,3 +769,16 @@ whatsappUnbind = Rimuovi associazione
 
 previewWindow = Anteprima
 previewUpdatesDisabled = Gli aggiornamenti sono disattivati nelle finestre di anteprima.
+
+terminalDimIntensity = Intensità del testo secondario
+terminalDimIntensityHelp = Regola il testo attenuato del terminale. Il valore predefinito di xterm è 50%.
+terminalRegularWeight = Peso del testo normale
+terminalBoldWeight = Peso del testo in grassetto
+terminalFontWeightHelp = Scegli il peso nella famiglia di caratteri attuale del terminale.
+terminalBoldBright = Colori ANSI brillanti per il grassetto
+terminalBoldBrightHelp = Usa le varianti brillanti per il testo in grassetto con uno dei primi otto colori ANSI.
+terminalPreviewDim = Esecuzione dei test in background…
+terminalColorSettingsHelp = Modifica testo, testo secondario, cursore, selezione e colori ANSI nell’editor dei temi.
+terminalDimColor = Testo secondario
+terminalSelectionText = Testo selezionato
+terminalCursorText = Testo sotto il cursore

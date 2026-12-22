@@ -7,7 +7,10 @@ const PALETTE: TerminalPalette = TerminalPalette { foreground: DEFAULT_FOREGROUN
                                                    background: DEFAULT_BACKGROUND,
                                                    ansi:       crate::consts::ANSI_16,
                                                    cursor:     None,
-                                                   selection:  None, };
+                                                   selection:  None,
+                                                   dim_foreground: None,
+                                                   cursor_foreground: None,
+                                                   selection_foreground: None, };
 
 #[test]
 fn true_colour_passes_through() {
@@ -87,4 +90,14 @@ fn light_palette_keeps_cli_text_legible_on_default_and_explicit_surfaces() {
     }
     assert_eq!(legible_foreground(0xf1f3f7, 0x3b3b3b), 0xf1f3f7);
     assert_eq!(legible_foreground(0x254e9e, 0xe8ebed), 0x254e9e);
+}
+
+
+#[test]
+fn contrast_and_dim_match_xterm_examples() {
+    assert_eq!(contrast_floor(0x24273a), 3.);
+    assert_eq!(contrast_floor(0xffffff), 4.5);
+    assert_eq!(legible_foreground_at(0x555555, 0, 3.), 0x666666);
+    assert_eq!(legible_foreground_at(0xcccccc, 0xffffff, 4.5), 0x767676);
+    assert_eq!(mix_ink(0xcad3f5, 0x24273a, 50), 0x777d98);
 }

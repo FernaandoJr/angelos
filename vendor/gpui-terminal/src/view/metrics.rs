@@ -20,7 +20,9 @@ pub(crate) struct CellMetrics {
 impl CellMetrics {
     pub(crate) fn measure(style: &TerminalStyle, cx: &App) -> Self {
         let text_system = cx.text_system();
-        let font_id = text_system.resolve_font(&font(style.font_family.clone()));
+        let mut regular_font = font(style.font_family.clone());
+        regular_font.weight = style.regular_weight;
+        let font_id = text_system.resolve_font(&regular_font);
         let width = text_system.em_advance(font_id, style.font_size)
                                .map_or(FALLBACK_CELL_WIDTH, f32::from);
         let height = line_height(f32::from(text_system.ascent(font_id, style.font_size)),
