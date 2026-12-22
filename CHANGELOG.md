@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## Unreleased`r`n`r`n## 0.14.2`r`n`r`n- Allow projects to use any local folder, with Git-only controls hidden when unavailable.
 
 - Add any local folder as a project. Open chats and terminals in the selected directory and show source control only when Git is available.
 
