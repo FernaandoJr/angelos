@@ -14,6 +14,7 @@ mod live;
 mod local_profile;
 mod mcp;
 mod platform;
+mod preview;
 mod project_dialog;
 mod project_identity;
 mod project_sessions;
@@ -44,7 +45,6 @@ use gpui_kit::*;
 use workspace::Workspace;
 
 fn main() -> io::Result<()> {
-    diagnostics::event("process.start", serde_json::json!({}));
     let mut args = env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("--update-version") => return io::stdout().write_all(updates::INSTALLED.as_bytes()),
@@ -65,6 +65,8 @@ fn main() -> io::Result<()> {
     };
     if args.peek().is_some_and(|arg| arg == "agent") {
         args.next();
+        preview::init_child_data()?;
+        diagnostics::event("process.start", serde_json::json!({}));
         if args.peek().is_some_and(|arg| arg == "serve") {
             return mcp::serve();
         }
@@ -77,8 +79,16 @@ fn main() -> io::Result<()> {
         attach_agent_console();
         return accounts::agent_cli(args);
     }
-    let language = i18n::Language::resolve(accounts::saved_language());
-    if let Err(error) = run_desktop(args, language, update_marker) {
+    let mode = preview::parse(&mut args);
+    let default_desktop = matches!(mode, Ok(None));
+    let result = mode.and_then(|mode| run_desktop(args, mode, update_marker));
+    if let Err(error) = result {
+        let saved_language = if default_desktop || preview::data().is_some() {
+            accounts::saved_language()
+        } else {
+            None
+        };
+        let language = i18n::Language::resolve(saved_language);
         let detail = i18n::UiError::from(error).localized(language);
         eprintln!(
             "{}",
@@ -108,7 +118,7 @@ fn attach_agent_console() {
 
 fn run_desktop(
     args: impl Iterator<Item = std::ffi::OsString>,
-    language: i18n::Language,
+    mode: Option<preview::Mode>,
     update_marker: Option<PathBuf>,
 ) -> io::Result<()> {
     let homes = args
@@ -136,21 +146,31 @@ fn run_desktop(
         ));
     }
 
+    let preview = mode.map(preview::Preview::open).transpose()?;
+    let language = i18n::Language::resolve(accounts::saved_language());
+    diagnostics::event("process.start", serde_json::json!({}));
     let Some(_window_lock) = platform::acquire_window_lock()? else {
         diagnostics::event("process.window_already_open", serde_json::json!({}));
         #[cfg(windows)]
         tray::request_activation();
         return Ok(());
     };
-    let launch_args: Vec<_> = homes
+    let launch_args: Vec<_> = preview
         .iter()
-        .map(|path| path.as_os_str().to_owned())
+        .flat_map(preview::Preview::restart_args)
+        .chain(homes.iter().map(|path| path.as_os_str().to_owned()))
         .collect();
+    let title = preview
+        .as_ref()
+        .map_or_else(|| "Angelos".to_owned(), preview::Preview::title);
     gpui_kit::application()
         .with_assets(crate::assets::AngelosAssets)
         .with_restart_arguments(launch_args.clone())
         .run(move |cx| {
             gpui_kit::init(cx);
+            if preview::data().is_some() {
+                cx.on_app_restart(|_| preview::mark_restart()).detach();
+            }
             Workspace::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1060.), px(710.)), cx);
             let options = WindowOptions {
@@ -158,7 +178,7 @@ fn run_desktop(
                 ..TitleBar::window_options()
             };
             if let Err(error) = gpui_kit::open_window(options, cx, move |window, cx| {
-                window.set_window_title("Angelos");
+                window.set_window_title(&title);
                 let workspace = Workspace::new(homes, window, cx);
                 let navigation_writes = workspace.read(cx).navigation_writes();
                 #[cfg(feature = "whatsapp")]
@@ -202,7 +222,10 @@ fn run_desktop(
                     workspace.update_restart_args = launch_args
                 });
                 #[cfg(windows)]
-                tray::install(&workspace, window, cx);
+                tray::install(&workspace, window, cx, &title);
+                if preview::data().is_some() {
+                    return workspace;
+                }
                 let weak = workspace.downgrade();
                 window.on_next_frame(move |window, cx| {
                     if let Some(marker) = update_marker {
@@ -224,5 +247,8 @@ fn run_desktop(
             }
         });
     diagnostics::event("process.exit", serde_json::json!({}));
+    if let Some(preview) = preview {
+        preview.clean_up();
+    }
     Ok(())
 }

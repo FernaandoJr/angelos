@@ -16,7 +16,8 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(self.update_check, UpdateCheck::Checking)
+        if crate::preview::data().is_some()
+            || matches!(self.update_check, UpdateCheck::Checking)
             || !matches!(self.update_transfer, updates::Transfer::Idle)
         {
             return;

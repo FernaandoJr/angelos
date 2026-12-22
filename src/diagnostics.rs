@@ -65,11 +65,18 @@ impl LogSink {
     }
 }
 
+static LOG: Mutex<Option<LogSink>> = Mutex::new(Some(LogSink {
+    file: None,
+    failure: None,
+}));
+
+pub(crate) fn close() {
+    if let Ok(mut log) = LOG.lock() {
+        *log = None;
+    }
+}
+
 pub(crate) fn event(name: &str, fields: Value) {
-    static LOG: Mutex<LogSink> = Mutex::new(LogSink {
-        file: None,
-        failure: None,
-    });
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
@@ -96,7 +103,9 @@ pub(crate) fn event(name: &str, fields: Value) {
         return;
     }
     line.push(b'\n');
-    if let Ok(mut log) = LOG.lock() {
+    if let Ok(mut log) = LOG.lock()
+        && let Some(log) = log.as_mut()
+    {
         log.write(&line, elapsed.as_millis());
     }
 }

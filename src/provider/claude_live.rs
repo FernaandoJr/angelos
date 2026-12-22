@@ -41,12 +41,16 @@ fn settings_json(executable: &Path) -> Value {
 }
 
 fn mcp_config_json(executable: &Path, home: &Path) -> Value {
-    json!({"mcpServers": {"angelos": {
+    let mut config = json!({"mcpServers": {"angelos": {
         "type": "stdio",
         "command": executable,
         "args": ["agent", "serve"],
         "env": {"ANGELOS_AGENT": home},
-    }}})
+    }}});
+    if let Some(data) = crate::preview::data() {
+        config["mcpServers"]["angelos"]["env"][crate::preview::CHILD_DATA_ENV] = json!(data);
+    }
+    config
 }
 
 #[derive(Deserialize)]

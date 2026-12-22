@@ -106,19 +106,28 @@ pub(crate) fn publish_directory(source: &Path, destination: &Path) -> io::Result
 }
 
 #[cfg(windows)]
+pub(crate) const DATA_DIRECTORY_NAME: &str = "Angelos";
+#[cfg(not(windows))]
+pub(crate) const DATA_DIRECTORY_NAME: &str = "angelos";
+
 pub(crate) fn data_dir() -> io::Result<PathBuf> {
+    crate::preview::data().map_or_else(default_data_dir, |path| Ok(path.to_owned()))
+}
+
+#[cfg(windows)]
+fn default_data_dir() -> io::Result<PathBuf> {
     env::var_os("LOCALAPPDATA")
-        .map(|path| PathBuf::from(path).join("Angelos"))
+        .map(|path| PathBuf::from(path).join(DATA_DIRECTORY_NAME))
         .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::NotFound, "localAppDataUnavailable"))
 }
 
 #[cfg(not(windows))]
-pub(crate) fn data_dir() -> io::Result<PathBuf> {
+fn default_data_dir() -> io::Result<PathBuf> {
     env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
-        .map(|path| path.join("angelos"))
+        .map(|path| path.join(DATA_DIRECTORY_NAME))
         .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::NotFound, "homeDirectoryUnavailable"))
 }
 
@@ -143,7 +152,7 @@ pub(crate) fn create_data_dir(path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn acquire_window_lock() -> io::Result<Option<std::os::windows::io::OwnedHandle>> {
-    desktop_mutex("Local\\Angelos.Desktop")
+    desktop_mutex(&crate::preview::window_namespace())
 }
 
 #[cfg(windows)]
@@ -169,9 +178,14 @@ fn desktop_mutex(name: &str) -> io::Result<Option<std::os::windows::io::OwnedHan
 
 #[cfg(not(windows))]
 pub(crate) fn acquire_window_lock() -> io::Result<Option<fs::File>> {
-    let directory = env::home_dir()
-        .ok_or_else(|| crate::i18n::io_message(io::ErrorKind::Other, "homeDirectoryUnavailable"))?
-        .join(".local/state/angelos");
+    let directory = match crate::preview::data() {
+        Some(data) => data.to_owned(),
+        None => env::home_dir()
+            .ok_or_else(|| {
+                crate::i18n::io_message(io::ErrorKind::Other, "homeDirectoryUnavailable")
+            })?
+            .join(".local/state/angelos"),
+    };
     create_data_dir(&directory)?;
     let lock = fs::OpenOptions::new()
         .read(true)

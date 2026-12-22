@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## v0.13.0
+
+Angelos 0.13.0 adds isolated desktop previews so you can test local builds while keeping the installed app and its conversations open.
+
+### Added
+
+- Open an independent temporary window with `--preview`, or reuse a named environment with `--preview-name development`.
+- Preview windows have separate settings, profiles, conversations, and logs. Restarting keeps the same preview, and closing a temporary preview cleans up its data while preserving its default managed worktree directory when it contains files.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
+### Contributors
+
+- Isolated desktop previews by @FernaandoJr in [#45](https://github.com/FernaandoJr/angelos/pull/45).
+
 ## v0.12.1
 
 Angelos 0.12.1 simplifies automatic Codex account rotation.

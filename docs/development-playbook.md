@@ -65,6 +65,51 @@ try {
 
 For Linux, run `XDG_DATA_HOME="$(mktemp -d)" ./target/debug/angelos` in a graphical session. An isolated Xvfb display is useful for repeatable mouse, focus, and resize tests where the graphics stack supports it. Use temporary fixtures and avoid sending test prompts from the user's live conversations.
 
+## Desktop previews
+
+Run a temporary preview while the installed app is open.
+
+```powershell
+cargo build --locked
+.\target\debug\angelos.exe --preview
+.\target\debug\angelos.exe --preview-name development
+```
+
+On Linux, use `./target/debug/angelos` with the same flags. Place the
+flag before any positional startup directories. Both flags work with debug
+and release builds.
+
+- Each `--preview` launch opens its own window with fresh data. Restarting
+  from the app menu keeps that data. A normal exit removes the data, including
+  logs. Angelos preserves the directory if it contains managed Git worktrees.
+  An interrupted process can also leave its directory behind.
+- `--preview-name development` reopens a persistent environment. Names are
+  case-insensitive and accept up to 48 ASCII letters, digits, hyphens, or
+  underscores. A second launch with the same name keeps the existing window
+  and requests activation on Windows.
+- Preview data lives in the `angelos-previews` directory beside the normal
+  application data directory, under `named` or `temporary`. Previews start with
+  empty profiles. Sign in with a test profile when testing a provider.
+- The executable and real repository files are shared if you choose the same
+  paths. Use a disposable Git worktree for tests that edit files or the index.
+  The preview cannot install Angelos updates.
+- Windows keeps running executables open. To rebuild while a preview is open,
+  launch it from a separate copy of the executable.
+
+```powershell
+$previewExe = Join-Path ([IO.Path]::GetTempPath()) ("angelos-preview-" + [guid]::NewGuid() + ".exe")
+Copy-Item -LiteralPath .\target\debug\angelos.exe -Destination $previewExe
+Start-Process -FilePath $previewExe -ArgumentList '--preview'
+```
+
+For a smoke test, keep the normal window open and launch several temporary
+previews and two differently named previews. Verify the titles and data
+directories, launch the same named preview twice, restart one preview from
+the app menu, and close each temporary preview. Check that its directory
+disappears and the remaining windows stay open. Reopen a named preview to
+verify persistence. For delegation, use test profiles and verify that each
+MCP server lists only projects and chats from its own environment.
+
 ## Terminal input by CLI
 
 The shared terminal view accepts a `PromptInput` profile from the code that launches a CLI. The Codex launcher supplies its newline sequence, multiline paste behavior, and file and image capabilities. Ordinary shells keep their own input behavior. A future provider declares its supported capabilities at launch. Verify these against the provider's real CLI before enabling them.
