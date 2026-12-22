@@ -27,7 +27,7 @@ impl Workspace {
                 .background_spawn(async move {
                     let data = crate::platform::data_dir()?;
                     let guard = project.session_guard(&data)?;
-                    let path = project.resolve_checkout(&path)?;
+                    let path = project.resolve_directory(&path)?;
                     let worktree = project
                         .managed_checkout_at(&data, &path)?
                         .map(|record| record.id);
@@ -176,7 +176,7 @@ impl Workspace {
                                         if let Some(id) = worktree {
                                             checkout = project.managed_checkout(&data, *id)?.path;
                                         }
-                                        let path = project.resolve_checkout(
+                                        let path = project.resolve_directory(
                                             project.current_checkout(&checkout),
                                         )?;
                                         Ok((path, guard))

@@ -114,7 +114,7 @@ impl ChatLaunch {
 }
 
 struct PreparedChat {
-    worktree: Uuid,
+    worktree: Option<Uuid>,
     path: PathBuf,
     live: Box<dyn AgentSession>,
     fallback: Option<PreparedFallback>,
@@ -151,17 +151,26 @@ impl ChatPreparation {
         let result = (|| {
             let data = crate::platform::data_dir()?;
             let guard = repository.session_guard(&data)?;
-            let worktree = match target.or(saved_worktree) {
-                Some(id) if target != Some(chat) => repository.managed_checkout(&data, id)?,
-                _ => repository.ensure_chat_checkout(&data, chat)?,
+            let (path, worktree) = if repository.folder_backed
+                && target.or(saved_worktree).is_none()
+            {
+                (repository.folder_directory()?, None)
+            } else {
+                let worktree = match target.or(saved_worktree) {
+                    Some(id) if target != Some(chat) => repository.managed_checkout(&data, id)?,
+                    _ => repository.ensure_chat_checkout(&data, chat)?,
+                };
+                if worktree.phase != crate::projects::CheckoutPhase::Ready {
+                    return Err(crate::i18n::io_message(
+                        io::ErrorKind::NotFound,
+                        "gitCheckoutUnavailable",
+                    ));
+                }
+                (
+                    repository.resolve_checkout(&worktree.path)?,
+                    Some(worktree.id),
+                )
             };
-            if worktree.phase != crate::projects::CheckoutPhase::Ready {
-                return Err(crate::i18n::io_message(
-                    io::ErrorKind::NotFound,
-                    "gitCheckoutUnavailable",
-                ));
-            }
-            let path = repository.resolve_checkout(&worktree.path)?;
             let mut previous = repository.previous_checkout_paths(&path).to_vec();
             if target.is_some()
                 && let Some(old) = saved_worktree
@@ -218,7 +227,7 @@ impl ChatPreparation {
             };
             live.hold_checkout(guard);
             Ok::<_, io::Error>(PreparedChat {
-                worktree: worktree.id,
+                worktree,
                 path,
                 live,
                 fallback,
@@ -445,7 +454,7 @@ impl Workspace {
                     .unwrap()
                     .chat_mut(&chat)
                     .unwrap();
-                binding.worktree = Some(worktree);
+                binding.worktree = worktree;
                 if let Some(fallback) = &fallback {
                     binding.account = fallback.account.clone();
                     binding.thread = Some(fallback.thread.clone());

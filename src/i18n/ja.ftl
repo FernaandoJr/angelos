@@ -773,3 +773,6 @@ terminalColorSettingsHelp = テーマエディターでテキスト、補助テ�
 terminalDimColor = 補助テキスト
 terminalSelectionText = 選択したテキスト
 terminalCursorText = カーソル下のテキスト
+
+addLocalFolder = ローカルフォルダーを追加
+selectProjectFolder = プロジェクトフォルダーを選択

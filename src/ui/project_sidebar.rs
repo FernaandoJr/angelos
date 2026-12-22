@@ -25,11 +25,12 @@ impl Workspace {
             let clone_target = workspace.clone();
             let popup = popup
                 .item(
-                    PopupMenuItem::new(crate::i18n::message!(language, "addLocalRepository"))
-                        .on_click(move |_, window, cx| {
+                    PopupMenuItem::new(crate::i18n::message!(language, "addLocalFolder")).on_click(
+                        move |_, window, cx| {
                             let _ =
                                 add_target.update(cx, |this, cx| this.register_project(window, cx));
-                        }),
+                        },
+                    ),
                 )
                 .item(
                     PopupMenuItem::new(crate::i18n::message!(language, "cloneByUrl")).on_click(
@@ -49,6 +50,7 @@ impl Workspace {
                 .read(cx)
                 .projects
                 .iter()
+                .filter(|project| project.has_git())
                 .fold(popup, |popup, project| {
                     let workspace = workspace.clone();
                     let project = project.clone();
@@ -323,102 +325,107 @@ impl Workspace {
                                                 });
                                             }),
                                         )
-                                        .submenu(
-                                            message!(language, "projectWorkspaceTools"),
-                                            window,
-                                            cx,
-                                            move |menu, _, _| {
-                                                let create = tools.clone();
-                                                let edit = tools.clone();
-                                                let import = tools.clone();
-                                                let archived = tools.clone();
-                                                let batch = tools.clone();
-                                                let create_project = tools_project.clone();
-                                                let edit_project = tools_project.clone();
-                                                let archive_project = tools_project.clone();
-                                                let batch_project = tools_project.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new(message!(
-                                                        language,
-                                                        "newWorkspaceMenu"
-                                                    ))
-                                                    .on_click(move |_, window, cx| {
-                                                        let _ = create.update(cx, |this, cx| {
-                                                            this.begin_project_worktree(
-                                                                create_project.clone(),
-                                                                window,
-                                                                cx,
-                                                            )
-                                                        });
-                                                    }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new(message!(
-                                                        language,
-                                                        "preferencesMenu"
-                                                    ))
-                                                    .on_click(move |_, window, cx| {
-                                                        let _ = edit.update(cx, |this, cx| {
-                                                            this.select_project(
-                                                                edit_project.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                            this.edit_project_preferences(
-                                                                &edit_project,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        });
-                                                    }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new(message!(
-                                                        language,
-                                                        "importWorktreeMenu"
-                                                    ))
-                                                    .on_click(move |_, window, cx| {
-                                                        let _ = import.update(cx, |this, cx| {
-                                                            this.import_project_checkout(
-                                                                id, window, cx,
-                                                            )
-                                                        });
-                                                    }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new(message!(
-                                                        language,
-                                                        "archivedAndMissingMenu"
-                                                    ))
-                                                    .on_click(move |_, window, cx| {
-                                                        let _ = archived.update(cx, |this, cx| {
-                                                            this.select_project(
-                                                                archive_project.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                            this.show_archived = true;
-                                                            cx.notify();
-                                                        });
-                                                    }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new(message!(
-                                                        language,
-                                                        "reviewArchiveSuggestions"
-                                                    ))
-                                                    .on_click(move |_, window, cx| {
-                                                        let _ = batch.update(cx, |this, cx| {
-                                                            this.review_archive_batch(
-                                                                batch_project.clone(),
-                                                                window,
-                                                                cx,
-                                                            )
-                                                        });
-                                                    }),
-                                                )
-                                            },
-                                        )
+                                        .when(tools_project.has_git(), |popup| {
+                                            popup.submenu(
+                                                message!(language, "projectWorkspaceTools"),
+                                                window,
+                                                cx,
+                                                move |menu, _, _| {
+                                                    let create = tools.clone();
+                                                    let edit = tools.clone();
+                                                    let import = tools.clone();
+                                                    let archived = tools.clone();
+                                                    let batch = tools.clone();
+                                                    let create_project = tools_project.clone();
+                                                    let edit_project = tools_project.clone();
+                                                    let archive_project = tools_project.clone();
+                                                    let batch_project = tools_project.clone();
+                                                    menu.item(
+                                                        PopupMenuItem::new(message!(
+                                                            language,
+                                                            "newWorkspaceMenu"
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                create.update(cx, |this, cx| {
+                                                                    this.begin_project_worktree(
+                                                                        create_project.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    )
+                                                                });
+                                                        }),
+                                                    )
+                                                    .item(
+                                                        PopupMenuItem::new(message!(
+                                                            language,
+                                                            "preferencesMenu"
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = edit.update(cx, |this, cx| {
+                                                                this.select_project(
+                                                                    edit_project.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                                this.edit_project_preferences(
+                                                                    &edit_project,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            });
+                                                        }),
+                                                    )
+                                                    .item(
+                                                        PopupMenuItem::new(message!(
+                                                            language,
+                                                            "importWorktreeMenu"
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                import.update(cx, |this, cx| {
+                                                                    this.import_project_checkout(
+                                                                        id, window, cx,
+                                                                    )
+                                                                });
+                                                        }),
+                                                    )
+                                                    .item(
+                                                        PopupMenuItem::new(message!(
+                                                            language,
+                                                            "archivedAndMissingMenu"
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                archived.update(cx, |this, cx| {
+                                                                    this.select_project(
+                                                                        archive_project.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                    this.show_archived = true;
+                                                                    cx.notify();
+                                                                });
+                                                        }),
+                                                    )
+                                                    .item(
+                                                        PopupMenuItem::new(message!(
+                                                            language,
+                                                            "reviewArchiveSuggestions"
+                                                        ))
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ = batch.update(cx, |this, cx| {
+                                                                this.review_archive_batch(
+                                                                    batch_project.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        }),
+                                                    )
+                                                },
+                                            )
+                                        })
                                         .separator()
                                         .item(
                                             PopupMenuItem::new(message!(
@@ -533,6 +540,10 @@ impl Workspace {
             .and_then(|state| state.projects.get(&project))
             .and_then(|session| session.chats().get(&chat));
         let bound = binding.and_then(|binding| binding.worktree);
+        let has_git = self
+            .projects
+            .iter()
+            .any(|entry| entry.id == project && entry.has_git());
         let mut worktrees: Vec<_> = self
             .project_worktrees
             .get(&project)
@@ -588,23 +599,24 @@ impl Workspace {
                                 let move_to = target.clone();
                                 let new_chat = target.clone();
                                 let destinations = worktrees.clone();
-                                let menu = menu.item(
-                                    PopupMenuItem::new(crate::i18n::message!(
-                                        language,
-                                        "projectChatPrivateWorktree"
-                                    ))
-                                    .checked(bound.is_none() || bound == Some(chat))
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            let _ = private.update(cx, |this, cx| {
-                                                this.move_project_chat(
-                                                    project, chat, chat, window, cx,
-                                                )
-                                            });
-                                        },
-                                    ),
-                                );
-                                let menu = if worktrees.is_empty() {
+                                let menu =
+                                    menu.when(has_git, |menu| {
+                                        menu.item(
+                                            PopupMenuItem::new(crate::i18n::message!(
+                                                language,
+                                                "projectChatPrivateWorktree"
+                                            ))
+                                            .checked(bound.is_none() || bound == Some(chat))
+                                            .on_click(move |_, window, cx| {
+                                                let _ = private.update(cx, |this, cx| {
+                                                    this.move_project_chat(
+                                                        project, chat, chat, window, cx,
+                                                    )
+                                                });
+                                            }),
+                                        )
+                                    });
+                                let menu = if !has_git || worktrees.is_empty() {
                                     menu
                                 } else {
                                     menu.submenu(

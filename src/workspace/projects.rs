@@ -116,13 +116,24 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let picker = self.pick_project_folder("selectGitRepository", cx);
+        let picker = self.pick_project_folder(
+            if create {
+                "selectGitRepository"
+            } else {
+                "selectProjectFolder"
+            },
+            cx,
+        );
         let selected = self.selected_project;
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
                 Ok(Some(path)) => cx
                     .background_spawn(async move {
-                        let project = crate::projects::register(&path)?;
+                        let project = if create {
+                            crate::projects::register(&path)?
+                        } else {
+                            crate::projects::register_folder(&path)?
+                        };
                         let projects = crate::projects::list()?;
                         Ok::<_, io::Error>((project, projects))
                     })
@@ -252,7 +263,7 @@ impl Workspace {
                 );
             self.layout.selected_checkout = Some(checkout.clone());
             self.reset_git_destination(window, cx);
-            if self.git_panel.open {
+            if self.git_panel.open && project.has_git() {
                 self.refresh_git_preview(project.clone(), checkout, None, window, cx);
             }
             self.terminal_find_target = None;
@@ -273,6 +284,11 @@ impl Workspace {
             return;
         }
         self.select_project(project.clone(), window, cx);
+        if !project.has_git() {
+            let path = project.primary_checkout.clone();
+            self.open_checkout_terminal(project, path, window, cx);
+            return;
+        }
         let resolved = project.clone().with_defaults(&self.layout.project_defaults);
         self.worktree_form = Some(project.id);
         self.worktree_review = None;

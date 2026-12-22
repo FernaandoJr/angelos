@@ -194,7 +194,10 @@ fn archive_rejects_late_lock_ignored_content_detached_head_and_conflicts() -> io
     run(repo, &["worktree", "lock", path.to_str().unwrap()])?;
     assert!(project.archive_checkout(&data, &approval).is_err());
     Repository::discover(repo)?.unlock_checkout(path)?;
-    std::fs::write(project.common_dir.join("info/exclude"), "cache.tmp\n")?;
+    std::fs::write(
+        project.common_dir.as_ref().unwrap().join("info/exclude"),
+        "cache.tmp\n",
+    )?;
     std::fs::write(path.join("cache.tmp"), "preserve")?;
     assert!(project.archive_checkout(&data, &approval).is_err());
     assert_eq!(std::fs::read_to_string(path.join("cache.tmp"))?, "preserve");

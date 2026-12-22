@@ -279,6 +279,20 @@ fn check_delegation(
     sender_provider: &str,
     project_scope: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    check_project_delegation(sender_provider, project_scope, false)
+}
+
+#[test]
+fn folder_project_delegation_uses_the_bound_chat_without_git()
+-> Result<(), Box<dyn std::error::Error>> {
+    check_project_delegation("codex", true, true)
+}
+
+fn check_project_delegation(
+    sender_provider: &str,
+    project_scope: bool,
+    folder: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
     let data = fixture
         .path()
@@ -300,13 +314,17 @@ fn check_delegation(
         )?;
     }
     let repo = fixture.path().join("repo");
-    assert!(
-        Command::new("git")
-            .args(["init", "-q", "-b", "topic"])
-            .arg(&repo)
-            .status()?
-            .success()
-    );
+    if folder {
+        fs::create_dir(&repo)?;
+    } else {
+        assert!(
+            Command::new("git")
+                .args(["init", "-q", "-b", "topic"])
+                .arg(&repo)
+                .status()?
+                .success()
+        );
+    }
     let root = repo.canonicalize()?;
     let source_project = uuid::Uuid::new_v4();
     let peer_project = uuid::Uuid::new_v4();
@@ -319,7 +337,7 @@ fn check_delegation(
             "version": 1,
             "projects": [
                 {"id": source_project, "name": "Backend", "primary_checkout": "/unused", "common_dir": "/unused/.git"},
-                {"id": peer_project, "name": "Frontend", "primary_checkout": root, "common_dir": root.join(".git")}
+                {"id": peer_project, "name": "Frontend", "primary_checkout": root, "folder_backed": folder, "common_dir": (!folder).then(|| root.join(".git"))}
             ]
         }).to_string())?;
         fs::write(data.join("project-sessions.json"), json!({
@@ -329,19 +347,21 @@ fn check_delegation(
                     (other_chat.to_string()): {"account": "receiver", "enabled": true}
                 }, "tabs": []},
                 (peer_project.to_string()): {"chats": {
-                    (peer_chat.to_string()): {"account": "receiver", "enabled": true, "worktree": worktree}
+                    (peer_chat.to_string()): {"account": "receiver", "enabled": true, "worktree": (!folder).then_some(worktree)}
                 }, "tabs": []}
             }
         }).to_string())?;
-        let managed = data.join("worktrees").join(peer_project.to_string());
-        fs::create_dir_all(&managed)?;
-        fs::write(
-            managed.join(format!("{worktree}.json")),
-            json!({
-                "id": worktree, "path": root, "branch": "refs/heads/topic", "phase": "ready"
-            })
-            .to_string(),
-        )?;
+        if !folder {
+            let managed = data.join("worktrees").join(peer_project.to_string());
+            fs::create_dir_all(&managed)?;
+            fs::write(
+                managed.join(format!("{worktree}.json")),
+                json!({
+                    "id": worktree, "path": root, "branch": "refs/heads/topic", "phase": "ready"
+                })
+                .to_string(),
+            )?;
+        }
     }
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let token = receiver.join("token");
@@ -355,7 +375,7 @@ fn check_delegation(
         },
         json!({
             "address":format!("ws://{}",listener.local_addr()?), "token_file":token,
-            "checkout":{"root":root,"git_dir":root.join(".git")},
+            "checkout":{"root":root,"git_dir":(!folder).then(|| root.join(".git"))},
             "workspace_session": project_scope.then_some(peer_chat)
         })
         .to_string(),
@@ -534,6 +554,14 @@ fn check_delegation(
         let target = call("get_agent", json!({"chat_id": peer_chat}));
         assert_eq!(target["available"], true, "{target}");
         assert_eq!(target["project_id"], json!(peer_project));
+        if folder {
+            assert!(target["worktree_id"].is_null());
+            assert!(target["branch"].is_null());
+            assert_eq!(
+                call("list_worktrees", json!({"project_id": peer_project})),
+                json!([])
+            );
+        }
         (json!({"chat_id": peer_chat}), target["thread_id"].clone())
     } else {
         assert_eq!(agents[0]["branch"], "topic");

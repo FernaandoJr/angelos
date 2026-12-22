@@ -773,3 +773,6 @@ terminalColorSettingsHelp = Edit teks, teks sekunder, kursor, seleksi, dan warna
 terminalDimColor = Teks sekunder
 terminalSelectionText = Teks yang dipilih
 terminalCursorText = Teks di bawah kursor
+
+addLocalFolder = Tambahkan folder lokal
+selectProjectFolder = Pilih folder proyek
