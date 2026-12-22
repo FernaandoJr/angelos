@@ -10,13 +10,27 @@ use std::{
 #[test]
 fn project_discovery_returns_stable_ids_without_local_paths()
 -> Result<(), Box<dyn std::error::Error>> {
+    assert_project_discovery(false)
+}
+
+#[test]
+fn preview_mcp_uses_its_own_catalog_and_logs() -> Result<(), Box<dyn std::error::Error>> {
+    assert_project_discovery(true)
+}
+
+fn assert_project_discovery(preview: bool) -> Result<(), Box<dyn std::error::Error>> {
     let fixture = tempfile::tempdir()?;
     let (variable, app_dir) = if cfg!(windows) {
         ("LOCALAPPDATA", "Angelos")
     } else {
         ("XDG_DATA_HOME", "angelos")
     };
-    let data = fixture.path().join(app_dir);
+    let default_data = fixture.path().join(app_dir);
+    let data = if preview {
+        fixture.path().join("preview").join(app_dir)
+    } else {
+        default_data.clone()
+    };
     let home = data.join("accounts").join("sender");
     fs::create_dir_all(&home)?;
     fs::write(
@@ -57,7 +71,12 @@ fn project_discovery_returns_stable_ids_without_local_paths()
         })
         .to_string(),
     )?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_angelos"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_angelos"));
+    command.env_remove("ANGELOS_PREVIEW_DATA");
+    if preview {
+        command.env("ANGELOS_PREVIEW_DATA", &data);
+    }
+    let mut child = command
         .args(["agent", "serve"])
         .env(variable, fixture.path())
         .env("ANGELOS_AGENT", &home)
@@ -92,6 +111,10 @@ fn project_discovery_returns_stable_ids_without_local_paths()
     drop(input);
     let output = child.wait_with_output()?;
     assert!(output.status.success());
+    assert!(data.join("logs").is_dir());
+    if preview {
+        assert!(!default_data.exists());
+    }
     let stdout = std::str::from_utf8(&output.stdout)?;
     let mut lines = stdout.lines();
     let response: Value = serde_json::from_str(lines.next().unwrap())?;

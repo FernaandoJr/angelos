@@ -13,7 +13,12 @@ use gpui_kit::{
 impl Workspace {
     pub(super) fn updates_view(&self, cx: &Context<Self>) -> impl IntoElement {
         let language = crate::i18n::Language::resolve(self.layout.language);
+        let preview = crate::preview::data().is_some();
         let (message, color) = match &self.update_check {
+            UpdateCheck::Ready if preview => (
+                crate::i18n::message!(language, "previewUpdatesDisabled"),
+                colors(cx).muted,
+            ),
             UpdateCheck::Ready => (
                 crate::i18n::message!(language, "updatesHelp"),
                 colors(cx).muted,
@@ -104,7 +109,7 @@ impl Workspace {
                     crate::ui::action_button("check-for-updates")
                         .label(crate::i18n::message!(language, "checkForUpdates"))
                         .small()
-                        .disabled(checking)
+                        .disabled(preview || checking)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.check_updates(UpdateCheckSource::Settings, window, cx)
                         })),

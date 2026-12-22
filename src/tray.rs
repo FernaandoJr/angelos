@@ -36,8 +36,6 @@ use crate::{
     workspace::Workspace,
 };
 
-const ACTIVATION_EVENT: &str = "Local\\Angelos.Desktop.Activate";
-
 struct DesktopTray {
     icon: Option<TrayIcon>,
     workspace: WeakEntity<Workspace>,
@@ -52,7 +50,10 @@ struct DesktopTray {
 impl Global for DesktopTray {}
 
 fn activation_name() -> Vec<u16> {
-    ACTIVATION_EVENT.encode_utf16().chain([0]).collect()
+    format!("{}.Activate", crate::preview::window_namespace())
+        .encode_utf16()
+        .chain([0])
+        .collect()
 }
 
 pub(crate) fn request_activation() {
@@ -72,7 +73,12 @@ pub(crate) fn request_activation() {
     }
 }
 
-pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+pub(crate) fn install(
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+    title: &str,
+) {
     if let Some(hwnd) = hwnd(window) {
         // SAFETY: The HWND belongs to this UI thread and the subclass holds no Rust state.
         unsafe { SetWindowSubclass(hwnd, Some(caption_cursor), 0, 0) };
@@ -95,9 +101,13 @@ pub(crate) fn install(workspace: &Entity<Workspace>, window: &mut Window, cx: &m
     let activate = unsafe { OwnedHandle::from_raw_handle(event) };
     let language = Language::resolve(workspace.read(cx).layout.language);
     let open = MenuItem::new(translate(language, "trayOpen", None), true, None);
-    let updates = MenuItem::new(translate(language, "checkForUpdates", None), true, None);
+    let updates = MenuItem::new(
+        translate(language, "checkForUpdates", None),
+        crate::preview::data().is_none(),
+        None,
+    );
     let quit = MenuItem::new(translate(language, "trayQuit", None), true, None);
-    let icon = build_icon(&open, &updates, &quit, selection)
+    let icon = build_icon(&open, &updates, &quit, selection, title)
         .map_err(|error| {
             diagnostics::event(
                 "tray.install_failed",
@@ -169,13 +179,14 @@ fn build_icon(
     updates: &MenuItem,
     quit: &MenuItem,
     selection: u8,
+    title: &str,
 ) -> Result<TrayIcon, Box<dyn std::error::Error>> {
     let menu = Menu::new();
     menu.append_items(&[open, updates, &PredefinedMenuItem::separator(), quit])?;
     let icon = tray_image(selection)?;
     Ok(TrayIconBuilder::new()
         .with_icon(icon)
-        .with_tooltip("Angelos")
+        .with_tooltip(title)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()?)
@@ -279,7 +290,7 @@ pub(crate) fn hide_on_close(window: &Window, cx: &mut App) -> bool {
     let Some(workspace) = tray.workspace.upgrade() else {
         return false;
     };
-    if workspace.read(cx).layout.quit_on_close {
+    if crate::preview::data().is_some() || workspace.read(cx).layout.quit_on_close {
         return false;
     }
     let Some(hwnd) = hwnd(window) else {

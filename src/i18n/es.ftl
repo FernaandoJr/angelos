@@ -766,3 +766,6 @@ whatsappDestination = Conversación vinculada
 whatsappUnbound = Abre en el proyecto un chat Codex con una conversación activa y vincúlalo aquí.
 whatsappBind = Vincular chat actual
 whatsappUnbind = Quitar vínculo
+
+previewWindow = Vista previa
+previewUpdatesDisabled = Las actualizaciones están desactivadas en las ventanas de vista previa.

@@ -363,6 +363,9 @@ fn terminal_command(
             .arg("--append-system-prompt")
             .arg(AGENT_INSTRUCTIONS);
     }
+    if let Some(data) = crate::preview::data() {
+        command = command.env(crate::preview::CHILD_DATA_ENV, data.as_os_str());
+    }
     for &name in AMBIENT_AUTH {
         command = command.env_remove(name);
     }

@@ -766,3 +766,6 @@ whatsappDestination = Bound conversation
 whatsappUnbound = Open a Codex project chat with an active conversation, then bind it here.
 whatsappBind = Bind current chat
 whatsappUnbind = Clear binding
+
+previewWindow = Preview
+previewUpdatesDisabled = Updates are disabled in preview windows.

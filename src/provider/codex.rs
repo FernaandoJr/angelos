@@ -60,6 +60,13 @@ impl ProviderAdapter for CodexAdapter {
         program: &Path,
     ) -> io::Result<Box<dyn AgentSession>> {
         let mut options = Vec::from(session_options(&request.account.home, request.executable)?);
+        if let Some(data) = crate::preview::data() {
+            options.push(format!(
+                "mcp_servers.angelos.env.{}={}",
+                crate::preview::CHILD_DATA_ENV,
+                serde_json::to_string(data)?,
+            ));
+        }
         if let Some(checkout) = &request.checkout {
             options.push(format!(
                 "mcp_servers.angelos.env.ANGELOS_PROJECT_CHAT=\"{}\"",

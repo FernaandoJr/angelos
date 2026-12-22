@@ -757,3 +757,6 @@ whatsappDestination = Percakapan tertaut
 whatsappUnbound = Buka chat Codex proyek dengan percakapan aktif, lalu tautkan di sini.
 whatsappBind = Tautkan chat saat ini
 whatsappUnbind = Hapus tautan
+
+previewWindow = Pratinjau
+previewUpdatesDisabled = Pembaruan dinonaktifkan di jendela pratinjau.

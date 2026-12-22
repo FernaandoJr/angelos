@@ -567,7 +567,9 @@ impl Workspace {
                 .child(setting_row(
                     cx,
                     crate::i18n::message!(language, "localLogs"),
-                    if cfg!(windows) {
+                    if let Some(data) = crate::preview::data() {
+                        data.join("logs").display().to_string()
+                    } else if cfg!(windows) {
                         "%LOCALAPPDATA% / Angelos / logs".to_owned()
                     } else {
                         crate::i18n::message!(

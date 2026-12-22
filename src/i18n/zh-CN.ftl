@@ -757,3 +757,6 @@ whatsappDestination = 绑定的会话
 whatsappUnbound = 请打开项目中有活跃会话的 Codex 聊天，然后在此绑定。
 whatsappBind = 绑定当前聊天
 whatsappUnbind = 解除绑定
+
+previewWindow = 预览
+previewUpdatesDisabled = 预览窗口中已禁用更新。
