@@ -27,9 +27,10 @@ impl CellMetrics {
         let font_id = text_system.resolve_font(&regular_font);
         let width = text_system.em_advance(font_id, style.font_size)
                                .map_or(FALLBACK_CELL_WIDTH, f32::from);
-        let height = line_height(f32::from(text_system.ascent(font_id, style.font_size)),
-                                 f32::from(text_system.descent(font_id, style.font_size)));
-        let baseline = f32::from(text_system.baseline_offset(font_id, style.font_size, gpui_kit::px(height)));
+        let (height, baseline) = line_geometry(
+            f32::from(text_system.ascent(font_id, style.font_size)),
+            f32::from(text_system.descent(font_id, style.font_size)),
+        );
         Self { width: width.max(1.), height, baseline }
     }
 
@@ -61,8 +62,13 @@ impl CellMetrics {
 /// text system reports it negative (below the baseline), so adding it as
 /// given made every row shorter than its glyphs - lines overlapping, as if
 /// squashed together.
-pub(crate) fn line_height(ascent: f32, descent: f32) -> f32 {
-    (ascent + descent.abs()).ceil().max(1.)
+pub(crate) fn line_geometry(ascent: f32, descent: f32) -> (f32, f32) {
+    let glyph_height = ascent + descent.abs();
+    let height = glyph_height.ceil().max(1.);
+    // DirectWrite reports negative descent. Treat it as the distance below
+    // the baseline here, just as we do when sizing the cell.
+    let baseline = ascent + (height - glyph_height) / 2.;
+    (height, baseline)
 }
 
 /// How many whole cells fit in `length`; a negative length (a point left of
