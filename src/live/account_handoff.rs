@@ -21,6 +21,12 @@ pub(crate) struct AccountContinuation {
 }
 
 impl AccountContinuation {
+    fn still_expected(&self) -> io::Result<bool> {
+        Ok(!self.stopped.load(Ordering::Acquire)
+            && self.state.completed_turn.load(Ordering::Acquire) == 0
+            && !session_busy(&self.endpoint, &self.state)?)
+    }
+
     pub(crate) fn submit(
         self,
         project: Uuid,
@@ -61,11 +67,7 @@ impl AccountContinuation {
         };
         let mut rpc = Rpc::connect_until(&self.endpoint, Instant::now() + Duration::from_secs(4))?;
         let _binding = self.endpoint.binding_lock()?;
-        if self.stopped.load(Ordering::Acquire)
-            || self.state.completed_turn.load(Ordering::Acquire) != 0
-            || session_busy(&self.endpoint, &self.state)?
-            || self.endpoint.active_thread()? != self.thread
-        {
+        if !self.still_expected()? || self.endpoint.active_thread()? != self.thread {
             return Ok(None);
         }
         if !continuation_thread_ready(&mut rpc, &self.thread, &checkout.root)? {
@@ -73,10 +75,7 @@ impl AccountContinuation {
         }
         rpc.deadline = Instant::now() + Duration::from_secs(2);
         let before = recent_continuations(&mut rpc, &self.thread).ok();
-        if self.stopped.load(Ordering::Acquire)
-            || self.state.completed_turn.load(Ordering::Acquire) != 0
-            || session_busy(&self.endpoint, &self.state)?
-        {
+        if !self.still_expected()? {
             return Ok(None);
         }
         route.verify()?;
@@ -180,7 +179,7 @@ fn a_missing_acknowledgement_sends_one_request_and_a_rejection_stays_distinct() 
 }
 
 #[test]
-fn closing_the_destination_cancels_waiting_for_its_thread() -> io::Result<()> {
+fn a_new_user_turn_or_closed_destination_supersedes_continuation() -> io::Result<()> {
     let chat = Uuid::new_v4();
     let fixture = tempfile::tempdir()?;
     let continuation = AccountContinuation {
@@ -192,9 +191,27 @@ fn closing_the_destination_cancels_waiting_for_its_thread() -> io::Result<()> {
             workspace_session: Some(chat),
         },
         state: Arc::new(RelayState::default()),
-        stopped: Arc::new(AtomicBool::new(true)),
+        stopped: Arc::new(AtomicBool::new(false)),
         thread: "expected".into(),
     };
+    assert!(continuation.still_expected()?);
+    continuation
+        .state
+        .quota_fallback
+        .turn_pending
+        .store(true, Ordering::Release);
+    assert!(!continuation.still_expected()?);
+    continuation
+        .state
+        .quota_fallback
+        .turn_pending
+        .store(false, Ordering::Release);
+    continuation
+        .state
+        .completed_turn
+        .store(1, Ordering::Release);
+    assert!(!continuation.still_expected()?);
+    continuation.stopped.store(true, Ordering::Release);
     assert_eq!(
         continuation.submit(Uuid::new_v4(), chat, None, "reserve".into())?,
         None
