@@ -1,17 +1,16 @@
-//! Versioned messages and bounded replay state shared by the desktop and the
-//! future background terminal host.
-//!
-//! This module deliberately has no GPUI or process ownership code. Keeping the
-//! protocol independent lets the host and desktop tests exercise reconnect and
-//! replay behavior before PTY creation moves out of the desktop process.
+//! Local host and client transport for persistent project terminals.
 
 use std::{
     collections::VecDeque,
     fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -22,15 +21,19 @@ use gpui_terminal::{
 use interprocess::TryClone;
 use interprocess::local_socket::traits::{ListenerExt as _, Stream as _};
 use interprocess::local_socket::{
-    GenericFilePath, GenericNamespaced, ListenerOptions, Stream as LocalSocketStream, ToFsName,
-    ToNsName,
+    GenericFilePath, GenericNamespaced, ListenerNonblockingMode, ListenerOptions,
+    Stream as LocalSocketStream, ToFsName, ToNsName,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub(crate) const PROTOCOL_VERSION: u16 = 1;
-const ENDPOINT_FILE: &str = "terminal-host.json";
-const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+pub(crate) const PROTOCOL_VERSION: u16 = 2;
+const ENDPOINT_FILE: &str = "terminal-host-v2.json";
+const HOST_BIN_DIRECTORY: &str = "terminal-host-bin";
+const MAX_MESSAGE: u64 = 9 * 1024 * 1024;
+const HOST_RUNNING: u8 = 0;
+const HOST_STOPPING: u8 = 1;
+const HOST_STOPPED: u8 = 2;
 
 pub(crate) type SessionId = Uuid;
 
@@ -65,7 +68,6 @@ pub(crate) enum Request {
     },
     AttachSession {
         session_id: SessionId,
-        after_sequence: u64,
     },
     Input {
         session_id: SessionId,
@@ -80,6 +82,7 @@ pub(crate) enum Request {
         session_id: SessionId,
     },
     ShutdownHost,
+    Detach,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -98,6 +101,9 @@ pub(crate) enum Event {
         session_id: SessionId,
         sequence: u64,
         bytes: Vec<u8>,
+    },
+    Replay {
+        chunks: Vec<OutputChunk>,
     },
     SessionExit {
         session_id: SessionId,
@@ -141,36 +147,100 @@ struct HostSession {
     descriptor: SessionDescriptor,
     terminal: Terminal<PtyTransport>,
     replay: ReplayBuffer,
-    subscribers: Vec<mpsc::Sender<Event>>,
+    subscriber: Option<Subscriber>,
+    _activity: crate::projects::ActivityGuard,
 }
 
 type Sessions = Arc<Mutex<std::collections::HashMap<SessionId, HostSession>>>;
 
+#[derive(Clone)]
+struct Subscriber {
+    id: Uuid,
+    events: mpsc::SyncSender<Event>,
+    lagged: Arc<AtomicBool>,
+}
+
+impl HostSession {
+    fn publish(&mut self, event: Event) {
+        if let Some(subscriber) = &self.subscriber
+            && subscriber.events.try_send(event).is_err()
+        {
+            subscriber.lagged.store(true, Ordering::Release);
+        }
+    }
+
+    fn owned_by(&self, client: Uuid) -> bool {
+        self.subscriber
+            .as_ref()
+            .is_some_and(|subscriber| subscriber.id == client)
+    }
+}
+
 pub(crate) struct HostTransport {
-    stream: Arc<Mutex<LocalSocketStream>>,
+    requests: mpsc::SyncSender<Request>,
     session_id: SessionId,
     exited: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl HostTransport {
     pub(crate) fn spawn(
-        requested_session_id: Option<SessionId>,
-        command: &PtyCommand,
+        project_id: Uuid,
+        session_id: SessionId,
+        command: PtyCommand,
         sink: TerminalSink,
     ) -> io::Result<Self> {
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_exited = Arc::clone(&exited);
+        let (requests, pending) = mpsc::sync_channel(32);
+        thread::Builder::new()
+            .name("angelos-terminal-host-input".into())
+            .spawn(move || {
+                if let Err(error) = Self::connect(
+                    project_id,
+                    session_id,
+                    &command,
+                    &sink,
+                    &worker_exited,
+                    pending,
+                ) {
+                    worker_exited.store(true, std::sync::atomic::Ordering::Release);
+                    sink.input_failed(error.into());
+                    sink.exited(gpui_terminal::ExitReport::new(None));
+                }
+            })?;
+        Ok(Self {
+            requests,
+            session_id,
+            exited,
+        })
+    }
+
+    fn connect(
+        project_id: Uuid,
+        session_id: SessionId,
+        command: &PtyCommand,
+        sink: &TerminalSink,
+        exited: &Arc<std::sync::atomic::AtomicBool>,
+        pending: mpsc::Receiver<Request>,
+    ) -> io::Result<()> {
         let (program, args, cwd) = command.host_components().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "terminal command is not UTF-8")
         })?;
         let endpoint = connect_or_start_host()?;
+        let working_directory = cwd.into_os_string().into_string().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "terminal directory is not UTF-8",
+            )
+        })?;
         let stream = LocalSocketStream::connect(socket_name(&endpoint.address)?)?;
         let writer = Arc::new(Mutex::new(stream.try_clone()?));
-        let session_id = requested_session_id.unwrap_or_else(Uuid::new_v4);
         let descriptor = SessionDescriptor {
             session_id,
             profile_id: "desktop".into(),
-            project_id: None,
+            project_id: Some(project_id),
             chat_id: None,
-            working_directory: cwd.to_string_lossy().into_owned(),
+            working_directory: working_directory.clone(),
             shell: program.clone(),
             rows: sink.size().rows as u16,
             columns: sink.size().columns as u16,
@@ -184,7 +254,7 @@ impl HostTransport {
                 command: CommandSpec {
                     program,
                     args,
-                    working_directory: cwd.to_string_lossy().into_owned(),
+                    working_directory,
                 },
             },
         )?;
@@ -196,75 +266,82 @@ impl HostTransport {
         send_request(
             &writer,
             &endpoint.capability,
-            Request::AttachSession {
-                session_id,
-                after_sequence: u64::MAX,
-            },
+            Request::AttachSession { session_id },
         )?;
-        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let reader_exited = Arc::clone(&exited);
+        let reader_exited = Arc::clone(exited);
+        let sink = sink.clone();
         thread::Builder::new()
             .name("angelos-terminal-host-reader".into())
             .spawn(move || {
                 while let Ok(event) = read_event(&mut reader) {
                     match event {
                         Event::SessionOutput { bytes, .. } => sink.output(&bytes),
+                        Event::Replay { chunks } => {
+                            for chunk in chunks {
+                                sink.output(&chunk.bytes);
+                            }
+                        }
                         Event::SessionExit { code, .. } => {
                             reader_exited.store(true, std::sync::atomic::Ordering::Release);
                             sink.exited(gpui_terminal::ExitReport::new(code));
                             break;
                         }
-                        Event::Error { .. } => {}
+                        Event::Error { detail, .. } => {
+                            sink.input_failed(io::Error::other(detail).into());
+                            break;
+                        }
                         _ => {}
                     }
                 }
                 reader_exited.store(true, std::sync::atomic::Ordering::Release);
+                sink.exited(gpui_terminal::ExitReport::new(None));
             })?;
-        Ok(Self {
-            stream: writer,
-            session_id,
-            exited,
-        })
+        while let Ok(request) = pending.recv() {
+            send_request(&writer, &endpoint.capability, request)?;
+        }
+        send_request(&writer, &endpoint.capability, Request::Detach)
     }
 }
 
 impl Transport for HostTransport {
     fn write(&mut self, bytes: &[u8]) -> gpui_terminal::Result<()> {
-        send_request(
-            &self.stream,
-            &read_endpoint_file()?.capability,
-            Request::Input {
+        if self.exited.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(gpui_terminal::Error::Closed);
+        }
+        if bytes.len() > 1024 * 1024 + 16 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "terminal input exceeds 1 MiB",
+            )
+            .into());
+        }
+        self.requests
+            .try_send(Request::Input {
                 session_id: self.session_id,
                 bytes: bytes.to_vec(),
-            },
-        )
-        .map_err(gpui_terminal::Error::transport)
+            })
+            .map_err(|error| channel_error(error).into())
     }
 
     fn resize(&mut self, size: GridSize) -> gpui_terminal::Result<()> {
-        send_request(
-            &self.stream,
-            &read_endpoint_file()?.capability,
-            Request::Resize {
+        if self.exited.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        self.requests
+            .try_send(Request::Resize {
                 session_id: self.session_id,
                 rows: size.rows as u16,
                 columns: size.columns as u16,
-            },
-        )
-        .map_err(gpui_terminal::Error::transport)
+            })
+            .map_err(|error| channel_error(error).into())
     }
 
     fn terminate(&mut self) -> gpui_terminal::Result<()> {
-        if !self.exited.load(std::sync::atomic::Ordering::Acquire) {
-            send_request(
-                &self.stream,
-                &read_endpoint_file()?.capability,
-                Request::CloseSession {
-                    session_id: self.session_id,
-                },
-            )
-            .map_err(gpui_terminal::Error::transport)?;
-        }
+        self.requests
+            .try_send(Request::CloseSession {
+                session_id: self.session_id,
+            })
+            .map_err(channel_error)?;
         Ok(())
     }
 }
@@ -275,16 +352,38 @@ pub(crate) fn run_host() -> io::Result<()> {
 
 pub(crate) fn run_host_at(data: PathBuf) -> io::Result<()> {
     crate::platform::create_data_dir(&data)?;
+    let host_lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(data.join("terminal-host-v2.lock"))?;
+    host_lock.try_lock()?;
+    let host_bins = data.join(HOST_BIN_DIRECTORY);
+    if let Ok(entries) = fs::read_dir(&host_bins) {
+        let current_exe = std::env::current_exe()?.canonicalize()?;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let staged_copy = Path::new(&name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| Uuid::parse_str(stem).is_ok());
+            let path = entry.path();
+            if staged_copy
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+                && path.canonicalize().is_ok_and(|path| path != current_exe)
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
     let address = if cfg!(windows) {
         format!("angelos-terminal-host-{}", Uuid::new_v4())
     } else {
-        data.join("terminal-host.sock")
+        data.join("terminal-host-v2.sock")
             .to_string_lossy()
             .into_owned()
     };
-    let listener = ListenerOptions::new()
-        .name(socket_name(&address)?)
-        .create_sync()?;
+    let listener = listen(&address, ListenerNonblockingMode::Accept)?;
     let endpoint = HostEndpoint {
         address,
         capability: format!("{}{}", Uuid::new_v4(), Uuid::new_v4()),
@@ -292,30 +391,63 @@ pub(crate) fn run_host_at(data: PathBuf) -> io::Result<()> {
     };
     write_endpoint(&data, &endpoint)?;
     let sessions: Sessions = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let data = Arc::new(data);
+    let stopping = Arc::new(AtomicU8::new(HOST_RUNNING));
     for stream in listener.incoming() {
-        let stream = stream?;
+        if stopping.load(Ordering::Acquire) == HOST_STOPPED {
+            break;
+        }
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         let sessions = Arc::clone(&sessions);
         let endpoint = endpoint.clone();
+        let data = Arc::clone(&data);
+        let stopping = Arc::clone(&stopping);
         thread::Builder::new()
             .name("angelos-terminal-host-client".into())
             .spawn(move || {
-                let _ = handle_client(stream, &endpoint, &sessions);
+                let _ = handle_client(stream, &endpoint, &sessions, &data, &stopping);
             })?;
     }
-    Ok(())
+    fs::remove_file(data.join(ENDPOINT_FILE))
 }
 
 fn handle_client(
     stream: LocalSocketStream,
     endpoint: &HostEndpoint,
     sessions: &Sessions,
+    data: &Path,
+    stopping: &AtomicU8,
 ) -> io::Result<()> {
     let writer = Arc::new(Mutex::new(stream.try_clone()?));
-    let (events, output) = mpsc::channel::<Event>();
+    let (events, output) = mpsc::sync_channel::<Event>(32);
+    let client = Subscriber {
+        id: Uuid::new_v4(),
+        events,
+        lagged: Arc::new(AtomicBool::new(false)),
+    };
+    let events = &client.events;
     let writer_task = {
         let writer = Arc::clone(&writer);
+        let lagged = Arc::clone(&client.lagged);
         thread::spawn(move || {
             for event in output {
+                if lagged.load(Ordering::Acquire) {
+                    let _ = write_event(
+                        &writer,
+                        &Event::Error {
+                            code: ErrorCode::ReplayUnavailable,
+                            detail: "terminal output client fell behind".into(),
+                        },
+                    );
+                    break;
+                }
                 if write_event(&writer, &event).is_err() {
                     break;
                 }
@@ -323,18 +455,18 @@ fn handle_client(
         })
     };
     let mut reader = BufReader::new(stream);
+    let mut shutdown_requested = false;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
+        let mut frame = Vec::new();
+        if !matches!(reader.by_ref().take(MAX_MESSAGE).read_until(b'\n', &mut frame), Ok(size) if size > 0)
+            || frame.last() != Some(&b'\n')
+        {
             break;
         }
-        if line.len() > MAX_MESSAGE {
-            break;
-        }
-        let envelope: Envelope<Request> = match serde_json::from_str(&line) {
+        let envelope: Envelope<Request> = match serde_json::from_slice(&frame) {
             Ok(envelope) => envelope,
             Err(error) => {
-                let _ = events.send(Event::Error {
+                let _ = events.try_send(Event::Error {
                     code: ErrorCode::InvalidRequest,
                     detail: error.to_string(),
                 });
@@ -342,7 +474,7 @@ fn handle_client(
             }
         };
         if let Err(error) = envelope.validate(&endpoint.capability) {
-            let _ = events.send(Event::Error {
+            let _ = events.try_send(Event::Error {
                 code: if error.kind() == io::ErrorKind::PermissionDenied {
                     ErrorCode::Unauthorized
                 } else {
@@ -352,32 +484,71 @@ fn handle_client(
             });
             continue;
         }
-        if handle_request(envelope.body, endpoint.generation, sessions, &events).is_err() {
-            let _ = events.send(Event::Error {
+        if matches!(envelope.body, Request::Detach) {
+            break;
+        }
+        if matches!(envelope.body, Request::ShutdownHost) {
+            shutdown_requested = stopping
+                .compare_exchange(
+                    HOST_RUNNING,
+                    HOST_STOPPING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok();
+            break;
+        }
+        if let Err(error) = handle_request(
+            envelope.body,
+            endpoint.generation,
+            &client,
+            sessions,
+            data,
+            stopping,
+        ) {
+            let _ = events.try_send(Event::Error {
                 code: ErrorCode::InvalidRequest,
-                detail: "request failed".into(),
+                detail: error.to_string(),
             });
         }
     }
-    drop(events);
+    if let Ok(mut sessions) = sessions.lock() {
+        for session in sessions.values_mut() {
+            if session.owned_by(client.id) {
+                session.subscriber = None;
+            }
+        }
+    }
+    if shutdown_requested {
+        let closed = std::mem::take(&mut *sessions.lock().map_err(lock_error)?);
+        drop(closed);
+        let _ = events.try_send(Event::ShutdownAccepted);
+    }
+    drop(client);
     let _ = writer_task.join();
+    if shutdown_requested {
+        stopping.store(HOST_STOPPED, Ordering::Release);
+    }
     Ok(())
 }
 
 fn handle_request(
     request: Request,
     generation: Uuid,
+    client: &Subscriber,
     sessions: &Sessions,
-    events: &mpsc::Sender<Event>,
+    data: &Path,
+    stopping: &AtomicU8,
 ) -> io::Result<()> {
+    let events = &client.events;
     match request {
         Request::HostStatus => events
-            .send(Event::HostReady { generation })
+            .try_send(Event::HostReady { generation })
             .map_err(channel_error),
         Request::ListSessions => {
             let sessions = sessions.lock().map_err(lock_error)?;
             events
-                .send(Event::Sessions {
+                .try_send(Event::Sessions {
                     sessions: sessions
                         .values()
                         .map(|session| session.descriptor.clone())
@@ -390,45 +561,85 @@ fn handle_request(
             command,
         } => {
             let id = descriptor.session_id;
-            if sessions.lock().map_err(lock_error)?.contains_key(&id) {
+            if descriptor.host_generation != generation
+                || descriptor.working_directory != command.working_directory
+                || descriptor.shell != command.program
+                || !(1..=512).contains(&descriptor.rows)
+                || !(1..=512).contains(&descriptor.columns)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid terminal descriptor",
+                ));
+            }
+            let mut table = sessions.lock().map_err(lock_error)?;
+            if stopping.load(Ordering::Acquire) != HOST_RUNNING {
+                return Err(io::Error::other("terminal host is stopping"));
+            }
+            if let Some(session) = table.get(&id) {
+                let saved = &session.descriptor;
+                if saved.project_id != descriptor.project_id
+                    || saved.profile_id != descriptor.profile_id
+                    || saved.chat_id != descriptor.chat_id
+                    || saved.working_directory != descriptor.working_directory
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "terminal identity changed",
+                    ));
+                }
                 return events
-                    .send(Event::SessionCreated { descriptor })
+                    .try_send(Event::SessionCreated {
+                        descriptor: saved.clone(),
+                    })
                     .map_err(channel_error);
             }
-            let output_sessions = Arc::clone(sessions);
-            let exit_sessions = Arc::clone(sessions);
+            if table.len() >= 32 {
+                return Err(io::Error::other("terminal host session limit reached"));
+            }
+            let project = crate::projects::list_in(data)?
+                .into_iter()
+                .find(|project| Some(project.id) == descriptor.project_id)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "terminal project unavailable")
+                })?;
+            let activity = project.session_guard(data)?;
+            let directory = Path::new(&command.working_directory).canonicalize()?;
+            if project.resolve_directory(&directory)? != directory {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "terminal directory changed",
+                ));
+            }
+            let output_sessions = Arc::downgrade(sessions);
+            let exit_sessions = Arc::downgrade(sessions);
             let terminal = TerminalBuilder::new()
+                .without_grid_output()
                 .size(GridSize {
                     rows: descriptor.rows as usize,
                     columns: descriptor.columns as usize,
                 })
                 .on_output(move |bytes| {
-                    if let Ok(mut sessions) = output_sessions.lock()
+                    if let Some(table) = output_sessions.upgrade()
+                        && let Ok(mut sessions) = table.lock()
                         && let Some(session) = sessions.get_mut(&id)
                         && let Some(chunk) = session.replay.append(bytes)
                     {
-                        session.subscribers.retain(|subscriber| {
-                            subscriber
-                                .send(Event::SessionOutput {
-                                    session_id: id,
-                                    sequence: chunk.sequence,
-                                    bytes: chunk.bytes.clone(),
-                                })
-                                .is_ok()
+                        session.publish(Event::SessionOutput {
+                            session_id: id,
+                            sequence: chunk.sequence,
+                            bytes: chunk.bytes,
                         });
                     }
                 })
                 .on_exit(move |report| {
-                    if let Ok(mut sessions) = exit_sessions.lock()
+                    if let Some(table) = exit_sessions.upgrade()
+                        && let Ok(mut sessions) = table.lock()
                         && let Some(session) = sessions.get_mut(&id)
                     {
-                        session.subscribers.retain(|subscriber| {
-                            subscriber
-                                .send(Event::SessionExit {
-                                    session_id: id,
-                                    code: report.code,
-                                })
-                                .is_ok()
+                        session.publish(Event::SessionExit {
+                            session_id: id,
+                            code: report.code,
                         });
                     }
                 })
@@ -441,48 +652,52 @@ fn handle_request(
                     )
                 })
                 .map_err(|error| io::Error::other(error.to_string()))?;
-            let mut sessions = sessions.lock().map_err(lock_error)?;
-            sessions.insert(
+            table.insert(
                 id,
                 HostSession {
                     descriptor: descriptor.clone(),
                     terminal,
                     replay: ReplayBuffer::new(2 * 1024 * 1024, 20_000)?,
-                    subscribers: Vec::new(),
+                    subscriber: None,
+                    _activity: activity,
                 },
             );
             events
-                .send(Event::SessionCreated { descriptor })
+                .try_send(Event::SessionCreated { descriptor })
                 .map_err(channel_error)
         }
-        Request::AttachSession {
-            session_id,
-            after_sequence,
-        } => {
+        Request::AttachSession { session_id } => {
             let mut sessions = sessions.lock().map_err(lock_error)?;
             let session = sessions
                 .get_mut(&session_id)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown session"))?;
-            let replay = session
-                .replay
-                .after(after_sequence)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "replay gap"))?;
-            for chunk in replay {
+            if session.subscriber.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "terminal already attached",
+                ));
+            }
+            events
+                .try_send(Event::Replay {
+                    chunks: session.replay.chunks.iter().cloned().collect(),
+                })
+                .map_err(channel_error)?;
+            if let Some(report) = session.terminal.exit_report() {
                 events
-                    .send(Event::SessionOutput {
+                    .try_send(Event::SessionExit {
                         session_id,
-                        sequence: chunk.sequence,
-                        bytes: chunk.bytes,
+                        code: report.code,
                     })
                     .map_err(channel_error)?;
             }
-            session.subscribers.push(events.clone());
+            session.subscriber = Some(client.clone());
             Ok(())
         }
         Request::Input { session_id, bytes } => {
             let sessions = sessions.lock().map_err(lock_error)?;
             let session = sessions
                 .get(&session_id)
+                .filter(|session| session.owned_by(client.id))
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown session"))?;
             session
                 .terminal
@@ -497,6 +712,7 @@ fn handle_request(
             let sessions = sessions.lock().map_err(lock_error)?;
             let session = sessions
                 .get(&session_id)
+                .filter(|session| session.owned_by(client.id))
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown session"))?;
             session
                 .terminal
@@ -508,20 +724,31 @@ fn handle_request(
         }
         Request::CloseSession { session_id } => {
             let mut sessions = sessions.lock().map_err(lock_error)?;
-            if let Some(session) = sessions.remove(&session_id) {
+            if sessions
+                .get(&session_id)
+                .is_some_and(|session| session.owned_by(client.id))
+                && let Some(session) = sessions.remove(&session_id)
+            {
+                drop(sessions);
                 drop(session);
             }
             Ok(())
         }
-        Request::ShutdownHost => events.send(Event::ShutdownAccepted).map_err(channel_error),
+        Request::Detach => Ok(()),
+        Request::ShutdownHost => Ok(()),
     }
 }
 
-fn channel_error<T>(_: mpsc::SendError<T>) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::BrokenPipe,
-        "terminal host client disconnected",
-    )
+fn channel_error<T>(error: mpsc::TrySendError<T>) -> io::Error {
+    match error {
+        mpsc::TrySendError::Full(_) => {
+            io::Error::new(io::ErrorKind::WouldBlock, "terminal host queue is full")
+        }
+        mpsc::TrySendError::Disconnected(_) => io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "terminal host client disconnected",
+        ),
+    }
 }
 fn lock_error<T>(_: std::sync::PoisonError<T>) -> io::Error {
     io::Error::other("terminal host state lock poisoned")
@@ -533,28 +760,36 @@ fn send_request(
     request: Request,
 ) -> io::Result<()> {
     let envelope = Envelope::new(capability.to_owned(), request);
-    let mut stream = stream.lock().map_err(lock_error)?;
-    serde_json::to_writer(&mut *stream, &envelope)?;
-    stream.write_all(b"\n")?;
-    stream.flush()
+    write_frame(stream, &envelope)
 }
 
 fn write_event(stream: &Arc<Mutex<LocalSocketStream>>, event: &Event) -> io::Result<()> {
+    write_frame(stream, event)
+}
+
+fn write_frame(stream: &Mutex<LocalSocketStream>, message: &impl Serialize) -> io::Result<()> {
+    let mut frame = serde_json::to_vec(message)?;
+    frame.push(b'\n');
+    if frame.len() as u64 > MAX_MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "terminal host frame exceeds limit",
+        ));
+    }
     let mut stream = stream.lock().map_err(lock_error)?;
-    serde_json::to_writer(&mut *stream, event)?;
-    stream.write_all(b"\n")?;
-    stream.flush()
+    stream.write_all(&frame)
 }
 
 fn read_event(reader: &mut BufReader<LocalSocketStream>) -> io::Result<Event> {
-    let mut line = String::new();
-    if reader.read_line(&mut line)? == 0 {
+    let mut frame = Vec::new();
+    reader.take(MAX_MESSAGE).read_until(10, &mut frame)?;
+    if frame.last() != Some(&10) {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "terminal host closed",
         ));
     }
-    serde_json::from_str(&line).map_err(io::Error::other)
+    serde_json::from_slice(&frame).map_err(io::Error::other)
 }
 
 fn endpoint_path() -> io::Result<PathBuf> {
@@ -563,15 +798,87 @@ fn endpoint_path() -> io::Result<PathBuf> {
 fn read_endpoint_file() -> io::Result<HostEndpoint> {
     Ok(serde_json::from_slice(&fs::read(endpoint_path()?)?)?)
 }
-fn write_endpoint(data: &Path, endpoint: &HostEndpoint) -> io::Result<()> {
-    let path = data.join(ENDPOINT_FILE);
-    fs::write(&path, serde_json::to_vec(endpoint)?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+
+pub(crate) fn verify_sessions(expected: &[(Uuid, Uuid)]) -> io::Result<()> {
+    if expected.is_empty() {
+        return Ok(());
+    }
+    let (generation, event) = query_host(Request::ListSessions)?;
+    let Event::Sessions { sessions } = event else {
+        return Err(io::Error::other(
+            "terminal host did not return its session catalog",
+        ));
+    };
+    if expected.iter().any(|(project, terminal)| {
+        !sessions.iter().any(|session| {
+            session.session_id == *terminal
+                && session.project_id == Some(*project)
+                && session.host_generation == generation
+        })
+    }) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "terminal host session unavailable",
+        ));
     }
     Ok(())
+}
+
+pub(crate) fn stop_host() -> io::Result<()> {
+    let (_, event) = query_host(Request::ShutdownHost)?;
+    match event {
+        Event::ShutdownAccepted => Ok(()),
+        _ => Err(io::Error::other(
+            "terminal host did not acknowledge shutdown",
+        )),
+    }
+}
+
+fn query_host(request: Request) -> io::Result<(Uuid, Event)> {
+    let endpoint = read_endpoint_file()?;
+    let stream = LocalSocketStream::connect(socket_name(&endpoint.address)?)?;
+    let writer = Arc::new(Mutex::new(stream.try_clone()?));
+    send_request(&writer, &endpoint.capability, request)?;
+    Ok((
+        endpoint.generation,
+        read_event(&mut BufReader::new(stream))?,
+    ))
+}
+fn write_endpoint(data: &Path, endpoint: &HostEndpoint) -> io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(data)?;
+    serde_json::to_writer(&mut file, endpoint)?;
+    file.persist(data.join(ENDPOINT_FILE))
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+fn listen(
+    address: &str,
+    mode: ListenerNonblockingMode,
+) -> io::Result<interprocess::local_socket::Listener> {
+    let options = ListenerOptions::new()
+        .name(socket_name(address)?)
+        .nonblocking(mode);
+    #[cfg(windows)]
+    let options = {
+        use interprocess::os::windows::{
+            local_socket::ListenerOptionsExt, security_descriptor::SecurityDescriptor,
+        };
+        // Deny network logons and grant access to the pipe object's owner.
+        let sddl = widestring::U16CString::from_str("D:P(D;;GA;;;NU)(A;;GA;;;OW)")
+            .map_err(io::Error::other)?;
+        options.security_descriptor(SecurityDescriptor::deserialize(&sddl)?)
+    };
+    #[cfg(unix)]
+    let options = {
+        use interprocess::os::unix::local_socket::ListenerOptionsExt;
+        match fs::remove_file(address) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        options.mode(0o600)
+    };
+    options.create_sync()
 }
 
 fn socket_name(address: &str) -> io::Result<interprocess::local_socket::Name<'static>> {
@@ -588,23 +895,39 @@ fn connect_or_start_host() -> io::Result<HostEndpoint> {
     {
         return Ok(endpoint);
     }
+    let data = crate::platform::data_dir()?;
+    crate::platform::create_data_dir(&data)?;
+    let _startup = crate::platform::lock_file(&data.join("terminal-host-start.lock"))?;
+    if let Ok(endpoint) = read_endpoint_file()
+        && LocalSocketStream::connect(socket_name(&endpoint.address)?).is_ok()
+    {
+        return Ok(endpoint);
+    }
     let executable = std::env::current_exe()?;
-    let host_executable = crate::platform::data_dir()?.join(format!(
-        "terminal-host-{}{}",
+    let host_bins = data.join(HOST_BIN_DIRECTORY);
+    crate::platform::create_data_dir(&host_bins)?;
+    let host_executable = host_bins.join(format!(
+        "{}{}",
         Uuid::new_v4(),
         if cfg!(windows) { ".exe" } else { "" }
     ));
     fs::copy(&executable, &host_executable)?;
-    let mut command = Command::new(host_executable);
-    if let Some(data) = crate::preview::data() {
-        command.args([
-            "--terminal-host-data",
-            data.as_os_str().to_string_lossy().as_ref(),
-        ]);
-    } else {
-        command.arg("--terminal-host");
+    let mut command = Command::new(&host_executable);
+    command
+        .arg("--terminal-host-data")
+        .arg(data)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child: Child = command.spawn()?;
+    let mut child: Child = command.spawn().inspect_err(|_| {
+        let _ = fs::remove_file(&host_executable);
+    })?;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(endpoint) = read_endpoint_file()
@@ -612,8 +935,14 @@ fn connect_or_start_host() -> io::Result<HostEndpoint> {
         {
             return Ok(endpoint);
         }
+        if child.try_wait()?.is_some() {
+            let _ = fs::remove_file(&host_executable);
+            return Err(io::Error::other("terminal host exited during startup"));
+        }
         if Instant::now() >= deadline {
             let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_file(&host_executable);
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "terminal host did not start",
@@ -650,7 +979,7 @@ impl<T> Envelope<T> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct OutputChunk {
     pub(crate) sequence: u64,
     pub(crate) bytes: Vec<u8>,
@@ -700,6 +1029,7 @@ impl ReplayBuffer {
         Some(chunk)
     }
 
+    #[cfg(test)]
     pub(crate) fn after(&self, sequence: u64) -> Option<Vec<OutputChunk>> {
         let Some(first) = self.chunks.front().map(|chunk| chunk.sequence) else {
             return Some(Vec::new());
@@ -732,68 +1062,4 @@ fn line_count(bytes: &[u8]) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn envelope_rejects_wrong_version_and_capability() {
-        let mut envelope = Envelope::new("secret".into(), Request::HostStatus);
-        assert!(envelope.validate("secret").is_ok());
-        envelope.capability = "other".into();
-        assert_eq!(
-            envelope.validate("secret").unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
-        envelope.capability = "secret".into();
-        envelope.version += 1;
-        assert_eq!(
-            envelope.validate("secret").unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-    }
-
-    #[test]
-    fn envelope_round_trips_typed_requests_as_json() -> io::Result<()> {
-        let envelope = Envelope::new(
-            "secret".into(),
-            Request::Resize {
-                session_id: Uuid::new_v4(),
-                rows: 32,
-                columns: 120,
-            },
-        );
-        let encoded = serde_json::to_vec(&envelope)?;
-        let decoded: Envelope<Request> = serde_json::from_slice(&encoded)?;
-        assert_eq!(decoded, envelope);
-        Ok(())
-    }
-
-    #[test]
-    fn replay_buffer_assigns_sequences_and_replays_recent_chunks() -> io::Result<()> {
-        let mut replay = ReplayBuffer::new(8, 3)?;
-        assert_eq!(replay.append(b"one\n").unwrap().sequence, 0);
-        assert_eq!(replay.append(b"two\n").unwrap().sequence, 1);
-        assert_eq!(replay.after(0).unwrap().len(), 1);
-        assert_eq!(replay.after(1).unwrap().len(), 0);
-        Ok(())
-    }
-
-    #[test]
-    fn replay_buffer_reports_a_gap_after_old_output_is_trimmed() -> io::Result<()> {
-        let mut replay = ReplayBuffer::new(5, 10)?;
-        replay.append(b"one");
-        replay.append(b"two");
-        replay.append(b"three");
-        assert!(replay.after(0).is_none());
-        assert_eq!(replay.after(1).unwrap().len(), 1);
-        Ok(())
-    }
-
-    #[test]
-    fn replay_buffer_rejects_unbounded_configuration_and_chunks() {
-        assert!(ReplayBuffer::new(0, 1).is_err());
-        assert!(ReplayBuffer::new(1, 0).is_err());
-        let mut replay = ReplayBuffer::new(2, 2).unwrap();
-        assert!(replay.append(b"too large").is_none());
-    }
-}
+mod tests;

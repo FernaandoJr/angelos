@@ -107,7 +107,7 @@ impl Workspace {
         let (directory, guard) = match result {
             Ok((path, guard)) => {
                 let command = command.cwd(crate::platform::terminal_directory(&path));
-                self.add_terminal(id, title, command, cx);
+                self.add_terminal(id, title, command, Some(project), cx);
                 (path, Some(guard))
             }
             Err(error) => {

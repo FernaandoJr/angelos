@@ -954,7 +954,7 @@ fn start_agent(
     })
 }
 fn terminal(
-    session_id: Option<Uuid>,
+    hosted: Option<(Uuid, Uuid)>,
     command: PtyCommand,
     style: gpui_terminal::TerminalStyle,
     prompt_input: Option<gpui_terminal::PromptInput>,
@@ -962,8 +962,8 @@ fn terminal(
 ) -> Result<Entity<Terminal>, UiError> {
     TerminalBuilder::new()
         .connect(|sink| {
-            if command.host_components().is_some() {
-                crate::terminal_host::HostTransport::spawn(session_id, &command, sink)
+            if let Some((project, session)) = hosted {
+                crate::terminal_host::HostTransport::spawn(project, session, command, sink)
                     .map(TerminalTransport::Host)
             } else {
                 PtyTransport::spawn(&command, sink)

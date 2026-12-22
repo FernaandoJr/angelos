@@ -15,13 +15,15 @@ pub struct TerminalBuilder {
     size:      GridSize,
     on_output: Option<OutputHook>,
     on_exit:   Option<ExitHook>,
+    parse_output: bool,
 }
 
 impl Default for TerminalBuilder {
     fn default() -> Self {
         Self { size:      DEFAULT_GRID_SIZE,
                on_output: None,
-               on_exit:   None, }
+               on_exit:   None,
+               parse_output: true, }
     }
 }
 
@@ -52,6 +54,12 @@ impl TerminalBuilder {
         self
     }
 
+    /// Forward raw output to the hook without populating the local grid.
+    pub fn without_grid_output(mut self) -> Self {
+        self.parse_output = false;
+        self
+    }
+
     /// Builds the transport with `connect`, handing it the sink it reports
     /// through, and joins the two.
     pub fn connect<T, E>(self, connect: impl FnOnce(TerminalSink) -> std::result::Result<T, E>)
@@ -59,7 +67,7 @@ impl TerminalBuilder {
         where T: Transport {
         let grid = Arc::new(Mutex::new(Grid::new(self.size)));
         let (wake_tx, wake_rx) = async_channel::bounded(1);
-        let sink = TerminalSink::new(grid, self.on_output, self.on_exit, wake_tx);
+        let sink = TerminalSink::new(grid, self.on_output, self.on_exit, wake_tx, self.parse_output);
         let transport = connect(sink.clone())?;
         Ok(Terminal { transport: Arc::new(Mutex::new(transport)),
                       sink,

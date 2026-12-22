@@ -233,12 +233,23 @@ impl Workspace {
             unreachable!()
         };
         let args = self.update_restart_args.clone();
+        let hosted: Vec<_> = self
+            .terminal_checkout_guards
+            .iter()
+            .filter(|(id, _)| {
+                self.terminals
+                    .iter()
+                    .any(|(terminal, _, view)| terminal == *id && view.is_ok())
+            })
+            .map(|(id, checkout)| (checkout.project, *id))
+            .collect();
         self.stage_navigation_save(false);
         let writes = self.navigation_writes();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    crate::terminal_host::verify_sessions(&hosted)?;
                     let gate = staged.start(args)?;
                     writes.flush()?;
                     Ok::<_, std::io::Error>(gate)

@@ -21,9 +21,6 @@ mod project_sessions;
 mod projects;
 mod provider;
 mod settings;
-// The protocol is introduced before PTY ownership moves to the host. Keep the
-// contract compiled so desktop and host changes cannot drift between phases.
-#[allow(dead_code)]
 mod terminal_host;
 #[cfg(test)]
 mod test_support;
@@ -52,6 +49,7 @@ fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
         Some("--terminal-host") => return terminal_host::run_host(),
+        Some("--stop-terminal-host") => return terminal_host::stop_host(),
         Some("--terminal-host-data") => {
             args.next();
             let data = args

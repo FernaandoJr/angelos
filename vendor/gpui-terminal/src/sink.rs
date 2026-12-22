@@ -27,6 +27,7 @@ struct Shared {
     on_exit:   Option<ExitHook>,
     exit:      Mutex<Option<ExitReport>>,
     input_error: Mutex<Option<Arc<crate::Error>>>,
+    parse_output: bool,
     /// Bounded to one: a wake already queued covers every report after it,
     /// since the pump drains everything each time it runs.
     wake:      async_channel::Sender<()>,
@@ -34,13 +35,14 @@ struct Shared {
 
 impl TerminalSink {
     pub(crate) fn new(grid: Arc<Mutex<Grid>>, on_output: Option<OutputHook>,
-                      on_exit: Option<ExitHook>, wake: async_channel::Sender<()>)
+                      on_exit: Option<ExitHook>, wake: async_channel::Sender<()>, parse_output: bool)
                       -> Self {
         Self { shared: Arc::new(Shared { grid,
                                          on_output,
                                          on_exit,
                                          exit: Mutex::new(None),
                                          input_error: Mutex::new(None),
+                                         parse_output,
                                          wake }), }
     }
 
@@ -52,8 +54,10 @@ impl TerminalSink {
         if let Some(on_output) = &self.shared.on_output {
             on_output(bytes);
         }
-        self.shared.grid.lock().feed(bytes);
-        self.wake();
+        if self.shared.parse_output {
+            self.shared.grid.lock().feed(bytes);
+            self.wake();
+        }
     }
 
     /// Reports that the far end ended. Only the first report counts.
@@ -85,7 +89,8 @@ impl TerminalSink {
         *self.shared.exit.lock()
     }
 
-    pub(crate) fn input_failed(&self, error: crate::Error) {
+    /// Reports an asynchronous transport failure to the terminal view.
+    pub fn input_failed(&self, error: crate::Error) {
         *self.shared.input_error.lock() = Some(Arc::new(error));
         self.wake();
     }

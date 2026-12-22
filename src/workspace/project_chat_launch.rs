@@ -440,7 +440,7 @@ impl Workspace {
             fallback,
         } = prepared;
         let view = terminal(
-            Some(chat),
+            None,
             live.terminal()
                 .env("ANGELOS_PROJECT_CHAT", chat.to_string()),
             self.terminal_view_style(cx),

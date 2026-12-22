@@ -39,9 +39,9 @@ Use a local authenticated transport.
 - Windows uses a named pipe with a user-only security descriptor.
 - Linux uses a Unix domain socket with mode `0600`.
 - A random per-user capability authenticates the connection.
-- The first working transport uses loopback TCP with the capability as a
-  temporary implementation boundary. Production hardening replaces it with
-  named pipes and Unix domain sockets before the feature leaves draft.
+- The host uses named pipes on Windows and Unix domain sockets on Linux.
+- The endpoint is published atomically. Use the desktop's data directory to
+  keep normal launches and independent preview environments isolated.
 
 Versioned messages should cover `host_status`, `create_session`, `attach_session`, `list_sessions`, `input`, `resize`, `request_replay`, `send_signal`, `close_session`, `shutdown_host`, `session_output`, `session_exit`, and `host_error`.
 
@@ -225,3 +225,20 @@ Terminals created by a pre-host version cannot be safely adopted after that proc
 - Replay buffer size and disk persistence policy.
 - Whether direct provider sessions migrate in the first release.
 - Exact legacy-session behavior during the first host-enabled update.
+
+## Implementation checklist
+
+- [x] Use native local IPC on Windows and Linux.
+- [x] Move project shell startup and IPC writes off the desktop thread.
+- [x] Bind reconnect to the original project, terminal ID, and working directory.
+- [x] Hold the project activity lock for the lifetime of the hosted session.
+- [x] Capture startup output before the desktop attaches and bound live delivery.
+- [x] Release the input lease on detach. Close a tab by terminating its hosted PTY.
+- [ ] Restore standalone shell tabs and split panes with their layout.
+- [ ] Surface all attach, loss, and recovery states and allow an explicit new shell.
+- [ ] Add a host shutdown action and clean up unused executable copies.
+- [ ] Move provider runtime ownership and verify profile, project, chat, and thread identity.
+- [ ] Add update preflight for registered host sessions, legacy terminals, and provider sessions.
+- [ ] Replace a desktop build while a long-lived command is active and reattach to the same process.
+- [ ] Verify the final Windows and Linux CI jobs, cross-user access rules, and manual input matrix.
+- [ ] Record representative performance measurements.

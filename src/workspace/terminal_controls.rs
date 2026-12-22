@@ -65,7 +65,7 @@ impl Workspace {
             return;
         }
         let id = Uuid::new_v4();
-        self.add_terminal(id, name, command, cx);
+        self.add_terminal(id, name, command, None, cx);
         self.activate(Tab::Terminal(id), window, cx);
     }
 
@@ -74,13 +74,37 @@ impl Workspace {
         id: Uuid,
         name: TerminalTitle,
         command: PtyCommand,
+        project: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
-        self.terminals.push((
-            id,
-            name,
-            terminal(Some(id), command, self.terminal_view_style(cx), None, cx),
-        ));
+        let view = terminal(
+            project.map(|project| (project, id)),
+            command,
+            self.terminal_view_style(cx),
+            None,
+            cx,
+        );
+        if let Ok(view) = &view
+            && project.is_some()
+        {
+            cx.subscribe(view, move |this, _, event: &TerminalEvent, cx| {
+                if let TerminalEvent::TransportFailed(error) = event
+                    && this
+                        .terminals
+                        .iter()
+                        .any(|(terminal, _, _)| *terminal == id)
+                {
+                    this.error = Some(UiError::with_arg(
+                        "terminalOpenFailed",
+                        "detail",
+                        error.to_string(),
+                    ));
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+        self.terminals.push((id, name, view));
         self.tabs.push(Tab::Terminal(id));
     }
 

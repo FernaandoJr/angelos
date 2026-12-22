@@ -208,6 +208,9 @@ impl Workspace {
             self.stop_project_chat(*chat, cx);
         }
         if let Tab::Terminal(id) = tab {
+            if let Some(view) = self.main_terminal(&Tab::Terminal(id)) {
+                let _ = view.read(cx).terminal().terminate();
+            }
             self.terminals.retain(|row| row.0 != id);
             if let Some(terminal) = self.terminal_checkout_guards.remove(&id)
                 && let Some(session) = self
