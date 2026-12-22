@@ -274,7 +274,7 @@ pub trait AgentSession: Send {
     fn confirm_account_fallback(
         &self,
         _email: &str,
-        _prompt: Option<String>,
+        _unfinished: bool,
     ) -> io::Result<Option<crate::live::AccountContinuation>> {
         Err(io::ErrorKind::Unsupported.into())
     }

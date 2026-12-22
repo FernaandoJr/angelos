@@ -185,9 +185,9 @@ impl AgentSession for live::LiveSession {
     fn confirm_account_fallback(
         &self,
         email: &str,
-        prompt: Option<String>,
+        unfinished: bool,
     ) -> io::Result<Option<live::AccountContinuation>> {
-        live::LiveSession::confirm_account_fallback(self, email, prompt)
+        live::LiveSession::confirm_account_fallback(self, email, unfinished)
     }
 
     fn account_fallback_stopped(&self) -> bool {

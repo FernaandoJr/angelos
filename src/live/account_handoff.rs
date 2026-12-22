@@ -6,14 +6,11 @@ use super::{
     *,
 };
 
-const ACCOUNT_CONTINUATION: &str = "The account changed while this conversation had unfinished work. \
-    Continue the pending task from the conversation history and current workspace state. \
-    Check what has already been completed before taking action. Preserve existing work, \
-    avoid repeating completed actions, and wait if the user needs to make a decision or approve a step.";
+const ACCOUNT_CONTINUATION: &str = "Continue where you left off. Retry with the same models you were using, including for subagents.";
 
 pub(crate) struct AccountHandoff {
     pub(crate) identity: String,
-    pub(crate) continuation_prompt: Option<String>,
+    pub(crate) unfinished: bool,
 }
 
 pub(crate) struct AccountContinuation {
@@ -21,7 +18,6 @@ pub(crate) struct AccountContinuation {
     state: Arc<RelayState>,
     stopped: Arc<AtomicBool>,
     thread: String,
-    prompt: String,
 }
 
 impl AccountContinuation {
@@ -80,7 +76,7 @@ impl AccountContinuation {
             "turn/start",
             json!({
                 "threadId": self.thread,
-                "input": [{"type":"text", "text":self.prompt, "text_elements":[]}]
+                "input": [{"type":"text", "text":ACCOUNT_CONTINUATION, "text_elements":[]}]
             }),
         )?;
         let turn = response["turn"]["id"]
@@ -107,20 +103,11 @@ fn continuation_thread_ready(rpc: &mut Rpc<'_>, thread: &str, cwd: &Path) -> io:
         && thread_in_checkout(record, cwd))
 }
 
-fn continuation_prompt(rpc: &mut Rpc<'_>, thread: &str, unfinished_turn: bool) -> Option<String> {
-    // Providers that predate goals can still hand off a failed turn or an open plan.
-    if let Ok(result) = rpc.call("thread/goal/get", json!({"threadId": thread}))
-        && result["goal"]["threadId"] == thread
-        && result["goal"]["status"] == "active"
-    {
-        let mut prompt = ACCOUNT_CONTINUATION.to_owned();
-        if let Some(objective) = result["goal"]["objective"].as_str() {
-            prompt.push_str("\n\nActive Codex goal from this conversation:\n");
-            prompt.push_str(objective);
-        }
-        return Some(prompt);
-    }
-    unfinished_turn.then(|| ACCOUNT_CONTINUATION.to_owned())
+fn has_active_goal(rpc: &mut Rpc<'_>, thread: &str) -> bool {
+    rpc.call("thread/goal/get", json!({"threadId": thread}))
+        .is_ok_and(|result| {
+            result["goal"]["threadId"] == thread && result["goal"]["status"] == "active"
+        })
 }
 
 impl LiveSession {
@@ -180,7 +167,7 @@ impl LiveSession {
     pub(crate) fn confirm_account_fallback(
         &self,
         email: &str,
-        prompt: Option<String>,
+        unfinished: bool,
     ) -> io::Result<Option<AccountContinuation>> {
         let thread = self
             .resume_thread
@@ -203,16 +190,15 @@ impl LiveSession {
         }
         Self::verify_resume(&mut rpc, thread, cwd)?;
         accounts::write_atomic(&checkpoint, thread.as_bytes())?;
-        let Some(prompt) = prompt else {
+        if !unfinished {
             return Ok(None);
-        };
+        }
         let (stopped, _) = self.relay.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         Ok(Some(AccountContinuation {
             endpoint: self.endpoint.clone(),
             state: Arc::clone(&self.relay_state),
             stopped: Arc::clone(stopped),
             thread: thread.to_owned(),
-            prompt,
         }))
     }
 
@@ -290,11 +276,8 @@ impl LiveSession {
             .ok_or_else(fallback_unavailable)?;
         // An empty thread can report a path before Codex writes its first turn.
         let path = saved_handoff_rollout(source, path, thread)?;
-        let continuation_prompt = continuation_prompt(
-            &mut rpc,
-            thread,
-            self.relay_state.unfinished_work.load(Ordering::Acquire),
-        );
+        let unfinished = self.relay_state.unfinished_work.load(Ordering::Acquire)
+            || has_active_goal(&mut rpc, thread);
         // Fence both the terminal relay and captured MCP destinations before stopping the writer.
         self.stop_forwarding()?;
         self.server.kill()?;
@@ -303,7 +286,7 @@ impl LiveSession {
         copy_account_rollout(source, destination, &path)?;
         Ok(AccountHandoff {
             identity: destination_identity.email,
-            continuation_prompt,
+            unfinished,
         })
     }
 }
@@ -400,30 +383,22 @@ fn account_fallback_requires_a_confirmed_quota_failure() {
 }
 
 #[test]
-fn continuation_carries_the_active_goal_and_ignores_paused_or_unavailable_goals() -> io::Result<()>
-{
-    let prompt = |reply: Value, unfinished| -> io::Result<Option<String>> {
+fn continuation_recognizes_only_an_active_goal_on_the_same_thread() -> io::Result<()> {
+    let active = |reply: Value| -> io::Result<bool> {
         let replies = format!("{}\n{}\n", json!({"id":1,"result":{}}), reply);
         let mut rpc = Rpc::over_stdio(
             std::io::sink(),
             std::io::Cursor::new(replies.into_bytes()),
             Instant::now() + Duration::from_secs(2),
         )?;
-        Ok(continuation_prompt(&mut rpc, "expected", unfinished))
+        Ok(has_active_goal(&mut rpc, "expected"))
     };
-    let goal = |thread, status| {
-        json!({"id":2,"result":{"goal":{
-            "threadId":thread,"status":status,"objective":"Finish the second fixture step"
-        }}})
-    };
-    let active = prompt(goal("expected", "active"), false)?.expect("active goal");
-    assert!(active.ends_with("Finish the second fixture step"));
-    assert_eq!(prompt(goal("expected", "paused"), false)?, None);
-    assert_eq!(prompt(goal("other", "active"), false)?, None);
-    assert_eq!(
-        prompt(json!({"id":2,"error":{"code":-32601}}), true)?.as_deref(),
-        Some(ACCOUNT_CONTINUATION),
-    );
+    let goal =
+        |thread, status| json!({"id":2,"result":{"goal":{"threadId":thread,"status":status}}});
+    assert!(active(goal("expected", "active"))?);
+    assert!(!active(goal("expected", "paused"))?);
+    assert!(!active(goal("other", "active"))?);
+    assert!(!active(json!({"id":2,"error":{"code":-32601}}))?);
     Ok(())
 }
 

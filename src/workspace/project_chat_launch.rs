@@ -233,8 +233,8 @@ impl ChatPreparation {
                     let (account, handoff) = destination.ok_or(last_error)?;
                     drop(previous_live.take());
                     let live = start_agent(&account, Some(&failure.thread), checkout, permissions)?;
-                    let continuation = live
-                        .confirm_account_fallback(&handoff.identity, handoff.continuation_prompt)?;
+                    let continuation =
+                        live.confirm_account_fallback(&handoff.identity, handoff.unfinished)?;
                     (
                         live,
                         Some(PreparedFallback {
