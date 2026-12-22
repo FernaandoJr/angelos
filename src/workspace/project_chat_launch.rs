@@ -36,44 +36,6 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn set_project_chat_fallback(
-        &mut self,
-        project: Uuid,
-        chat: Uuid,
-        reserve: Option<AccountId>,
-        disabled: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if matches!(
-            self.project_agents.get(&chat),
-            Some(AgentState::Starting { .. })
-        ) {
-            return;
-        }
-        let Some(binding) = self.project_chat_binding(project, chat) else {
-            return;
-        };
-        if (binding.fallback_account == reserve && binding.rotation_disabled == disabled)
-            || reserve.as_ref().is_some_and(|id| {
-                id == &binding.account || self.available_codex_profile(id).is_none()
-            })
-        {
-            return;
-        }
-        self.edit_project_sessions(|state| {
-            if let Some(binding) = state
-                .projects
-                .get_mut(&project)
-                .and_then(|session| session.chat_mut(&chat))
-            {
-                binding.fallback_account = reserve;
-                binding.rotation_disabled = disabled;
-            }
-        });
-        self.rotation_attempts.remove(&chat);
-        cx.notify();
-    }
-
     pub(super) fn switch_project_chat_account(
         &mut self,
         project: Uuid,
@@ -85,30 +47,31 @@ impl Workspace {
         let Some(binding) = self.project_chat_binding(project, chat) else {
             return false;
         };
-        if binding.rotation_disabled || self.codex_sign_ins.contains_key(&binding.account) {
-            return false;
-        }
-        let policy = self
-            .layout
-            .account_rotation
-            .get(&ProviderId::CODEX)
-            .filter(|policy| policy.includes(&binding.account));
-        let (candidates, policy) = if let Some(reserve) = &binding.fallback_account {
-            (vec![reserve], None)
-        } else if let Some(policy) = policy {
-            let candidates = policy.candidates(&binding.account, usage::now(), |id| {
-                self.usage.get(id).and_then(|usage| usage.limits.as_ref())
-            });
-            (candidates, Some(policy.clone()))
-        } else {
+        let Some(source) = self.available_codex_profile(&binding.account) else {
             return false;
         };
-        let accounts: Vec<_> = candidates
+        let Some(policy) = self
+            .layout
+            .account_rotation
+            .get(&source.provider)
+            .filter(|policy| policy.enabled)
+        else {
+            return false;
+        };
+        let profiles = self
+            .accounts
+            .iter()
+            .map(|account| &account.id)
+            .filter(|id| *id != &binding.account && self.available_codex_profile(id).is_some());
+        let accounts: Vec<_> = policy
+            .candidates(profiles, usage::now(), |id| {
+                self.usage.get(id).and_then(|usage| usage.limits.as_ref())
+            })
             .into_iter()
             .filter_map(|id| self.available_codex_profile(id))
-            .filter(|account| account.id != binding.account)
             .cloned()
             .collect();
+        let policy = Some(policy.clone());
         if accounts.is_empty() {
             self.error = Some(UiError::message("projectChatFallbackUnavailable"));
             cx.notify();
@@ -486,7 +449,6 @@ impl Workspace {
                 if let Some(fallback) = &fallback {
                     binding.account = fallback.account.clone();
                     binding.thread = Some(fallback.thread.clone());
-                    binding.fallback_account = None;
                 }
             });
             if saved {
