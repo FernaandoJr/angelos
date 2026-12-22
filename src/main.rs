@@ -79,9 +79,16 @@ fn main() -> io::Result<()> {
         attach_agent_console();
         return accounts::agent_cli(args);
     }
-    let result = run_desktop(&mut args, update_marker);
+    let mode = preview::parse(&mut args);
+    let default_desktop = matches!(mode, Ok(None));
+    let result = mode.and_then(|mode| run_desktop(args, mode, update_marker));
     if let Err(error) = result {
-        let language = i18n::Language::resolve(None);
+        let saved_language = if default_desktop || preview::data().is_some() {
+            accounts::saved_language()
+        } else {
+            None
+        };
+        let language = i18n::Language::resolve(saved_language);
         let detail = i18n::UiError::from(error).localized(language);
         eprintln!(
             "{}",
@@ -110,10 +117,10 @@ fn attach_agent_console() {
 }
 
 fn run_desktop(
-    args: &mut std::iter::Peekable<impl Iterator<Item = std::ffi::OsString>>,
+    args: impl Iterator<Item = std::ffi::OsString>,
+    mode: Option<preview::Mode>,
     update_marker: Option<PathBuf>,
 ) -> io::Result<()> {
-    let mode = preview::parse(args)?;
     let homes = args
         .map(|path| {
             let path = PathBuf::from(path);
