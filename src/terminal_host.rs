@@ -569,7 +569,13 @@ fn connect_or_start_host() -> io::Result<HostEndpoint> {
         return Ok(endpoint);
     }
     let executable = std::env::current_exe()?;
-    let mut command = Command::new(executable);
+    let host_executable = crate::platform::data_dir()?.join(format!(
+        "terminal-host-{}{}",
+        Uuid::new_v4(),
+        if cfg!(windows) { ".exe" } else { "" }
+    ));
+    fs::copy(&executable, &host_executable)?;
+    let mut command = Command::new(host_executable);
     if let Some(data) = crate::preview::data() {
         command.args([
             "--terminal-host-data",
