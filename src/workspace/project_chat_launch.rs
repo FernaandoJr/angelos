@@ -351,6 +351,14 @@ impl Workspace {
                     return;
                 }
 
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+                    && let Some((_, observation, _)) = this.rotation_attempts.get_mut(&chat)
+                {
+                    // A fresh quota snapshot cannot resolve a saved history conflict.
+                    *observation = None;
+                }
                 let result = match (result, recoverable, previous_view) {
                     (
                         Err(error),
