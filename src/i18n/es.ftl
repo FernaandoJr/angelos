@@ -769,3 +769,16 @@ whatsappUnbind = Quitar vínculo
 
 previewWindow = Vista previa
 previewUpdatesDisabled = Las actualizaciones están desactivadas en las ventanas de vista previa.
+
+terminalDimIntensity = Intensidad del texto secundario
+terminalDimIntensityHelp = Ajusta el texto atenuado del terminal. El valor predeterminado de xterm es 50 %.
+terminalRegularWeight = Grosor normal
+terminalBoldWeight = Grosor de negrita
+terminalFontWeightHelp = Elige el grosor dentro de la familia tipográfica actual del terminal.
+terminalBoldBright = Colores ANSI brillantes en negrita
+terminalBoldBrightHelp = Usa variantes brillantes para texto en negrita con uno de los ocho primeros colores ANSI.
+terminalPreviewDim = Ejecutando pruebas en segundo plano…
+terminalColorSettingsHelp = Edita texto, texto secundario, cursor, selección y colores ANSI en el editor de temas.
+terminalDimColor = Texto secundario
+terminalSelectionText = Texto seleccionado
+terminalCursorText = Texto bajo el cursor

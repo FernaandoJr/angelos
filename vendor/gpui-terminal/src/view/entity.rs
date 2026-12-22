@@ -225,7 +225,8 @@ impl<T: Transport> TerminalView<T> {
 
     fn update_style(&mut self, style: TerminalStyle, cx: &mut Context<Self>) {
         if self.style != style {
-            if self.style.font_family != style.font_family || self.style.font_size != style.font_size {
+            if self.style.font_family != style.font_family || self.style.font_size != style.font_size
+                || self.style.regular_weight != style.regular_weight {
                 self.metrics = None;
             }
             self.style = style;

@@ -760,3 +760,16 @@ whatsappUnbind = 関連付けを解除
 
 previewWindow = プレビュー
 previewUpdatesDisabled = プレビューウィンドウでは更新が無効です。
+
+terminalDimIntensity = 補助テキストの濃さ
+terminalDimIntensityHelp = ターミナルの淡色テキストを調整します。xterm の既定値は 50% です。
+terminalRegularWeight = 通常のフォントウェイト
+terminalBoldWeight = 太字のフォントウェイト
+terminalFontWeightHelp = 現在のターミナルフォントファミリーでウェイトを選択します。
+terminalBoldBright = 太字に明るい ANSI カラーを使用
+terminalBoldBrightHelp = 最初の 8 色の ANSI カラーで太字を表示するときに明るい色を使います。
+terminalPreviewDim = バックグラウンドでテストを実行中…
+terminalColorSettingsHelp = テーマエディターでテキスト、補助テキスト、カーソル、選択範囲、ANSI カラーを編集します。
+terminalDimColor = 補助テキスト
+terminalSelectionText = 選択したテキスト
+terminalCursorText = カーソル下のテキスト

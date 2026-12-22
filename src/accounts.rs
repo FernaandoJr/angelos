@@ -86,6 +86,10 @@ pub struct WorkspaceState {
     pub(crate) notify_approval_pending: bool,
     pub(crate) ui_zoom_percent: Option<u16>,
     pub(crate) terminal_font_family: Option<String>,
+    pub(crate) terminal_regular_weight: Option<u16>,
+    pub(crate) terminal_bold_weight: Option<u16>,
+    pub(crate) terminal_dim_intensity: Option<u8>,
+    pub(crate) terminal_bold_bright_colors: Option<bool>,
     pub(crate) terminal_zoom_percent: Option<u16>,
     // Read the old absolute size until the user changes terminal zoom.
     pub(crate) terminal_font_size: Option<u16>,
@@ -619,6 +623,10 @@ mod tests {
             notify_approval_pending: true,
             ui_zoom_percent: Some(120),
             terminal_font_family: Some("Cascadia Mono".into()),
+            terminal_regular_weight: Some(300),
+            terminal_bold_weight: Some(600),
+            terminal_dim_intensity: Some(75),
+            terminal_bold_bright_colors: Some(false),
             terminal_zoom_percent: Some(110),
             terminal_font_size: Some(16),
             start_without_unpinned_tabs: true,
@@ -669,6 +677,10 @@ mod tests {
             restored.terminal_font_family.as_deref(),
             Some("Cascadia Mono")
         );
+        assert_eq!(restored.terminal_regular_weight, Some(300));
+        assert_eq!(restored.terminal_bold_weight, Some(600));
+        assert_eq!(restored.terminal_dim_intensity, Some(75));
+        assert_eq!(restored.terminal_bold_bright_colors, Some(false));
         assert_eq!(restored.terminal_zoom_percent, Some(110));
         assert_eq!(restored.terminal_font_size, Some(16));
         assert_eq!(restored.local_profile_name, "Alex");

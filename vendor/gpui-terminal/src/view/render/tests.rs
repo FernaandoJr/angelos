@@ -123,3 +123,55 @@ fn palette_colours_go_behind_the_cursor_and_selection() {
                (FG, 0x00FF00),
                "the cursor shows over a selection");
 }
+
+
+#[test]
+fn renders_ansi_intensity_colors_and_resets_from_pty_bytes() {
+    use crate::{Grid, GridSize, TerminalStyle};
+    use gpui_kit::px;
+
+    let mut grid = Grid::new(GridSize { columns: 16, rows: 2 });
+    grid.feed(b"A\x1b[2mB\x1b[22mC\x1b[1;31mD\x1b[0;38;5;244;2mE\x1b[0;38;2;36;68;100;2mF\x1b[0;8mG\x1b[28mH");
+    let mut style = TerminalStyle::new("monospace", px(13.));
+    style.palette.foreground = 0xffffff;
+    style.palette.background = 0;
+    let row_inks = |style: &TerminalStyle| {
+        super::row_spans(&grid, 0, None, None, &style.palette, None, style, None)
+            .into_iter()
+            .flat_map(|span| {
+                let ink = span.foreground;
+                span.text.chars().map(move |text| (text, ink)).collect::<Vec<_>>()
+            })
+            .take(8)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(row_inks(&style), [
+        ('A', 0xffffff), ('B', 0x808080), ('C', 0xffffff), ('D', style.palette.ansi[9]),
+        ('E', 0x404040), ('F', 0x122232), ('G', 0), ('H', 0xffffff),
+    ]);
+    style.palette.dim_foreground = Some(0x345678);
+    style.bold_bright_colors = false;
+    assert_eq!(row_inks(&style)[1..6], [
+        ('B', 0x345678), ('C', 0xffffff), ('D', style.palette.ansi[1]),
+        ('E', 0x404040), ('F', 0x122232),
+    ]);
+}
+
+#[test]
+fn custom_selected_and_cursor_ink_take_precedence_over_dim() {
+    use crate::{Grid, GridSize, TerminalStyle};
+    use gpui_kit::px;
+
+    let mut grid = Grid::new(GridSize { columns: 8, rows: 2 });
+    grid.feed(b"\x1b[2mAB");
+    grid.start_selection(0, 0);
+    grid.update_selection(0, 0);
+    let mut style = TerminalStyle::new("monospace", px(13.));
+    style.palette.selection = Some(0x111122);
+    style.palette.selection_foreground = Some(0xccccdd);
+    style.palette.cursor = Some(0xeeeeff);
+    style.palette.cursor_foreground = Some(0x123456);
+    let row = super::row_spans(&grid, 0, Some((1, 0)), grid.selection_range(), &style.palette, None, &style, None);
+    assert_eq!((row[0].foreground, row[0].background), (0xccccdd, 0x111122));
+    assert_eq!((row[1].foreground, row[1].background), (0x123456, 0xeeeeff));
+}

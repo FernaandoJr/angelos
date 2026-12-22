@@ -769,3 +769,16 @@ whatsappUnbind = Clear binding
 
 previewWindow = Preview
 previewUpdatesDisabled = Updates are disabled in preview windows.
+
+terminalDimIntensity = Secondary text intensity
+terminalDimIntensityHelp = Adjust faded terminal output. 50% matches the xterm default.
+terminalRegularWeight = Regular font weight
+terminalBoldWeight = Bold font weight
+terminalFontWeightHelp = Choose the weight within the current terminal font family.
+terminalBoldBright = Bright ANSI colors for bold text
+terminalBoldBrightHelp = Use bright variants for bold text that uses one of the first eight ANSI colors.
+terminalPreviewDim = Running tests in the background…
+terminalColorSettingsHelp = Edit text, secondary text, cursor, selection, and ANSI colors in the theme editor.
+terminalDimColor = Secondary text
+terminalSelectionText = Selected text
+terminalCursorText = Text under cursor

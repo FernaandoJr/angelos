@@ -1,6 +1,6 @@
 //! How a terminal view draws its text: the font, and the colours.
 
-use gpui_kit::{Pixels, Rems, Rgba, SharedString};
+use gpui_kit::{FontWeight, Pixels, Rems, Rgba, SharedString};
 
 use crate::consts::{ANSI_16, DEFAULT_BACKGROUND, DEFAULT_FOREGROUND};
 
@@ -26,6 +26,11 @@ pub enum LinkClick {
 pub struct TerminalStyle {
     pub font_family: SharedString,
     pub font_size:   Pixels,
+    pub regular_weight: FontWeight,
+    pub bold_weight: FontWeight,
+    pub bold_bright_colors: bool,
+    /// Intensity for SGR 2 when the palette does not supply a dim foreground.
+    pub dim_intensity_percent: u8,
     pub padding: Rems,
     pub proportional_font: bool,
     pub link_click: LinkClick,
@@ -43,6 +48,7 @@ pub struct TerminalStyle {
     pub palette:     TerminalPalette,
     pub light_prompt_background: Option<u32>,
     pub ensure_text_contrast: bool,
+    pub contrast_floor_override: Option<f32>,
 }
 
 impl TerminalStyle {
@@ -51,6 +57,10 @@ impl TerminalStyle {
     pub fn new(font_family: impl Into<SharedString>, font_size: Pixels) -> Self {
         Self { font_family: font_family.into(),
                font_size,
+               regular_weight: FontWeight::NORMAL,
+               bold_weight: FontWeight::BOLD,
+               bold_bright_colors: true,
+               dim_intensity_percent: 50,
                padding: Rems(0.),
                proportional_font: false,
                link_click: LinkClick::default(),
@@ -67,7 +77,35 @@ impl TerminalStyle {
                clipboard_writes: false,
                palette: TerminalPalette::default(),
                light_prompt_background: None,
-               ensure_text_contrast: false }
+               ensure_text_contrast: false,
+               contrast_floor_override: None }
+    }
+
+    /// Resolves dim text against the actual cell background. An optional palette
+    /// override applies to default text, while ANSI and RGB keep their own hue.
+    pub fn dimmed_foreground(&self, foreground: u32, background: u32, default_ink: bool) -> u32 {
+        let override_ink = self.palette.dim_foreground.filter(|_| default_ink);
+        let ink = override_ink.unwrap_or(foreground);
+        let floor = self.contrast_floor(self.palette.background);
+        self.dimmed_ink(ink, background, override_ink.is_some(), floor / 2., floor == 1.)
+    }
+
+    pub(super) fn contrast_floor(&self, background: u32) -> f32 {
+        if self.ensure_text_contrast {
+            self.contrast_floor_override
+                .unwrap_or_else(|| super::palette::contrast_floor(background))
+        } else {
+            1.
+        }
+    }
+
+    pub(super) fn dimmed_ink(&self, ink: u32, background: u32, custom_ink: bool, floor: f32, skip_contrast: bool) -> u32 {
+        let adjusted = if skip_contrast { ink } else { super::palette::legible_foreground_at(ink, background, floor) };
+        if custom_ink || adjusted != ink {
+            adjusted
+        } else {
+            super::palette::mix_ink(ink, background, self.dim_intensity_percent)
+        }
     }
 
     /// This style in `palette` instead - a host's theme, say.
@@ -92,6 +130,9 @@ pub struct TerminalPalette {
     pub ansi:       [u32; 16],
     pub cursor:     Option<u32>,
     pub selection:  Option<u32>,
+    pub dim_foreground: Option<u32>,
+    pub cursor_foreground: Option<u32>,
+    pub selection_foreground: Option<u32>,
 }
 
 impl TerminalPalette {
@@ -110,7 +151,10 @@ impl Default for TerminalPalette {
                background: DEFAULT_BACKGROUND,
                ansi:       ANSI_16,
                cursor:     None,
-               selection:  None, }
+               selection:  None,
+               dim_foreground: None,
+               cursor_foreground: None,
+               selection_foreground: None, }
     }
 }
 

@@ -25,6 +25,30 @@ pub(crate) fn resolve(color: Color, is_foreground: bool, palette: &TerminalPalet
     }
 }
 
+pub(super) fn bold_foreground(color: Color, palette: &TerminalPalette) -> u32 {
+    let index = match color {
+        Color::Named(named) => ansi_index(named),
+        Color::Indexed(index) => Some(usize::from(index)),
+        Color::Spec(_) => None,
+    };
+    index.filter(|&index| index < 8)
+         .map_or_else(|| resolve(color, true, palette), |index| palette.ansi[index + 8])
+}
+
+pub(super) fn mix_ink(ink: u32, background: u32, percent: u8) -> u32 {
+    let alpha = (u32::from(percent.min(100)) * 255 + 50) / 100;
+    [16, 8, 0].into_iter().fold(0, |color, shift| {
+        let ink = (ink >> shift) & 255;
+        let base = (background >> shift) & 255;
+        color | (((ink * alpha + base * (255 - alpha) + 127) / 255) << shift)
+    })
+}
+
+pub(super) fn contrast_floor(background: u32) -> f32 {
+    // Match xterm's host contrast policy using the terminal's base surface.
+    if luminance(background) >= 0.179_128_78 { 4.5 } else { 3. }
+}
+
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
     (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
 }
@@ -55,30 +79,40 @@ pub(crate) fn indexed(index: u8, palette: &TerminalPalette) -> u32 {
 
 /// Keep the original ink when it is readable. Otherwise move it toward the
 /// closest usable shade of the same hue, leaving the cell background intact.
-pub(super) fn legible_foreground(foreground: u32, background: u32) -> u32 {
+#[cfg(test)]
+fn legible_foreground(foreground: u32, background: u32) -> u32 {
+    legible_foreground_at(foreground, background, 4.5)
+}
+
+pub(super) fn legible_foreground_at(foreground: u32, background: u32, floor: f32) -> u32 {
     let background_luminance = luminance(background);
-    let readable = |color| contrast(luminance(color), background_luminance) >= 4.5;
+    let readable = |color| contrast(luminance(color), background_luminance) >= floor;
     if readable(foreground) {
         return foreground;
     }
 
-    let target = if contrast(0., background_luminance) >= 4.5 { 0 } else { 255 };
-    let blend = |amount: u32| {
-        [16, 8, 0].into_iter().fold(0, |color, shift| {
-            let channel = (foreground >> shift) & 255;
-            color | (((channel * (64 - amount) + target * amount) / 64) << shift)
-        })
-    };
-    let (mut low, mut high) = (0, 64);
-    while high - low > 1 {
-        let middle = (low + high) / 2;
-        if readable(blend(middle)) {
-            high = middle;
-        } else {
-            low = middle;
+    let lighter = luminance(foreground) >= background_luminance;
+    let prefer = if lighter { 255 } else { 0 };
+    let prefer_color = if lighter { 0xffffff } else { 0 };
+    let target = if readable(prefer_color) { prefer } else { 255 - prefer };
+    // xterm moves each channel 10% toward black or white on each step.
+    let mut ink = foreground;
+    while !readable(ink) {
+        let next = [16, 8, 0].into_iter().fold(0, |color, shift| {
+            let channel = (ink >> shift) & 255;
+            let channel = if target == 0 {
+                channel - channel.div_ceil(10)
+            } else {
+                channel + (255 - channel).div_ceil(10)
+            };
+            color | (channel << shift)
+        });
+        if next == ink {
+            break;
         }
+        ink = next;
     }
-    blend(high)
+    ink
 }
 
 fn luminance(color: u32) -> f32 {

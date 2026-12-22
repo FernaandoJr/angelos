@@ -42,6 +42,7 @@ struct ThemeEditor {
     colors: Vec<(ColorToken, Entity<ColorPickerState>)>,
     terminal: Vec<Entity<ColorPickerState>>,
     terminal_base: [u32; 20],
+    extra_terminal_inks: [Entity<ColorPickerState>; 3],
     terminal_enabled: bool,
     show_advanced: bool,
     show_terminal: bool,
@@ -64,19 +65,31 @@ impl ThemeEditor {
         });
         cx.observe(&name, |_, _, cx| cx.notify()).detach();
         let resolved = original.resolve();
-        let mut picker = |value| {
-            let picker = cx.new(|cx| ColorPickerState::new(window, cx).default_value(rgb(value)));
+        let mut picker = |value: Option<u32>| {
+            let picker = cx.new(|cx| {
+                let state = ColorPickerState::new(window, cx);
+                match value {
+                    Some(value) => state.default_value(rgb(value)),
+                    None => state,
+                }
+            });
             cx.observe(&picker, |_, _, cx| cx.notify()).detach();
             picker
         };
         let colors = ColorToken::ALL
             .into_iter()
-            .map(|token| (token, picker(token.get(&resolved.colors))))
+            .map(|token| (token, picker(Some(token.get(&resolved.colors)))))
             .collect();
         let terminal = terminal_values(resolved.terminal)
             .into_iter()
-            .map(picker)
+            .map(|value| picker(Some(value)))
             .collect();
+        let extra_terminal_inks = [
+            resolved.terminal.dim_foreground,
+            resolved.terminal.selection_foreground,
+            resolved.terminal.cursor_foreground,
+        ]
+        .map(picker);
         let mut base = original.clone();
         base.terminal = None;
         let terminal_base = terminal_values(base.resolve().terminal);
@@ -89,6 +102,7 @@ impl ThemeEditor {
             colors,
             terminal,
             terminal_base,
+            extra_terminal_inks,
             terminal_enabled: original.terminal.is_some(),
             original,
             show_advanced: false,
@@ -124,6 +138,9 @@ impl ThemeEditor {
                 foreground: override_at(1),
                 cursor: override_at(2),
                 selection: override_at(3),
+                dim_foreground: picker_ink(&self.extra_terminal_inks[0], preview, cx),
+                selection_foreground: picker_ink(&self.extra_terminal_inks[1], preview, cx),
+                cursor_foreground: picker_ink(&self.extra_terminal_inks[2], preview, cx),
                 ansi: (values[4..] != inherited[4..])
                     .then(|| std::array::from_fn(|i| HexColor(values[i + 4]))),
             });
@@ -291,6 +308,36 @@ impl ThemeEditor {
                                     }),
                                 )
                                 .child(ColorPicker::new(&picker).accessibility_label(label))
+                        }),
+                    ))
+                    .child(color_cards(
+                        [
+                            "terminalDimColor",
+                            "terminalSelectionText",
+                            "terminalCursorText",
+                        ]
+                        .into_iter()
+                        .zip(&self.extra_terminal_inks)
+                        .enumerate()
+                        .map(|(index, (key, picker))| {
+                            let label = t(language, key);
+                            let reset = picker.clone();
+                            color_card_surface(label.clone(), cx)
+                                .child(
+                                    crate::ui::icon_control(
+                                        ("reset-terminal-ink", index),
+                                        LucideIcon::RotateCcw,
+                                        t(language, "themeResetColor"),
+                                    )
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            reset.update(cx, |state, cx| {
+                                                state.clear_value(window, cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                                .child(ColorPicker::new(picker).accessibility_label(label))
                         }),
                     ))
                     .child(
@@ -582,14 +629,18 @@ fn color_card_surface(label: String, cx: &App) -> Div {
         .child(div().flex_1().min_w_0().text_sm().child(label))
 }
 
-fn picker_value(picker: &Entity<ColorPickerState>, fallback: u32, preview: bool, cx: &App) -> u32 {
+fn picker_ink(picker: &Entity<ColorPickerState>, preview: bool, cx: &App) -> Option<HexColor> {
     let picker = picker.read(cx);
     let value = if preview {
         picker.displayed_color()
     } else {
         picker.value()
     };
-    value.map_or(fallback, TerminalPalette::rgb)
+    value.map(|color| HexColor(TerminalPalette::rgb(color)))
+}
+
+fn picker_value(picker: &Entity<ColorPickerState>, fallback: u32, preview: bool, cx: &App) -> u32 {
+    picker_ink(picker, preview, cx).map_or(fallback, |color| color.0)
 }
 
 fn terminal_values(palette: TerminalPalette) -> [u32; 20] {
