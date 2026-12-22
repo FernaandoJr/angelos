@@ -81,19 +81,7 @@ impl AccountContinuation {
         }
         route.verify()?;
         rpc.deadline = Instant::now() + Duration::from_secs(4);
-        let submitted = rpc.call(
-            "turn/start",
-            json!({
-                "threadId": self.thread,
-                "input": [{"type":"text", "text":ACCOUNT_CONTINUATION, "text_elements":[]}]
-            }),
-        );
-        match submitted.and_then(|result| {
-            result["turn"]["id"]
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| io::ErrorKind::InvalidData.into())
-        }) {
+        match submit_continuation_request(&mut rpc, &self.thread) {
             Ok(turn) => Ok(Some(turn)),
             Err(error)
                 if error
@@ -136,6 +124,82 @@ impl AccountContinuation {
             }
         }
     }
+}
+
+fn submit_continuation_request(rpc: &mut Rpc<'_>, thread: &str) -> io::Result<String> {
+    let result = rpc.call(
+        "turn/start",
+        json!({
+            "threadId": thread,
+            "input": [{"type":"text", "text":ACCOUNT_CONTINUATION, "text_elements":[]}]
+        }),
+    )?;
+    result["turn"]["id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+#[test]
+fn a_missing_acknowledgement_sends_one_request_and_a_rejection_stays_distinct() -> io::Result<()> {
+    let init = json!({"id":1,"result":{}}).to_string();
+    let rejection = json!({"id":2,"error":{"code":-32602,"message":"fixture rejected"}});
+    for (wire, rejected) in [
+        (format!("{init}\n"), false),
+        (format!("{init}\n{rejection}\n"), true),
+    ] {
+        let mut sent = Vec::new();
+        {
+            let mut rpc = Rpc::over_stdio(
+                &mut sent,
+                std::io::Cursor::new(wire.into_bytes()),
+                Instant::now() + Duration::from_secs(2),
+            )?;
+            let error = submit_continuation_request(&mut rpc, "expected").unwrap_err();
+            assert_eq!(
+                error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<super::protocol::RpcRejection>()),
+                rejected
+            );
+            if !rejected {
+                assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            }
+        }
+        let turns: Vec<Value> = std::str::from_utf8(&sent)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|request| request["method"] == "turn/start")
+            .collect();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0]["params"]["threadId"], "expected");
+        assert_eq!(turns[0]["params"]["input"][0]["text"], ACCOUNT_CONTINUATION);
+    }
+    Ok(())
+}
+
+#[test]
+fn closing_the_destination_cancels_waiting_for_its_thread() -> io::Result<()> {
+    let chat = Uuid::new_v4();
+    let fixture = tempfile::tempdir()?;
+    let continuation = AccountContinuation {
+        endpoint: Endpoint {
+            address: String::new(),
+            token_file: fixture.path().join("no-session-token"),
+            tracked: true,
+            checkout: None,
+            workspace_session: Some(chat),
+        },
+        state: Arc::new(RelayState::default()),
+        stopped: Arc::new(AtomicBool::new(true)),
+        thread: "expected".into(),
+    };
+    assert_eq!(
+        continuation.submit(Uuid::new_v4(), chat, None, "reserve".into())?,
+        None
+    );
+    Ok(())
 }
 
 fn recent_continuations(rpc: &mut Rpc<'_>, thread: &str) -> io::Result<Vec<String>> {
