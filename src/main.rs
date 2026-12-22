@@ -51,6 +51,15 @@ use workspace::Workspace;
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("--terminal-host") => return terminal_host::run_host(),
+        Some("--terminal-host-data") => {
+            args.next();
+            let data = args
+                .next()
+                .map(PathBuf::from)
+                .ok_or_else(|| io::Error::other("missing terminal host data directory"))?;
+            return terminal_host::run_host_at(data);
+        }
         Some("--update-version") => return io::stdout().write_all(updates::INSTALLED.as_bytes()),
         Some("--apply-update") => {
             args.next();

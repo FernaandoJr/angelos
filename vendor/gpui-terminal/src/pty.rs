@@ -51,6 +51,15 @@ impl PtyCommand {
         self
     }
 
+    pub fn args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
     pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cwd = Some(dir.into());
         self
@@ -66,6 +75,23 @@ impl PtyCommand {
     pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
         self.env_remove.push(key.into());
         self
+    }
+
+    /// Returns the command components for an external terminal host.
+    /// Environment overrides remain owned by the local transport until the
+    /// host protocol gains a typed environment policy.
+    pub fn host_components(&self) -> Option<(String, Vec<String>, PathBuf)> {
+        if !self.env.is_empty() || !self.env_remove.is_empty() {
+            return None;
+        }
+        let program = self.program.to_str()?.to_owned();
+        let args = self
+            .args
+            .iter()
+            .map(|arg| arg.to_str().map(ToOwned::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        let cwd = self.cwd.clone()?;
+        Some((program, args, cwd))
     }
 
     fn to_builder(&self) -> CommandBuilder {

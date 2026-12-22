@@ -5,12 +5,27 @@
 //! protocol independent lets the host and desktop tests exercise reconnect and
 //! replay behavior before PTY creation moves out of the desktop process.
 
-use std::{collections::VecDeque, io};
+use std::{
+    collections::VecDeque,
+    fs,
+    io::{self, BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
+use gpui_terminal::{
+    GridSize, PtyCommand, PtyTransport, Terminal, TerminalBuilder, TerminalSink, Transport,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub(crate) const PROTOCOL_VERSION: u16 = 1;
+const ENDPOINT_FILE: &str = "terminal-host.json";
+const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 
 pub(crate) type SessionId = Uuid;
 
@@ -28,13 +43,20 @@ pub(crate) struct SessionDescriptor {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct CommandSpec {
+    pub(crate) program: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) working_directory: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum Request {
     HostStatus,
     ListSessions,
     CreateSession {
         descriptor: SessionDescriptor,
-        startup_command: Option<String>,
+        command: CommandSpec,
     },
     AttachSession {
         session_id: SessionId,
@@ -101,6 +123,478 @@ pub(crate) struct Envelope<T> {
     pub(crate) request_id: Uuid,
     pub(crate) capability: String,
     pub(crate) body: T,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct HostEndpoint {
+    address: String,
+    capability: String,
+    generation: Uuid,
+}
+
+struct HostSession {
+    descriptor: SessionDescriptor,
+    terminal: Terminal<PtyTransport>,
+    replay: ReplayBuffer,
+    subscribers: Vec<mpsc::Sender<Event>>,
+}
+
+type Sessions = Arc<Mutex<std::collections::HashMap<SessionId, HostSession>>>;
+
+pub(crate) struct HostTransport {
+    stream: Arc<Mutex<TcpStream>>,
+    session_id: SessionId,
+    exited: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl HostTransport {
+    pub(crate) fn spawn(
+        requested_session_id: Option<SessionId>,
+        command: &PtyCommand,
+        sink: TerminalSink,
+    ) -> io::Result<Self> {
+        let (program, args, cwd) = command.host_components().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "terminal command is not UTF-8")
+        })?;
+        let endpoint = connect_or_start_host()?;
+        let stream = TcpStream::connect(&endpoint.address)?;
+        stream.set_nodelay(true)?;
+        let writer = Arc::new(Mutex::new(stream.try_clone()?));
+        let session_id = requested_session_id.unwrap_or_else(Uuid::new_v4);
+        let descriptor = SessionDescriptor {
+            session_id,
+            profile_id: "desktop".into(),
+            project_id: None,
+            chat_id: None,
+            working_directory: cwd.to_string_lossy().into_owned(),
+            shell: program.clone(),
+            rows: sink.size().rows as u16,
+            columns: sink.size().columns as u16,
+            host_generation: endpoint.generation,
+        };
+        send_request(
+            &writer,
+            &endpoint.capability,
+            Request::CreateSession {
+                descriptor,
+                command: CommandSpec {
+                    program,
+                    args,
+                    working_directory: cwd.to_string_lossy().into_owned(),
+                },
+            },
+        )?;
+        let mut reader = BufReader::new(stream);
+        let created = read_event(&mut reader)?;
+        if !matches!(created, Event::SessionCreated { .. }) {
+            return Err(io::Error::other("terminal host rejected session creation"));
+        }
+        send_request(
+            &writer,
+            &endpoint.capability,
+            Request::AttachSession {
+                session_id,
+                after_sequence: u64::MAX,
+            },
+        )?;
+        let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_exited = Arc::clone(&exited);
+        thread::Builder::new()
+            .name("angelos-terminal-host-reader".into())
+            .spawn(move || {
+                while let Ok(event) = read_event(&mut reader) {
+                    match event {
+                        Event::SessionOutput { bytes, .. } => sink.output(&bytes),
+                        Event::SessionExit { code, .. } => {
+                            reader_exited.store(true, std::sync::atomic::Ordering::Release);
+                            sink.exited(gpui_terminal::ExitReport::new(code));
+                            break;
+                        }
+                        Event::Error { .. } => {}
+                        _ => {}
+                    }
+                }
+                reader_exited.store(true, std::sync::atomic::Ordering::Release);
+            })?;
+        Ok(Self {
+            stream: writer,
+            session_id,
+            exited,
+        })
+    }
+}
+
+impl Transport for HostTransport {
+    fn write(&mut self, bytes: &[u8]) -> gpui_terminal::Result<()> {
+        send_request(
+            &self.stream,
+            &read_endpoint_file()?.capability,
+            Request::Input {
+                session_id: self.session_id,
+                bytes: bytes.to_vec(),
+            },
+        )
+        .map_err(gpui_terminal::Error::transport)
+    }
+
+    fn resize(&mut self, size: GridSize) -> gpui_terminal::Result<()> {
+        send_request(
+            &self.stream,
+            &read_endpoint_file()?.capability,
+            Request::Resize {
+                session_id: self.session_id,
+                rows: size.rows as u16,
+                columns: size.columns as u16,
+            },
+        )
+        .map_err(gpui_terminal::Error::transport)
+    }
+
+    fn terminate(&mut self) -> gpui_terminal::Result<()> {
+        if !self.exited.load(std::sync::atomic::Ordering::Acquire) {
+            send_request(
+                &self.stream,
+                &read_endpoint_file()?.capability,
+                Request::CloseSession {
+                    session_id: self.session_id,
+                },
+            )
+            .map_err(gpui_terminal::Error::transport)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn run_host() -> io::Result<()> {
+    run_host_at(crate::platform::data_dir()?)
+}
+
+pub(crate) fn run_host_at(data: PathBuf) -> io::Result<()> {
+    crate::platform::create_data_dir(&data)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let endpoint = HostEndpoint {
+        address: listener.local_addr()?.to_string(),
+        capability: format!("{}{}", Uuid::new_v4(), Uuid::new_v4()),
+        generation: Uuid::new_v4(),
+    };
+    write_endpoint(&data, &endpoint)?;
+    let sessions: Sessions = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    for stream in listener.incoming() {
+        let stream = stream?;
+        let sessions = Arc::clone(&sessions);
+        let endpoint = endpoint.clone();
+        thread::Builder::new()
+            .name("angelos-terminal-host-client".into())
+            .spawn(move || {
+                let _ = handle_client(stream, &endpoint, &sessions);
+            })?;
+    }
+    Ok(())
+}
+
+fn handle_client(
+    stream: TcpStream,
+    endpoint: &HostEndpoint,
+    sessions: &Sessions,
+) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    let writer = Arc::new(Mutex::new(stream.try_clone()?));
+    let (events, output) = mpsc::channel::<Event>();
+    let writer_task = {
+        let writer = Arc::clone(&writer);
+        thread::spawn(move || {
+            for event in output {
+                if write_event(&writer, &event).is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        if line.len() > MAX_MESSAGE {
+            break;
+        }
+        let envelope: Envelope<Request> = match serde_json::from_str(&line) {
+            Ok(envelope) => envelope,
+            Err(error) => {
+                let _ = events.send(Event::Error {
+                    code: ErrorCode::InvalidRequest,
+                    detail: error.to_string(),
+                });
+                continue;
+            }
+        };
+        if let Err(error) = envelope.validate(&endpoint.capability) {
+            let _ = events.send(Event::Error {
+                code: if error.kind() == io::ErrorKind::PermissionDenied {
+                    ErrorCode::Unauthorized
+                } else {
+                    ErrorCode::UnsupportedVersion
+                },
+                detail: error.to_string(),
+            });
+            continue;
+        }
+        if handle_request(envelope.body, endpoint.generation, sessions, &events).is_err() {
+            let _ = events.send(Event::Error {
+                code: ErrorCode::InvalidRequest,
+                detail: "request failed".into(),
+            });
+        }
+    }
+    drop(events);
+    let _ = writer_task.join();
+    Ok(())
+}
+
+fn handle_request(
+    request: Request,
+    generation: Uuid,
+    sessions: &Sessions,
+    events: &mpsc::Sender<Event>,
+) -> io::Result<()> {
+    match request {
+        Request::HostStatus => events
+            .send(Event::HostReady { generation })
+            .map_err(channel_error),
+        Request::ListSessions => {
+            let sessions = sessions.lock().map_err(lock_error)?;
+            events
+                .send(Event::Sessions {
+                    sessions: sessions
+                        .values()
+                        .map(|session| session.descriptor.clone())
+                        .collect(),
+                })
+                .map_err(channel_error)
+        }
+        Request::CreateSession {
+            descriptor,
+            command,
+        } => {
+            let id = descriptor.session_id;
+            if sessions.lock().map_err(lock_error)?.contains_key(&id) {
+                return events
+                    .send(Event::SessionCreated { descriptor })
+                    .map_err(channel_error);
+            }
+            let output_sessions = Arc::clone(sessions);
+            let exit_sessions = Arc::clone(sessions);
+            let terminal = TerminalBuilder::new()
+                .size(GridSize {
+                    rows: descriptor.rows as usize,
+                    columns: descriptor.columns as usize,
+                })
+                .on_output(move |bytes| {
+                    if let Ok(mut sessions) = output_sessions.lock()
+                        && let Some(session) = sessions.get_mut(&id)
+                        && let Some(chunk) = session.replay.append(bytes)
+                    {
+                        session.subscribers.retain(|subscriber| {
+                            subscriber
+                                .send(Event::SessionOutput {
+                                    session_id: id,
+                                    sequence: chunk.sequence,
+                                    bytes: chunk.bytes.clone(),
+                                })
+                                .is_ok()
+                        });
+                    }
+                })
+                .on_exit(move |report| {
+                    if let Ok(mut sessions) = exit_sessions.lock()
+                        && let Some(session) = sessions.get_mut(&id)
+                    {
+                        session.subscribers.retain(|subscriber| {
+                            subscriber
+                                .send(Event::SessionExit {
+                                    session_id: id,
+                                    code: report.code,
+                                })
+                                .is_ok()
+                        });
+                    }
+                })
+                .connect(|sink| {
+                    PtyTransport::spawn(
+                        &PtyCommand::new(command.program)
+                            .args(command.args)
+                            .cwd(PathBuf::from(command.working_directory)),
+                        sink,
+                    )
+                })
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            let mut sessions = sessions.lock().map_err(lock_error)?;
+            sessions.insert(
+                id,
+                HostSession {
+                    descriptor: descriptor.clone(),
+                    terminal,
+                    replay: ReplayBuffer::new(2 * 1024 * 1024, 20_000)?,
+                    subscribers: Vec::new(),
+                },
+            );
+            events
+                .send(Event::SessionCreated { descriptor })
+                .map_err(channel_error)
+        }
+        Request::AttachSession {
+            session_id,
+            after_sequence,
+        } => {
+            let mut sessions = sessions.lock().map_err(lock_error)?;
+            let session = sessions
+                .get_mut(&session_id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown session"))?;
+            let replay = session
+                .replay
+                .after(after_sequence)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "replay gap"))?;
+            for chunk in replay {
+                events
+                    .send(Event::SessionOutput {
+                        session_id,
+                        sequence: chunk.sequence,
+                        bytes: chunk.bytes,
+                    })
+                    .map_err(channel_error)?;
+            }
+            session.subscribers.push(events.clone());
+            Ok(())
+        }
+        Request::Input { session_id, bytes } => {
+            let sessions = sessions.lock().map_err(lock_error)?;
+            let session = sessions
+                .get(&session_id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown session"))?;
+            session
+                .terminal
+                .write(&bytes)
+                .map_err(|error| io::Error::other(error.to_string()))
+        }
+        Request::Resize {
+            session_id,
+            rows,
+            columns,
+        } => {
+            let sessions = sessions.lock().map_err(lock_error)?;
+            let session = sessions
+                .get(&session_id)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown session"))?;
+            session
+                .terminal
+                .resize(GridSize {
+                    rows: rows as usize,
+                    columns: columns as usize,
+                })
+                .map_err(|error| io::Error::other(error.to_string()))
+        }
+        Request::CloseSession { session_id } => {
+            let mut sessions = sessions.lock().map_err(lock_error)?;
+            if let Some(session) = sessions.remove(&session_id) {
+                drop(session);
+            }
+            Ok(())
+        }
+        Request::ShutdownHost => events.send(Event::ShutdownAccepted).map_err(channel_error),
+    }
+}
+
+fn channel_error<T>(_: mpsc::SendError<T>) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::BrokenPipe,
+        "terminal host client disconnected",
+    )
+}
+fn lock_error<T>(_: std::sync::PoisonError<T>) -> io::Error {
+    io::Error::other("terminal host state lock poisoned")
+}
+
+fn send_request(
+    stream: &Arc<Mutex<TcpStream>>,
+    capability: &str,
+    request: Request,
+) -> io::Result<()> {
+    let envelope = Envelope::new(capability.to_owned(), request);
+    let mut stream = stream.lock().map_err(lock_error)?;
+    serde_json::to_writer(&mut *stream, &envelope)?;
+    stream.write_all(b"\n")?;
+    stream.flush()
+}
+
+fn write_event(stream: &Arc<Mutex<TcpStream>>, event: &Event) -> io::Result<()> {
+    let mut stream = stream.lock().map_err(lock_error)?;
+    serde_json::to_writer(&mut *stream, event)?;
+    stream.write_all(b"\n")?;
+    stream.flush()
+}
+
+fn read_event(reader: &mut BufReader<TcpStream>) -> io::Result<Event> {
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "terminal host closed",
+        ));
+    }
+    serde_json::from_str(&line).map_err(io::Error::other)
+}
+
+fn endpoint_path() -> io::Result<PathBuf> {
+    Ok(crate::platform::data_dir()?.join(ENDPOINT_FILE))
+}
+fn read_endpoint_file() -> io::Result<HostEndpoint> {
+    Ok(serde_json::from_slice(&fs::read(endpoint_path()?)?)?)
+}
+fn write_endpoint(data: &Path, endpoint: &HostEndpoint) -> io::Result<()> {
+    let path = data.join(ENDPOINT_FILE);
+    fs::write(&path, serde_json::to_vec(endpoint)?)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn connect_or_start_host() -> io::Result<HostEndpoint> {
+    if let Ok(endpoint) = read_endpoint_file()
+        && TcpStream::connect(&endpoint.address).is_ok()
+    {
+        return Ok(endpoint);
+    }
+    let executable = std::env::current_exe()?;
+    let mut command = Command::new(executable);
+    if let Some(data) = crate::preview::data() {
+        command.args([
+            "--terminal-host-data",
+            data.as_os_str().to_string_lossy().as_ref(),
+        ]);
+    } else {
+        command.arg("--terminal-host");
+    }
+    let mut child: Child = command.spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(endpoint) = read_endpoint_file()
+            && TcpStream::connect(&endpoint.address).is_ok()
+        {
+            return Ok(endpoint);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "terminal host did not start",
+            ));
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 impl<T> Envelope<T> {
@@ -181,7 +675,9 @@ impl ReplayBuffer {
     }
 
     pub(crate) fn after(&self, sequence: u64) -> Option<Vec<OutputChunk>> {
-        let first = self.chunks.front()?.sequence;
+        let Some(first) = self.chunks.front().map(|chunk| chunk.sequence) else {
+            return Some(Vec::new());
+        };
         if sequence.saturating_add(1) < first {
             return None;
         }

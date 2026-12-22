@@ -40,7 +40,42 @@ use crate::{
     usage::{self, ProfileUsage},
 };
 
-pub(crate) type Terminal = TerminalView<PtyTransport>;
+pub(crate) type Terminal = TerminalView<TerminalTransport>;
+
+pub(crate) enum TerminalTransport {
+    Local(PtyTransport),
+    Host(crate::terminal_host::HostTransport),
+}
+
+impl gpui_terminal::Transport for TerminalTransport {
+    fn write(&mut self, bytes: &[u8]) -> gpui_terminal::Result<()> {
+        match self {
+            Self::Local(transport) => transport.write(bytes),
+            Self::Host(transport) => transport.write(bytes),
+        }
+    }
+
+    fn resize(&mut self, size: gpui_terminal::GridSize) -> gpui_terminal::Result<()> {
+        match self {
+            Self::Local(transport) => transport.resize(size),
+            Self::Host(transport) => transport.resize(size),
+        }
+    }
+
+    fn terminate(&mut self) -> gpui_terminal::Result<()> {
+        match self {
+            Self::Local(transport) => transport.terminate(),
+            Self::Host(transport) => transport.terminate(),
+        }
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        match self {
+            Self::Local(transport) => transport.process_id(),
+            Self::Host(transport) => transport.process_id(),
+        }
+    }
+}
 
 pub(crate) enum TerminalTitle {
     Named(String),
@@ -919,13 +954,23 @@ fn start_agent(
     })
 }
 fn terminal(
+    session_id: Option<Uuid>,
     command: PtyCommand,
     style: gpui_terminal::TerminalStyle,
     prompt_input: Option<gpui_terminal::PromptInput>,
     cx: &mut App,
 ) -> Result<Entity<Terminal>, UiError> {
     TerminalBuilder::new()
-        .connect(|sink| PtyTransport::spawn(&command, sink))
+        .connect(|sink| {
+            if command.host_components().is_some() {
+                crate::terminal_host::HostTransport::spawn(session_id, &command, sink)
+                    .map(TerminalTransport::Host)
+            } else {
+                PtyTransport::spawn(&command, sink)
+                    .map(TerminalTransport::Local)
+                    .map_err(|error| io::Error::other(error.to_string()))
+            }
+        })
         .map(|terminal| {
             cx.new(|cx| {
                 let view = TerminalView::new(terminal, style, cx)

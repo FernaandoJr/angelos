@@ -79,7 +79,7 @@ impl Workspace {
         self.terminals.push((
             id,
             name,
-            terminal(command, self.terminal_view_style(cx), None, cx),
+            terminal(Some(id), command, self.terminal_view_style(cx), None, cx),
         ));
         self.tabs.push(Tab::Terminal(id));
     }
@@ -123,7 +123,7 @@ impl Workspace {
                 }
             }
         }
-        match terminal(command, self.terminal_view_style(cx), None, cx) {
+        match terminal(None, command, self.terminal_view_style(cx), None, cx) {
             Ok(view) => {
                 view.focus_handle(cx).focus(window, cx);
                 self.split_terminals.push(TerminalSplit {
