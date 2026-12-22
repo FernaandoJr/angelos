@@ -142,6 +142,12 @@ impl Workspace {
     ) {
         let project = project.with_defaults(&self.layout.project_defaults);
         let id = project.id;
+        if !project.has_git() {
+            self.project_refreshes.remove(&id);
+            self.project_checkouts.remove(&id);
+            self.project_worktrees.remove(&id);
+            return;
+        }
         let request = Uuid::new_v4();
         self.project_refreshes.insert(id, request);
         cx.spawn_in(window, async move |this, cx| {

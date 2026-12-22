@@ -170,7 +170,10 @@ impl Workspace {
         };
         self.selected_project = Some(project.id);
         self.expanded_projects.insert(project.id);
-        if self.git_panel.open {
+        if !project.has_git() {
+            self.layout.selected_checkout = Some(path);
+            self.reset_git_destination(window, cx);
+        } else if self.git_panel.open {
             if !self
                 .git_panel
                 .preview

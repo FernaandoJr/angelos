@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add any local folder as a project. Open chats and terminals in the selected directory and show source control only when Git is available.
+
 ## v0.14.1
 
 Angelos 0.14.1 fixes clipped letters and distorted accents in the terminal.

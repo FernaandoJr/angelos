@@ -773,3 +773,6 @@ terminalColorSettingsHelp = 在主题编辑器中调整文本、次要文本、�
 terminalDimColor = 次要文本
 terminalSelectionText = 选中的文本
 terminalCursorText = 光标下的文本
+
+addLocalFolder = 添加本地文件夹
+selectProjectFolder = 选择项目文件夹

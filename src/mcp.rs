@@ -17,7 +17,7 @@ use std::{
 
 use crate::{
     delegations::{
-        DelegationControl, DelegationState as State, capture_project_target, project_checkout,
+        DelegationControl, DelegationState as State, capture_project_target, project_directory,
     },
     diagnostics,
     provider::Capability,
@@ -284,7 +284,7 @@ mod tests {
             project,
             chat,
             account: "receiver".into(),
-            worktree: original,
+            worktree: Some(original),
             checkout,
             thread: "captured".into(),
             branch: None,
@@ -535,10 +535,7 @@ fn project_agents(project_id: Option<uuid::Uuid>) -> io::Result<Vec<Value>> {
                 .worktree
                 .and_then(|id| project.managed_checkout(&data, id).ok());
             let target = (|| {
-                let worktree = chat
-                    .worktree
-                    .ok_or_else(|| io::Error::other("Open the project chat first."))?;
-                let path = project_checkout(project, &data, worktree)?;
+                let path = project_directory(project, &data, chat.worktree)?;
                 let target = capture_project_target(account, *chat_id)?;
                 target.check_workspace(*chat_id, &path)?;
                 let context = target.context()?;

@@ -782,3 +782,6 @@ terminalColorSettingsHelp = Edit text, secondary text, cursor, selection, and AN
 terminalDimColor = Secondary text
 terminalSelectionText = Selected text
 terminalCursorText = Text under cursor
+
+addLocalFolder = Add local folder
+selectProjectFolder = Select project folder

@@ -214,9 +214,10 @@ impl Render for Workspace {
                             .child(self.active_content(cx)),
                     ),
             )
-            .when(self.git_panel.preview.is_some(), |root| {
-                root.child(self.git_sidebar(compact, cx))
-            });
+            .when(
+                self.selected_project_has_git() && self.git_panel.preview.is_some(),
+                |root| root.child(self.git_sidebar(compact, cx)),
+            );
         div()
             .flex()
             .flex_col()
@@ -254,6 +255,12 @@ impl Workspace {
                     .text_color(rgb(colors(cx).muted))
                     .child(concat!("v", env!("CARGO_PKG_VERSION"))),
             )
+    }
+
+    fn selected_project_has_git(&self) -> bool {
+        self.projects
+            .iter()
+            .any(|project| Some(project.id) == self.selected_project && project.has_git())
     }
 
     fn close_git_sidebar(&mut self, cx: &mut Context<Self>) {

@@ -463,7 +463,9 @@ impl Workspace {
         let projects = self
             .projects
             .iter()
-            .filter(|project| project.scan_enabled(self.layout.scan_workspaces))
+            .filter(|project| {
+                project.has_git() && project.scan_enabled(self.layout.scan_workspaces)
+            })
             .cloned()
             .map(|project| project.with_defaults(&self.layout.project_defaults))
             .collect::<Vec<_>>();

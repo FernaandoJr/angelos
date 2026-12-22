@@ -109,7 +109,7 @@ impl Workspace {
         {
             let checkout = crate::platform::data_dir().and_then(|data| {
                 let guard = project.session_guard(&data)?;
-                Ok((project.resolve_checkout(path)?, guard))
+                Ok((project.resolve_directory(path)?, guard))
             });
             match checkout {
                 Ok((path, activity)) => {

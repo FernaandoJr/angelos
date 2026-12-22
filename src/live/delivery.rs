@@ -117,11 +117,14 @@ impl Destination {
             json!({"thread_id": self.thread, "workspace_session": self.endpoint.workspace_session});
         if let Some(checkout) = &self.endpoint.checkout {
             checkout.validate()?;
+            if checkout.git_dir.is_none() {
+                return Ok(info);
+            }
             let repo = crate::git::Repository::discover(&checkout.root)?;
             let rows = repo.checkouts()?;
             let row = rows
                 .iter()
-                .find(|row| row.path.canonicalize().as_ref().ok() == Some(&checkout.root))
+                .find(|row| row.path.canonicalize().as_ref().ok() == Some(&repo.root))
                 .ok_or_else(|| io::Error::other("Checkout indisponível."))?;
             info["repository"] = json!(
                 rows.first()

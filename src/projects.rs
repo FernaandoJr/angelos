@@ -6,7 +6,7 @@ use crate::platform::lock_file;
 
 pub(crate) use catalog::{
     change_identity, clone_project, import_checkout_in, list, list_all, list_in, register,
-    update_preferences,
+    register_folder, update_preferences,
 };
 #[cfg(test)]
 pub(crate) use catalog::{clone_project_in, hide_in, register_in, update_preferences_in};
@@ -31,7 +31,10 @@ pub(crate) struct Project {
     pub(crate) id: Uuid,
     pub(crate) name: String,
     pub(crate) primary_checkout: PathBuf,
-    pub(crate) common_dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) common_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) folder_backed: bool,
     #[serde(default)]
     repository_id: Option<Uuid>,
     #[serde(default)]
@@ -179,7 +182,11 @@ impl Project {
     }
 
     fn open_activity_lock(&self, data: &Path) -> io::Result<fs::File> {
-        let state = self.checkout_state(data);
+        let state = if self.folder_backed {
+            data.join("project-activity").join(self.id.to_string())
+        } else {
+            self.checkout_state(data)
+        };
         crate::platform::create_data_dir(&state)?;
         fs::OpenOptions::new()
             .write(true)
@@ -201,6 +208,9 @@ impl Project {
         data: &Path,
         path: &Path,
     ) -> io::Result<Option<ManagedCheckout>> {
+        if !self.has_git() {
+            return Ok(None);
+        }
         Ok(self
             .managed_checkouts(data)?
             .into_iter()
@@ -209,6 +219,9 @@ impl Project {
 
     /// Read the managed catalog without recovering or modifying a checkout.
     pub(crate) fn managed_checkouts(&self, data: &Path) -> io::Result<Vec<ManagedCheckout>> {
+        if !self.has_git() {
+            return Ok(Vec::new());
+        }
         let state = self.checkout_state(data);
         let entries = match fs::read_dir(&state) {
             Ok(entries) => entries,
@@ -296,12 +309,40 @@ impl Project {
         Ok(())
     }
 
+    pub(crate) fn has_git(&self) -> bool {
+        self.common_dir.is_some()
+    }
+
+    pub(crate) fn resolve_directory(&self, path: &Path) -> io::Result<PathBuf> {
+        if self.folder_backed && path == self.primary_checkout {
+            return self.folder_directory();
+        }
+        self.resolve_checkout(path)
+    }
+
+    pub(crate) fn folder_directory(&self) -> io::Result<PathBuf> {
+        let current = canonical_directory(&self.primary_checkout)?;
+        if current != self.primary_checkout {
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::NotFound,
+                "projectUnavailable",
+            ));
+        }
+        Ok(current)
+    }
+
     fn repository(&self) -> io::Result<Repository> {
+        if !self.has_git() {
+            return Err(crate::i18n::io_message(
+                io::ErrorKind::Unsupported,
+                "projectUnavailable",
+            ));
+        }
         self.validate_repository(Repository::discover(&self.primary_checkout)?)
     }
 
     fn validate_repository(&self, repo: Repository) -> io::Result<Repository> {
-        if repo.common_dir != self.common_dir
+        if Some(&repo.common_dir) != self.common_dir.as_ref()
             || (self.repository_id.is_some() && repository_id(&repo)? != self.repository_id)
         {
             return Err(crate::i18n::io_message(
@@ -398,6 +439,9 @@ impl Project {
     }
 
     pub(crate) fn resolve_checkout(&self, path: &Path) -> io::Result<PathBuf> {
+        if self.folder_backed && path == self.primary_checkout {
+            return Ok(self.repository()?.root);
+        }
         let checkout = self
             .checkouts()?
             .into_iter()
@@ -414,7 +458,9 @@ impl Project {
                 crate::i18n::io_message(io::ErrorKind::Other, "gitCheckoutUnavailable")
             })?;
         let repo = Repository::discover(&checkout.path)?;
-        if repo.common_dir != self.common_dir || repo.root != checkout.path.canonicalize()? {
+        if Some(&repo.common_dir) != self.common_dir.as_ref()
+            || repo.root != checkout.path.canonicalize()?
+        {
             return Err(crate::i18n::io_message(
                 io::ErrorKind::Other,
                 "gitCheckoutPathChanged",
@@ -422,6 +468,17 @@ impl Project {
         }
         Ok(repo.root)
     }
+}
+
+pub(crate) fn canonical_directory(path: &Path) -> io::Result<PathBuf> {
+    let canonical = path.canonicalize()?;
+    if !fs::metadata(&canonical)?.is_dir() {
+        return Err(crate::i18n::io_message(
+            io::ErrorKind::NotADirectory,
+            "invalidPath",
+        ));
+    }
+    Ok(canonical)
 }
 
 fn checkout_records(

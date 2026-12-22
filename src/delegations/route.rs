@@ -22,7 +22,7 @@ pub(crate) struct ProjectRoute {
     pub(crate) project: uuid::Uuid,
     pub(crate) chat: uuid::Uuid,
     pub(crate) account: crate::accounts::AccountId,
-    pub(crate) worktree: uuid::Uuid,
+    pub(crate) worktree: Option<uuid::Uuid>,
     pub(crate) checkout: crate::live::CheckoutIdentity,
     pub(crate) thread: String,
     pub(crate) branch: Option<String>,
@@ -31,7 +31,7 @@ pub(crate) struct ProjectRoute {
 impl ProjectRoute {
     pub(crate) fn checked(
         data: &Path,
-        destination: (uuid::Uuid, uuid::Uuid, uuid::Uuid),
+        destination: (uuid::Uuid, uuid::Uuid, Option<uuid::Uuid>),
         account: &Account,
         path: &Path,
         target: &dyn DelegationTarget,
@@ -59,7 +59,7 @@ impl ProjectRoute {
             .get(&self.project)
             .and_then(|session| session.chats().get(&self.chat))
             .filter(|chat| {
-                chat.enabled && chat.worktree == Some(self.worktree) && chat.account == self.account
+                chat.enabled && chat.worktree == self.worktree && chat.account == self.account
             })
             .ok_or_else(|| {
                 io::Error::other("The destination chat or its worktree changed. List agents again.")
@@ -77,7 +77,7 @@ impl ProjectRoute {
             .into_iter()
             .find(|project| project.id == self.project)
             .ok_or_else(|| io::Error::other("The destination project is unavailable."))?;
-        let path = project_checkout(&project, &self.data, self.worktree)?;
+        let path = project_directory(&project, &self.data, self.worktree)?;
         if self.checkout != crate::live::CheckoutIdentity::capture(&path)? {
             return Err(io::Error::other(
                 "The destination checkout changed. List agents again.",
@@ -102,6 +102,18 @@ pub(crate) fn checked_head(path: &Path) -> io::Result<String> {
         Ok(head.to_owned())
     } else {
         Err(io::Error::other("The destination HEAD is unavailable."))
+    }
+}
+
+pub(crate) fn project_directory(
+    project: &crate::projects::Project,
+    data: &Path,
+    worktree: Option<uuid::Uuid>,
+) -> io::Result<std::path::PathBuf> {
+    match worktree {
+        Some(id) => project_checkout(project, data, id),
+        None if project.folder_backed => project.folder_directory(),
+        None => Err(io::Error::other("Open the destination project chat first.")),
     }
 }
 
