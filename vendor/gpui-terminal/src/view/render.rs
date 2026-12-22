@@ -5,6 +5,7 @@
 
 use alacritty_terminal::{term::cell::Flags, vte::ansi::{Color, NamedColor}};
 use gpui_kit::prelude::FluentBuilder;
+use unicode_normalization::UnicodeNormalization;
 use gpui_kit::{
     Context, Div, InteractiveElement, IntoElement, MouseButton, ParentElement, Render,
     Styled, Window, canvas, div, px, rgb,
@@ -26,8 +27,6 @@ impl<T: Transport> Render for TerminalView<T> {
             });
         }
         let metrics = self.cell_metrics(cx);
-        let grid_left = f32::from(self.origin.x);
-        let scale = _window.scale_factor();
         let colors = self.style.palette;
         let blink = self.focus.is_focused(_window) && _window.is_window_active()
             && self.terminal.with_grid(|grid| grid.cursor_blinks() && grid.visible_cursor().is_some());
@@ -104,24 +103,17 @@ impl<T: Transport> Render for TerminalView<T> {
                      .map(|(first, _)| first.background);
                  let gutter = self.style.padding.to_pixels(_window.rem_size());
                  let mut column = 0;
-                 let edge = |column: usize| {
-                     ((grid_left + column as f32 * metrics.width) * scale).round() / scale
-                         - grid_left
-                 };
                  div().relative().w_full().h(px(metrics.height)).flex_shrink_0()
                      .when_some(row_fill, |row, fill| {
                          let top = if row_index == 0 { -gutter } else { px(0.) };
                          row.child(div().absolute()
-                             .left(-gutter - px(1. / scale)).right(-gutter)
+                             .left(-gutter - px(1. / _window.scale_factor())).right(-gutter)
                              .top(top).bottom_0().bg(rgb(fill)))
                      })
                      .children(spans.into_iter().map(|span| {
-                         // Adjacent spans share the same physical pixel boundary,
-                         // even when their widths or font runs differ.
-                         let left = edge(column);
+                         let left = column as f32 * metrics.width;
                          column += span.cells;
-                         let right = edge(column);
-                         render_span(span, right - left, &self.style, _window)
+                         render_span(span, metrics, &self.style)
                              .absolute().left(px(left)).top(px(0.)).h_full()
                      }))
              }))
@@ -346,19 +338,6 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
                 span.cells += 1;
             }
             Some(span)
-                if !span.ascii && !span.horizontal_rule && span.cells < 2
-                   && cell.c == ' ' && ascii
-                   && (!style.proportional_font || !span.text.is_ascii())
-                   && span.background == background
-                   && !cell.flags.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE | Flags::STRIKEOUT)
-                   && Some((column, row)) != cursor
-                   && !selection.is_some_and(|range| range.contains(grid.point_at(column, row))) =>
-            {
-                // Give a narrow fallback glyph the adjacent blank cell.
-                // Keep its text separate so the blank cannot affect shaping.
-                span.cells += 1;
-            }
-            Some(span)
                 if ascii && span.ascii
                    && span.foreground == foreground
                    && span.background == background
@@ -387,62 +366,74 @@ fn row_spans(grid: &Grid, row: usize, cursor: Option<(usize, usize)>,
     spans
 }
 
-fn render_span(span: Span, span_width: f32, style: &super::TerminalStyle, window: &Window) -> Div {
-    // Terminal cells own layout width. A fallback glyph, such as a warning
-    // symbol or emoji, must not push the following text past the pane edge.
-    let width = px(span_width);
-    // A box-drawing rule spans the full cell. Font fallback and zoom
-    // can give the glyph a narrower ink width and leave gaps.
+fn render_span(span: Span, metrics: super::metrics::CellMetrics, style: &super::TerminalStyle) -> Div {
+    let width = px(span.cells as f32 * metrics.width);
+    let element = div().w(width).flex_shrink_0().bg(rgb(span.background));
     if span.horizontal_rule {
-        return div().w(width).flex_shrink_0().flex().items_center()
-            .bg(rgb(span.background))
+        return element.flex().items_center()
             .child(div().w_full().h(px(1.)).bg(rgb(span.foreground)));
     }
-    let text = gpui_kit::SharedString::from(span.text);
-    let mut element = div().w(width)
-                           .flex_shrink_0()
-                           .whitespace_nowrap()
-                           .text_color(rgb(span.foreground))
-                           .bg(rgb(span.background))
-                           .child(text.clone());
-    if !span.ascii {
-        let mut font = gpui_kit::font(style.font_family.clone());
-        font.weight = if span.flags.contains(Flags::BOLD) { style.bold_weight } else { style.regular_weight };
-        if span.flags.contains(Flags::ITALIC) {
-            font.style = gpui_kit::FontStyle::Italic;
-        }
-        let run = gpui_kit::TextRun {
-            len: text.len(), font, color: rgb(span.foreground).into(),
-            background_color: None, underline: None, strikethrough: None,
-        };
-        let shaped = window.text_system().shape_line(text, style.font_size, &[run], None);
-        if let Some(scale) = glyph_fit_scale(shaped.width.as_f32(), width.as_f32()) {
-            element = element.text_size(px(style.font_size.as_f32() * scale));
-        }
+    let underline = span.hovered || span.flags.intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE);
+    let strike = span.flags.contains(Flags::STRIKEOUT);
+    if span.flags.contains(Flags::HIDDEN) || (!underline && !strike && span.text.trim().is_empty()) {
+        return element;
     }
-    if span.flags.contains(Flags::BOLD) {
-        element = element.font_weight(style.bold_weight);
-    }
+    let mut font = gpui_kit::font(style.font_family.clone());
+    font.features = gpui_kit::FontFeatures::disable_ligatures();
+    font.weight = if span.flags.contains(Flags::BOLD) { style.bold_weight } else { style.regular_weight };
     if span.flags.contains(Flags::ITALIC) {
-        element = element.italic();
+        font.style = gpui_kit::FontStyle::Italic;
     }
-    if span.hovered || span.flags
-           .intersects(Flags::UNDERLINE | Flags::DOUBLE_UNDERLINE)
-    {
-        element = element.underline();
-    }
-    if span.flags.contains(Flags::STRIKEOUT) {
-        element = element.line_through();
-    }
-    element
+    // Compose accent clusters for shaping without changing the cells used
+    // for selection and copying.
+    let text = gpui_kit::SharedString::from(if span.ascii {
+        span.text
+    } else {
+        span.text.nfc().collect()
+    });
+    let font_size = style.font_size;
+    let check_fallback = !span.ascii;
+    let run = gpui_kit::TextRun {
+        len: text.len(),
+        font,
+        color: rgb(span.foreground).into(),
+        background_color: None,
+        underline: underline.then_some(gpui_kit::UnderlineStyle { thickness: px(1.), ..Default::default() }),
+        strikethrough: strike.then_some(gpui_kit::StrikethroughStyle { thickness: px(1.), ..Default::default() }),
+    };
+    element.child(canvas(
+        move |bounds, window, cx| {
+            let mut line = window.text_system().shape_line(text.clone(), font_size, std::slice::from_ref(&run), None);
+            if check_fallback && line.width() > width + px(0.5) {
+                let requested = cx.text_system().resolve_font(&run.font);
+                let fallback = line.runs.iter().any(|run| run.font_id != requested);
+                if let Some(scale) = glyph_fit_scale(line.width().as_f32(), width.as_f32(), fallback) {
+                    line = window.text_system().shape_line(text, font_size * scale, std::slice::from_ref(&run), None);
+                }
+            }
+            let height = px(metrics.height);
+            let shaped_baseline = (height - line.ascent - line.descent) / 2. + line.ascent;
+            let scale = window.scale_factor();
+            let baseline = ((bounds.origin.y.as_f32() + metrics.baseline) * scale).round() / scale;
+            let origin = gpui_kit::point(bounds.origin.x, px(baseline) - shaped_baseline);
+            (line, origin)
+        },
+        move |_, (line, origin), window, cx| {
+            // Color-channel antialiasing produces visible fringes on small,
+            // adjacent glyphs with different foreground colors.
+            let previous = cx.text_rendering_mode();
+            cx.set_text_rendering_mode(gpui_kit::TextRenderingMode::Grayscale);
+            let _ = line.paint(origin, px(metrics.height), gpui_kit::TextAlign::Left, None, window, cx);
+            cx.set_text_rendering_mode(previous);
+        },
+    ).size_full())
 }
 
-fn glyph_fit_scale(advance: f32, cell_width: f32) -> Option<f32> {
-    // Accented letters often occupy exactly one cell. Subtracting the padding
-    // before checking overflow shrinks these letters and changes their baseline.
-    // Allow for rounding between the font metrics and the shaped advance.
-    (advance - cell_width > 1. / 64.)
-        .then(|| (cell_width - 0.5).max(1.) / advance)
+fn glyph_fit_scale(advance: f32, cell_width: f32, fallback: bool) -> Option<f32> {
+    // Only oversized fallback glyphs can be scaled. Ordinary text uses one
+    // font size, even when a cell crosses a fractional device pixel.
+    (fallback && advance - cell_width > 0.5)
+        .then(|| cell_width / advance)
 }
 
 #[cfg(test)]

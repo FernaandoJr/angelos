@@ -15,6 +15,7 @@ use crate::consts::FALLBACK_CELL_WIDTH;
 pub(crate) struct CellMetrics {
     pub(crate) width:  f32,
     pub(crate) height: f32,
+    pub(crate) baseline: f32,
 }
 
 impl CellMetrics {
@@ -22,13 +23,14 @@ impl CellMetrics {
         let text_system = cx.text_system();
         let mut regular_font = font(style.font_family.clone());
         regular_font.weight = style.regular_weight;
+        regular_font.features = gpui_kit::FontFeatures::disable_ligatures();
         let font_id = text_system.resolve_font(&regular_font);
         let width = text_system.em_advance(font_id, style.font_size)
                                .map_or(FALLBACK_CELL_WIDTH, f32::from);
         let height = line_height(f32::from(text_system.ascent(font_id, style.font_size)),
                                  f32::from(text_system.descent(font_id, style.font_size)));
-        Self { width: width.max(1.),
-               height }
+        let baseline = f32::from(text_system.baseline_offset(font_id, style.font_size, gpui_kit::px(height)));
+        Self { width: width.max(1.), height, baseline }
     }
 
     /// How many whole cells fit in `bounds` - at least one each way, so a

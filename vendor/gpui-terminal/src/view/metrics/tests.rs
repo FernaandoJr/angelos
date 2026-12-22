@@ -5,7 +5,8 @@ use gpui_kit::{point, px, size};
 use super::*;
 
 const CELL: CellMetrics = CellMetrics { width:  8.,
-                                        height: 16., };
+                                        height: 16.,
+                                      baseline: 12., };
 
 #[test]
 fn a_pane_holds_the_whole_cells_that_fit() {

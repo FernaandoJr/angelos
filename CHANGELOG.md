@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align terminal glyphs on a shared baseline and keep accented text at a consistent size across ANSI styles.
+
 ## v0.14.0
 
 Angelos 0.14.0 restores the visual distinction between regular text, dim details, and bold output across the terminal.
