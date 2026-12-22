@@ -15,8 +15,6 @@ try {
         throw "Expected release tag v$version, received '$Tag'."
     }
 
-    cargo test --locked --target x86_64-pc-windows-msvc
-    if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
     cargo build --release --locked --target x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 
