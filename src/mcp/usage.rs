@@ -86,9 +86,7 @@ pub(super) fn get_usage(params: &Value) -> io::Result<String> {
             let mut refresh_failed = false;
             let check_rotation = refresh
                 && agent.provider == crate::provider::ProviderId::CODEX
-                && policy
-                    .as_ref()
-                    .is_some_and(|policy| policy.includes(&agent.id));
+                && policy.as_ref().is_some_and(|policy| policy.enabled);
             if refresh
                 && (check_rotation
                     || snapshot

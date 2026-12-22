@@ -244,33 +244,11 @@ impl Workspace {
                     this.close(Tab::ProjectChat { project, chat }, window, cx);
                 }
                 this.accounts.retain(|account| account.id != id);
-                for policy in this.layout.account_rotation.values_mut() {
-                    policy.queue.retain(|account| account != &id);
-                    policy.paused.retain(|account| account != &id);
-                }
-                if !chats.is_empty()
-                    || this.project_sessions.as_ref().is_some_and(|state| {
-                        state.projects.values().any(|session| {
-                            session
-                                .chats()
-                                .values()
-                                .any(|binding| binding.fallback_account.as_ref() == Some(&id))
-                        })
-                    })
-                {
+                if !chats.is_empty() {
                     this.edit_project_sessions(|state| {
                         for (project, chat) in chats {
                             if let Some(session) = state.projects.get_mut(&project) {
                                 session.remove_chat(chat);
-                            }
-                        }
-                        for binding in state
-                            .projects
-                            .values_mut()
-                            .flat_map(|session| session.chats_mut().values_mut())
-                        {
-                            if binding.fallback_account.as_ref() == Some(&id) {
-                                binding.fallback_account = None;
                             }
                         }
                     });

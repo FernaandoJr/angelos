@@ -6,37 +6,21 @@ use crate::{accounts::AccountId, usage::Limits};
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Criterion {
     #[default]
-    Queue,
+    #[serde(alias = "queue")]
     Remaining,
     Reset,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Window {
-    #[default]
-    Any,
-    Short,
-    Weekly,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub(crate) struct Policy {
     pub enabled: bool,
-    pub queue: Vec<AccountId>,
-    pub paused: Vec<AccountId>,
     pub criterion: Criterion,
-    pub window: Window,
     pub remaining: Option<u8>,
     pub threshold_is_used: bool,
 }
 
 impl Policy {
-    pub fn includes(&self, id: &AccountId) -> bool {
-        self.enabled && self.queue.contains(id) && !self.paused.contains(id)
-    }
-
     fn threshold(&self) -> f64 {
         self.remaining.map_or(0., |value| {
             let value = value.clamp(1, 99);
@@ -57,66 +41,60 @@ impl Policy {
 
     pub fn windows_trigger<'a>(
         &self,
-        mut windows: impl Iterator<Item = &'a crate::usage::LimitWindow>,
+        windows: impl Iterator<Item = &'a crate::usage::LimitWindow>,
         now: u64,
     ) -> bool {
-        windows.any(|window| {
-            let applicable = match self.window {
-                Window::Any => true,
-                Window::Short => window.window_duration_mins == Some(300),
-                Window::Weekly => window.window_duration_mins == Some(10080),
-            };
-            applicable
-                && window.resets_at.is_some_and(|reset| reset > now)
-                && window.remaining_percent() <= self.threshold()
-        })
+        short_window(windows, now).is_some_and(|(remaining, _)| remaining <= self.threshold())
     }
 
     pub fn candidates<'a>(
-        &'a self,
-        source: &AccountId,
+        &self,
+        profiles: impl Iterator<Item = &'a AccountId>,
         now: u64,
         snapshot: impl Fn(&AccountId) -> Option<&'a Limits>,
     ) -> Vec<&'a AccountId> {
-        let Some(start) = self.queue.iter().position(|id| id == source) else {
-            return Vec::new();
-        };
-        let mut candidates: Vec<_> = self
-            .queue
-            .iter()
-            .skip(start + 1)
-            .chain(&self.queue[..start])
-            .filter(|id| self.enabled && !self.paused.contains(id))
+        let mut candidates: Vec<_> = profiles
+            .filter(|_| self.enabled)
             .filter_map(|id| {
                 let limits = snapshot(id)?;
-                if limits.observed_at == 0 || limits.stale(now) || self.triggered(limits, now) {
+                if limits.observed_at == 0 || limits.stale(now) {
                     return None;
                 }
-                let remaining = limits
-                    .windows()
-                    .map(|window| window.remaining_percent())
-                    .reduce(f64::min)?;
-                let reset = limits
-                    .windows()
-                    .filter(|window| match self.window {
-                        Window::Any => true,
-                        Window::Short => window.window_duration_mins == Some(300),
-                        Window::Weekly => window.window_duration_mins == Some(10080),
-                    })
-                    .filter_map(|window| window.resets_at)
-                    .filter(|reset| *reset > now)
-                    .min();
-                (remaining > 0. && (self.criterion != Criterion::Reset || reset.is_some()))
-                    .then_some((id, remaining, reset))
+                let (remaining, reset) = self.reserve_score(limits.windows(), now)?;
+                Some((id, remaining, reset))
             })
             .collect();
-        match self.criterion {
-            Criterion::Queue => {}
-            Criterion::Remaining => candidates.sort_by(|a, b| b.1.total_cmp(&a.1)),
-            Criterion::Reset => candidates.sort_by_key(|candidate| candidate.2),
-        }
+        candidates.sort_unstable_by(|a, b| {
+            let quota = b.1.total_cmp(&a.1);
+            let reset = a.2.cmp(&b.2);
+            match self.criterion {
+                Criterion::Remaining => quota.then(reset),
+                Criterion::Reset => reset.then(quota),
+            }
+            .then_with(|| a.0.cmp(b.0))
+        });
         candidates.into_iter().map(|(id, _, _)| id).collect()
     }
+
+    pub fn reserve_score<'a>(
+        &self,
+        windows: impl Iterator<Item = &'a crate::usage::LimitWindow>,
+        now: u64,
+    ) -> Option<(f64, u64)> {
+        let (remaining, reset) = short_window(windows, now)?;
+        (remaining > self.threshold()).then_some((remaining, reset))
+    }
+}
+
+fn short_window<'a>(
+    mut windows: impl Iterator<Item = &'a crate::usage::LimitWindow>,
+    now: u64,
+) -> Option<(f64, u64)> {
+    windows.find_map(|window| {
+        let reset = window.resets_at?;
+        (window.window_duration_mins == Some(300) && reset > now)
+            .then(|| (window.remaining_percent(), reset))
+    })
 }
 
 pub(crate) mod desktop {
@@ -346,87 +324,87 @@ mod tests {
     }
 
     #[test]
-    fn threshold_uses_the_selected_window_and_basis() {
+    fn threshold_uses_only_the_five_hour_window_and_respects_the_basis() {
         let mut policy = Policy {
             remaining: Some(25),
-            window: Window::Short,
             ..Policy::default()
         };
         assert!(!policy.triggered(&limits(74, 100, 300, 100), 101));
         assert!(policy.triggered(&limits(75, 0, 300, 100), 101));
         assert!(!policy.triggered(&limits(75, 0, 300, 100), 220));
         assert!(!policy.triggered(&limits(75, 0, 101, 100), 101));
+        let weekly_only = serde_json::from_value(json!({
+            "observed_at": 100,
+            "pair": {"secondary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": 500}}
+        }))
+        .unwrap();
+        assert!(!policy.triggered(&weekly_only, 101));
+        assert!(policy.reserve_score(weekly_only.windows(), 101).is_none());
         policy.threshold_is_used = true;
         assert!(policy.triggered(&limits(25, 0, 300, 100), 101));
         assert!(!policy.triggered(&limits(24, 0, 300, 100), 101));
     }
 
     #[test]
-    fn criteria_filter_paused_exhausted_and_stale_profiles() {
-        let names = [
-            "source",
-            "first",
-            "earliest",
-            "roomiest",
-            "paused",
-            "exhausted",
-            "stale",
-        ];
-        let queue: Vec<_> = names.into_iter().map(str::to_owned).collect();
+    fn provider_policy_ranks_fresh_five_hour_reserves() {
         let mut policy = Policy {
             enabled: true,
-            paused: vec!["paused".into()],
-            queue,
-            window: Window::Short,
             remaining: Some(25),
             ..Policy::default()
         };
         let readings = HashMap::from([
-            ("first", limits(20, 71, 410, 200)),
             ("earliest", limits(30, 20, 240, 200)),
-            ("roomiest", limits(10, 10, 400, 200)),
-            ("paused", limits(1, 1, 220, 200)),
-            ("exhausted", limits(75, 20, 221, 200)),
+            ("roomiest", limits(10, 100, 400, 200)),
+            ("tie", limits(10, 10, 400, 200)),
+            ("at_threshold", limits(75, 20, 221, 200)),
             ("stale", limits(1, 1, 222, 20)),
+            ("expired", limits(1, 1, 201, 200)),
         ]);
-        for (criterion, first) in [
-            (Criterion::Queue, "first"),
-            (Criterion::Remaining, "roomiest"),
-            (Criterion::Reset, "earliest"),
+        let ids = [
+            "tie",
+            "roomiest",
+            "at_threshold",
+            "stale",
+            "expired",
+            "earliest",
+            "missing",
+        ]
+        .map(str::to_owned);
+        for (criterion, order) in [
+            (Criterion::Remaining, ["roomiest", "tie", "earliest"]),
+            (Criterion::Reset, ["earliest", "roomiest", "tie"]),
         ] {
             policy.criterion = criterion;
-            let ranked = policy.candidates(&"source".into(), 201, |id| readings.get(id.as_str()));
-            assert_eq!(ranked.len(), 3);
-            assert_eq!(ranked[0], first);
+            let ranked = policy.candidates(ids.iter(), 201, |id| readings.get(id.as_str()));
+            assert_eq!(
+                ranked.into_iter().map(String::as_str).collect::<Vec<_>>(),
+                order
+            );
         }
+        policy.enabled = false;
+        assert!(
+            policy
+                .candidates(ids.iter(), 201, |id| readings.get(id.as_str()))
+                .is_empty()
+        );
     }
 
     #[test]
-    fn equal_scores_follow_queue_order_and_wrap_after_current_profile() {
-        let mut policy = Policy {
-            enabled: true,
-            queue: ["a", "b", "c"].map(str::to_owned).to_vec(),
-            criterion: Criterion::Remaining,
-            ..Policy::default()
-        };
-        let reading = limits(10, 10, 300, 200);
-        let ranked = |policy: &Policy| {
-            let readings = policy
-                .queue
-                .iter()
-                .map(|id| (id.clone(), reading.clone()))
-                .collect::<HashMap<_, _>>();
-            policy
-                .candidates(&"b".into(), 201, |id| readings.get(id))
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ranked(&policy), ["c", "a"]);
-        policy.paused.push("c".into());
-        assert_eq!(ranked(&policy), ["a"]);
-        policy.enabled = false;
-        assert!(ranked(&policy).is_empty());
+    fn legacy_queue_policy_keeps_the_trigger_and_uses_five_hours() {
+        let policy: Policy = serde_json::from_value(json!({
+            "enabled": true, "criterion": "queue", "queue": ["source"],
+            "paused": ["reserve"], "window": "weekly",
+            "remaining": 25, "threshold_is_used": true
+        }))
+        .unwrap();
+        assert!(policy.enabled);
+        assert_eq!(policy.criterion, Criterion::Remaining);
+        assert!(!policy.triggered(&limits(24, 100, 300, 200), 201));
+        assert!(policy.triggered(&limits(25, 0, 300, 200), 201));
+        let serialized = serde_json::to_value(policy).unwrap();
+        for legacy in ["queue", "paused", "window"] {
+            assert!(serialized.get(legacy).is_none());
+        }
     }
 
     #[test]
@@ -444,7 +422,6 @@ mod tests {
         std::fs::create_dir_all(&profile)?;
         let policy = Policy {
             remaining: Some(25),
-            window: Window::Short,
             ..Policy::default()
         };
         let initial = limits(74, 10, 300, 200);

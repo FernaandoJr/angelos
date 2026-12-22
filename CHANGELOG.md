@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## v0.12.1
+
+Angelos 0.12.1 simplifies automatic Codex account rotation.
+
+### Improved
+
+- Configure automatic Codex account rotation once for the provider. Rank eligible accounts by five-hour quota remaining or nearest five-hour reset.
+- Make the rotation percentage field easier to read and edit.
+- Migrate existing settings to the five-hour policy while preserving the provider toggle, threshold, and saved chats. Queue order becomes Most quota remaining.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
+### Contributors
+
+- Provider-wide Codex account rotation by @FernaandoJr in [#43](https://github.com/FernaandoJr/angelos/pull/43).
+
 ## v0.12.0
 
 Angelos 0.12.0 resumes pending Codex work after automatic account rotation.
@@ -20,6 +40,10 @@ Angelos 0.12.0 resumes pending Codex work after automatic account rotation.
 - Windows x64 installer and portable ZIP.
 - Linux x64 tarball.
 - SHA-256 checksums for all three packages.
+
+### Contributors
+
+- Codex account rotation and continuation by @FernaandoJr in [#42](https://github.com/FernaandoJr/angelos/pull/42).
 
 ## v0.11.0
 

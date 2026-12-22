@@ -1,16 +1,9 @@
 use super::*;
-use crate::account_rotation::{Criterion, Policy, Window as QuotaWindow};
+use crate::account_rotation::{Criterion, Policy};
 
-const STRATEGIES: [(Criterion, &str); 3] = [
-    (Criterion::Queue, "rotationQueue"),
+const STRATEGIES: [(Criterion, &str); 2] = [
     (Criterion::Remaining, "rotationMostRemaining"),
     (Criterion::Reset, "rotationNearestReset"),
-];
-
-const WINDOWS: [(QuotaWindow, &str); 3] = [
-    (QuotaWindow::Any, "rotationAnyWindow"),
-    (QuotaWindow::Short, "rotationShortWindow"),
-    (QuotaWindow::Weekly, "rotationWeeklyWindow"),
 ];
 
 impl Workspace {
@@ -49,7 +42,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn rotation_settings(&self, accounts: &[&Account], cx: &Context<Self>) -> Div {
+    pub(super) fn rotation_settings(&self, cx: &Context<Self>) -> Div {
         use gpui_kit::component::switch::Switch;
 
         let lang = Language::resolve(self.layout.language);
@@ -59,17 +52,6 @@ impl Workspace {
             .get(&ProviderId::CODEX)
             .cloned()
             .unwrap_or_default();
-        let queue: Vec<_> = policy
-            .queue
-            .iter()
-            .filter_map(|id| accounts.iter().copied().find(|account| &account.id == id))
-            .collect();
-        let available: Vec<_> = accounts
-            .iter()
-            .copied()
-            .filter(|account| !policy.queue.contains(&account.id))
-            .collect();
-
         div()
             .flex()
             .flex_col()
@@ -87,7 +69,13 @@ impl Workspace {
                         div()
                             .min_w_0()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(message!(lang, "rotationTitle")),
+                            .child(message!(lang, "rotationTitle"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(colors(cx).muted))
+                                    .child(message!(lang, "rotationShortWindow")),
+                            ),
                     )
                     .child(
                         Switch::new("rotation-toggle")
@@ -107,38 +95,19 @@ impl Workspace {
                         .border_t_1()
                         .border_color(rgb(colors(cx).border))
                         .p_3()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_3()
-                                .child(rotation_field(
-                                    cx,
-                                    message!(lang, "rotationStrategyLabel"),
-                                    rotation_select(
-                                        self,
-                                        cx,
-                                        lang,
-                                        "rotation-strategy",
-                                        policy.criterion,
-                                        STRATEGIES,
-                                        |policy, value| policy.criterion = value,
-                                    ),
-                                ))
-                                .child(rotation_field(
-                                    cx,
-                                    message!(lang, "rotationWindowLabel"),
-                                    rotation_select(
-                                        self,
-                                        cx,
-                                        lang,
-                                        "rotation-window",
-                                        policy.window,
-                                        WINDOWS,
-                                        |policy, value| policy.window = value,
-                                    ),
-                                )),
-                        )
+                        .child(div().flex().flex_wrap().gap_3().child(rotation_field(
+                            cx,
+                            message!(lang, "rotationStrategyLabel"),
+                            rotation_select(
+                                self,
+                                cx,
+                                lang,
+                                "rotation-strategy",
+                                policy.criterion,
+                                STRATEGIES,
+                                |policy, value| policy.criterion = value,
+                            ),
+                        )))
                         .child(
                             div()
                                 .flex()
@@ -176,9 +145,8 @@ impl Workspace {
                                         ),
                                     ))
                                     .child(
-                                        div().w(px(92.)).child(
+                                        div().w(px(120.)).child(
                                             Input::new(&self.rotation_threshold_input)
-                                                .small()
                                                 .aria_label(message!(lang, "rotationPercentage"))
                                                 .suffix(
                                                     div()
@@ -189,192 +157,7 @@ impl Workspace {
                                         ),
                                     )
                                 }),
-                        )
-                        .child(self.rotation_queue(&policy, &queue, &available, lang, cx)),
-                )
-            })
-    }
-
-    fn rotation_queue(
-        &self,
-        policy: &Policy,
-        queue: &[&Account],
-        available: &[&Account],
-        lang: Language,
-        cx: &Context<Self>,
-    ) -> Div {
-        let owner = cx.weak_entity();
-        let available: Vec<_> = available
-            .iter()
-            .map(|account| (account.id.clone(), account.name.clone()))
-            .collect();
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .border_t_1()
-            .border_color(rgb(colors(cx).border))
-            .pt_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(message!(lang, "rotationQueueLabel")),
-                    )
-                    .when(!available.is_empty(), |row| {
-                        row.child(
-                            rotation_button(cx, "rotation-add")
-                                .label(message!(lang, "rotationInclude"))
-                                .icon(Icon::default().path(LucideIcon::Plus.asset_path()))
-                                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                    available.iter().fold(menu, |menu, (id, name)| {
-                                        let owner = owner.clone();
-                                        let id = id.clone();
-                                        menu.item(PopupMenuItem::new(name.clone()).on_click(
-                                            move |_, _, cx| {
-                                                let _ = owner.update(cx, |this, cx| {
-                                                    this.edit_rotation(cx, |policy| {
-                                                        if !policy.queue.contains(&id) {
-                                                            policy.queue.push(id.clone());
-                                                        }
-                                                    })
-                                                });
-                                            },
-                                        ))
-                                    })
-                                }),
-                        )
-                    }),
-            )
-            .when(queue.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(colors(cx).border))
-                        .px_3()
-                        .py_2()
-                        .text_sm()
-                        .text_color(rgb(colors(cx).muted))
-                        .child(message!(lang, "rotationEmptyQueue")),
-                )
-            })
-            .when(!queue.is_empty(), |panel| {
-                panel.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(colors(cx).border))
-                        .children(queue.iter().enumerate().map(|(index, account)| {
-                            let id = account.id.clone();
-                            let paused = policy.paused.contains(&id);
-                            let pause = id.clone();
-                            let remove = id.clone();
-                            div()
-                                .id(SharedString::from(format!("rotation-{id}")))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_2()
-                                .when(index > 0, |row| {
-                                    row.border_t_1().border_color(rgb(colors(cx).border))
-                                })
-                                .child(
-                                    div()
-                                        .size_6()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded_md()
-                                        .bg(rgb(colors(cx).hover))
-                                        .text_xs()
-                                        .text_color(rgb(colors(cx).muted))
-                                        .child((index + 1).to_string()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div().truncate().text_sm().child(account.name.clone()),
-                                        )
-                                        .when(paused, |labels| {
-                                            labels.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(rgb(colors(cx).muted))
-                                                    .child(message!(lang, "rotationPaused")),
-                                            )
-                                        }),
-                                )
-                                .child(rotation_move(cx, id.clone(), -1, index == 0, lang))
-                                .child(rotation_move(cx, id, 1, index + 1 == queue.len(), lang))
-                                .child(
-                                    control("rotation-actions", "⋯")
-                                        .outline()
-                                        .accessibility_label(message!(lang, "workspaceActions"))
-                                        .dropdown_menu_with_anchor(Anchor::TopRight, {
-                                            let owner = cx.weak_entity();
-                                            move |menu, _, _| {
-                                                let pause = pause.clone();
-                                                let remove = remove.clone();
-                                                let update = owner.clone();
-                                                let owner = owner.clone();
-                                                menu.item(
-                                                    PopupMenuItem::new(if paused {
-                                                        message!(lang, "rotationResume")
-                                                    } else {
-                                                        message!(lang, "rotationPause")
-                                                    })
-                                                    .on_click(move |_, _, cx| {
-                                                        let _ = update.update(cx, |this, cx| {
-                                                            this.edit_rotation(cx, |policy| {
-                                                                if policy.paused.contains(&pause) {
-                                                                    policy
-                                                                        .paused
-                                                                        .retain(|id| id != &pause);
-                                                                } else {
-                                                                    policy
-                                                                        .paused
-                                                                        .push(pause.clone());
-                                                                }
-                                                            })
-                                                        });
-                                                    }),
-                                                )
-                                                .item(
-                                                    PopupMenuItem::new(message!(
-                                                        lang,
-                                                        "rotationRemove"
-                                                    ))
-                                                    .on_click(move |_, _, cx| {
-                                                        let _ = owner.update(cx, |this, cx| {
-                                                            this.edit_rotation(cx, |policy| {
-                                                                policy
-                                                                    .queue
-                                                                    .retain(|id| id != &remove);
-                                                                policy
-                                                                    .paused
-                                                                    .retain(|id| id != &remove);
-                                                            })
-                                                        });
-                                                    }),
-                                                )
-                                            }
-                                        }),
-                                )
-                        })),
+                        ),
                 )
             })
     }
@@ -486,33 +269,4 @@ fn rotation_button(cx: &App, id: &'static str) -> Button {
         .rounded_md()
         .border_1()
         .border_color(rgb(palette.border))
-}
-
-fn rotation_move(
-    cx: &Context<Workspace>,
-    id: AccountId,
-    delta: isize,
-    disabled: bool,
-    lang: Language,
-) -> Button {
-    let (key, icon) = if delta < 0 {
-        ("rotationMoveUp", LucideIcon::ChevronUp)
-    } else {
-        ("rotationMoveDown", LucideIcon::ChevronDown)
-    };
-    let label = crate::i18n::translate(lang, key, None);
-    icon_control(key, icon, label.clone())
-        .tooltip(label)
-        .disabled(disabled)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.edit_rotation(cx, |policy| {
-                if let Some(index) = policy.queue.iter().position(|entry| entry == &id)
-                    && let Some(target) = index
-                        .checked_add_signed(delta)
-                        .filter(|target| *target < policy.queue.len())
-                {
-                    policy.queue.swap(index, target);
-                }
-            })
-        }))
 }
