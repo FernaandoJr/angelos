@@ -143,6 +143,13 @@ impl Workspace {
             return;
         }
         let matches = |terminal: &Entity<Terminal>| terminal.entity_id() == view.entity_id();
+        if let Some(Tab::ProjectChat { project, chat }) = self.active
+            && matches!(self.project_agents.get(&chat), Some(AgentState::Ready { terminal, live, .. }) if live.is_hosted() && matches(terminal))
+        {
+            self.project_agents.remove(&chat);
+            self.start_project_chat(project, chat, window, cx);
+            return;
+        }
         let target = if let Some(index) = self
             .terminals
             .iter()

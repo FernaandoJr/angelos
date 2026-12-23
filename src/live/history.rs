@@ -6,7 +6,7 @@ use std::{
     time::SystemTime,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[cfg(windows)]
@@ -45,7 +45,7 @@ impl ConversationIdentity {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) enum ConversationTitleSource {
     Codex { binding: PathBuf, index: PathBuf },
     SessionMetadata { id: String, path: PathBuf },

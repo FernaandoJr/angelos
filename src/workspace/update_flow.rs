@@ -218,8 +218,8 @@ impl Workspace {
         });
         let local_agent = self.project_agents.values().any(|state| match state {
             AgentState::Starting { .. } => true,
-            AgentState::Ready { terminal, .. } => {
-                terminal.read(cx).terminal().exit_report().is_none()
+            AgentState::Ready { terminal, live, .. } => {
+                !live.is_hosted() && terminal.read(cx).terminal().exit_report().is_none()
             }
             AgentState::Failed(_) => false,
         });
@@ -260,14 +260,40 @@ impl Workspace {
         let args = self.update_restart_args.clone();
         self.update_feedback = None;
         let hosted = self.hosted_update_sessions(cx);
+        let agents = self
+            .project_sessions
+            .iter()
+            .flat_map(|state| {
+                state.projects.iter().flat_map(|(project, session)| {
+                    session
+                        .chats()
+                        .iter()
+                        .filter(|(_, binding)| binding.enabled && binding.host_instance.is_some())
+                        .map(|(chat, binding)| {
+                            crate::terminal_host::OpenAgent::for_chat(
+                                *project,
+                                *chat,
+                                binding,
+                                self.layout.agent_permission_mode,
+                            )
+                        })
+                })
+            })
+            .collect::<Vec<_>>();
         self.stage_navigation_save(false);
         let writes = self.navigation_writes();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let gate = crate::terminal_host::verify_sessions(&hosted)
-                        .and_then(|()| writes.flush())
+                    let gate = writes
+                        .flush()
+                        .and_then(|()| crate::terminal_host::verify_sessions(&hosted))
+                        .and_then(|()| {
+                            agents.into_iter().try_for_each(|agent| {
+                                crate::terminal_host::PreparedAgent::open(agent).map(drop)
+                            })
+                        })
                         .and_then(|()| staged.start(args));
                     match gate {
                         Ok(gate) => {

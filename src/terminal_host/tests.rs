@@ -201,11 +201,11 @@ fn terminal_client_recovers_a_live_output_gap_without_replaying_applied_bytes() 
         .on_output(move |bytes| captured.lock().unwrap().extend_from_slice(bytes))
         .connect(|sink| {
             HostConnection::open(&endpoint)?.run(
-                &endpoint,
-                Launch {
+                ClientSession {
+                    endpoint: &endpoint,
                     id,
-                    project: None,
-                    restore: false,
+                    restored: false,
+                    agent: None,
                 },
                 &sink,
                 &exited,

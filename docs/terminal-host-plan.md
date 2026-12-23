@@ -261,6 +261,15 @@ running desktop knows it still owns local sessions.
 
 ## Provider ownership audit
 
+An isolated named preview can exercise desktop reattachment with
+`ANGELOS_PREVIEW_HOSTED_AGENTS=1`. The chat record stores the host's runtime
+instance alongside its profile, thread, and worktree. A saved instance requests
+reattachment and reports a connection failure if the runtime is unavailable.
+The preview keeps this behavior on reopen so a missing environment variable
+cannot accidentally start another provider for the same chat. Hosted previews
+are still gated while account rotation, worktree movement, and sign-in
+transitions are being integrated.
+
 The desktop currently creates the full provider runtime in
 [project_chat_launch.rs](../src/workspace/project_chat_launch.rs). The retained
 `AgentSession` owns resources that the PTY alone cannot preserve.

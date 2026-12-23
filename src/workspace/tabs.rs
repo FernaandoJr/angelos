@@ -212,6 +212,7 @@ impl Workspace {
                 session.close_chat_tab(*chat);
             }
             self.stop_project_chat(*chat, cx);
+            self.close_hosted_chat(*project, *chat, window, cx);
         }
         if let Tab::Terminal(id) = tab {
             if let Some(view) = self.main_terminal(&Tab::Terminal(id)) {

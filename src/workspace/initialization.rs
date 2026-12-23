@@ -177,6 +177,7 @@ impl Workspace {
                 projects,
                 project_sessions,
                 project_agents: Default::default(),
+                stopping_hosted_chats: Default::default(),
                 project_chat_paths: Default::default(),
                 focus: cx.focus_handle(),
                 settings_page: None,

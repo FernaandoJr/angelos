@@ -1,6 +1,10 @@
 //! Local host and client transport for persistent project terminals.
 
 mod agent;
+mod agent_client;
+
+pub(crate) use agent::OpenAgent;
+pub(crate) use agent_client::PreparedAgent;
 
 use std::{
     collections::VecDeque,
@@ -85,6 +89,17 @@ pub(crate) enum Request {
     AgentStatus {
         session_id: SessionId,
     },
+    CancelAgentOpen {
+        session_id: SessionId,
+        instance: Uuid,
+    },
+    StopAgentForSignIn {
+        session_id: SessionId,
+    },
+    StopAgent {
+        agent: agent::OpenAgent,
+        instance: Uuid,
+    },
     AttachSession {
         session_id: SessionId,
     },
@@ -121,8 +136,14 @@ pub(crate) enum Event {
     AgentOpened {
         descriptor: SessionDescriptor,
         worktree: Option<Uuid>,
+        #[serde(default)]
+        instance: Option<Uuid>,
     },
     AgentStatus(agent::AgentStatus),
+    AgentStoppedForSignIn {
+        stopped: bool,
+    },
+    AgentStopped,
     SessionCreated {
         descriptor: SessionDescriptor,
     },
@@ -224,12 +245,35 @@ impl HostTransport {
         command: PtyCommand,
         sink: TerminalSink,
     ) -> io::Result<Self> {
+        Self::spawn_worker(
+            launch.id,
+            launch.restore,
+            sink,
+            move |sink, exited, closing, pending| {
+                Self::connect(launch, &command, sink, exited, closing, pending)
+            },
+        )
+    }
+
+    fn spawn_worker(
+        session_id: SessionId,
+        restore: bool,
+        sink: TerminalSink,
+        connect: impl FnOnce(
+            &TerminalSink,
+            &AtomicBool,
+            &AtomicBool,
+            mpsc::Receiver<Request>,
+        ) -> io::Result<()>
+        + Send
+        + 'static,
+    ) -> io::Result<Self> {
         let exited = Arc::new(AtomicBool::new(false));
         let closing = Arc::new(AtomicBool::new(false));
         let worker_exited = Arc::clone(&exited);
         let worker_closing = Arc::clone(&closing);
         let (requests, pending) = mpsc::sync_channel(32);
-        sink.set_connection_state(if launch.restore {
+        sink.set_connection_state(if restore {
             ConnectionState::Reconnecting
         } else {
             ConnectionState::Connecting
@@ -237,21 +281,14 @@ impl HostTransport {
         thread::Builder::new()
             .name("angelos-terminal-host-input".into())
             .spawn(move || {
-                if let Err(error) = Self::connect(
-                    launch,
-                    &command,
-                    &sink,
-                    &worker_exited,
-                    &worker_closing,
-                    pending,
-                ) {
+                if let Err(error) = connect(&sink, &worker_exited, &worker_closing, pending) {
                     worker_exited.store(true, std::sync::atomic::Ordering::Release);
                     sink.set_connection_state(ConnectionState::Unavailable);
                     crate::diagnostics::event(
                         "terminal.host.connect_failed",
                         serde_json::json!({
-                            "session": launch.id,
-                            "restore": launch.restore,
+                            "session": session_id,
+                            "restore": restore,
                             "kind": format!("{:?}", error.kind()),
                             "detail": error.to_string(),
                         }),
@@ -262,7 +299,7 @@ impl HostTransport {
             })?;
         Ok(Self {
             requests,
-            session_id: launch.id,
+            session_id,
             exited,
             closing,
         })
@@ -272,7 +309,7 @@ impl HostTransport {
         launch: Launch,
         command: &PtyCommand,
         sink: &TerminalSink,
-        exited: &Arc<AtomicBool>,
+        exited: &AtomicBool,
         closing: &AtomicBool,
         pending: mpsc::Receiver<Request>,
     ) -> io::Result<()> {
@@ -338,23 +375,46 @@ impl HostTransport {
                 _ => return Err(io::Error::other("terminal host rejected session creation")),
             }
         }
-        connection.run(&endpoint, launch, sink, exited, closing, &pending)
+        connection.run(
+            ClientSession {
+                endpoint: &endpoint,
+                id: launch.id,
+                restored: launch.restore,
+                agent: None,
+            },
+            sink,
+            exited,
+            closing,
+            &pending,
+        )
     }
+}
+
+#[derive(Clone, Copy)]
+struct ClientSession<'a> {
+    endpoint: &'a HostEndpoint,
+    id: SessionId,
+    restored: bool,
+    agent: Option<&'a agent_client::AgentClient>,
 }
 
 impl HostConnection {
     fn run(
         mut self,
-        endpoint: &HostEndpoint,
-        launch: Launch,
+        session: ClientSession<'_>,
         sink: &TerminalSink,
         exited: &AtomicBool,
         closing: &AtomicBool,
         pending: &mpsc::Receiver<Request>,
     ) -> io::Result<()> {
-        let session_id = launch.id;
+        let ClientSession {
+            endpoint,
+            id: session_id,
+            restored,
+            agent,
+        } = session;
         let mut request = Request::AttachSession { session_id };
-        let mut restoring = launch.restore;
+        let mut restoring = restored;
         loop {
             let attachment = self.attach(endpoint, request)?;
             let instance = attachment.instance;
@@ -363,7 +423,7 @@ impl HostConnection {
             } else {
                 ConnectionState::Connected
             });
-            let outcome = self.forward(endpoint, session_id, sink, closing, pending, attachment)?;
+            let outcome = self.forward(session, sink, closing, pending, attachment)?;
             match outcome {
                 AttachmentEnd::Detached => return Ok(()),
                 AttachmentEnd::Exited(code) => {
@@ -381,6 +441,9 @@ impl HostConnection {
                     restoring = true;
                     // Reuse the original endpoint. A new host or PTY must not receive queued input.
                     self = Self::open(endpoint)?;
+                    if let Some(agent) = agent {
+                        agent.reattach(&mut self, endpoint)?;
+                    }
                     request = Request::ResumeSession {
                         session_id,
                         instance,
@@ -465,25 +528,38 @@ impl HostConnection {
 
     fn forward(
         self,
-        endpoint: &HostEndpoint,
-        session_id: SessionId,
+        session: ClientSession<'_>,
         sink: &TerminalSink,
         closing: &AtomicBool,
         pending: &mpsc::Receiver<Request>,
         attachment: Attachment,
     ) -> io::Result<AttachmentEnd> {
+        let ClientSession {
+            endpoint,
+            id: session_id,
+            agent,
+            ..
+        } = session;
         let Self { writer, mut reader } = self;
         let (finished, completion) = mpsc::sync_channel(1);
         let output_sink = sink.clone();
+        let status = agent.map(agent_client::AgentClient::status_cache);
         thread::Builder::new()
             .name("angelos-terminal-host-reader".into())
             .spawn(move || {
-                let outcome = read_attachment(&mut reader, &output_sink, session_id, attachment);
+                let outcome = read_attachment(
+                    &mut reader,
+                    &output_sink,
+                    session_id,
+                    attachment,
+                    status.as_deref(),
+                );
                 let _ = finished.send(outcome);
             })?;
         let capability = &endpoint.capability;
         let mut outcome = None;
         let mut write_error = None;
+        let mut next_observation = Instant::now();
         while !closing.load(Ordering::Acquire) {
             match completion.try_recv() {
                 Ok(result) => {
@@ -492,6 +568,15 @@ impl HostConnection {
                 }
                 Err(mpsc::TryRecvError::Disconnected) => break,
                 Err(mpsc::TryRecvError::Empty) => {}
+            }
+            if agent.is_some() && Instant::now() >= next_observation {
+                if let Err(error) =
+                    send_request(&writer, capability, Request::AgentStatus { session_id })
+                {
+                    write_error = Some(error);
+                    break;
+                }
+                next_observation = Instant::now() + Duration::from_millis(250);
             }
             match pending.recv_timeout(Duration::from_millis(50)) {
                 Ok(request) if !closing.load(Ordering::Acquire) => {
@@ -525,6 +610,7 @@ fn read_attachment(
     sink: &TerminalSink,
     session_id: SessionId,
     attachment: Attachment,
+    agent: Option<&Mutex<agent::AgentStatus>>,
 ) -> io::Result<AttachmentEnd> {
     let mut next_sequence = attachment
         .requested_sequence
@@ -559,6 +645,18 @@ fn read_attachment(
                 session_id: id,
                 code,
             }) if id == session_id => return Ok(AttachmentEnd::Exited(code)),
+            Ok(Event::AgentStatus(mut latest)) if agent.is_some() => {
+                if let Some(cache) = agent
+                    && let Ok(mut current) = cache.lock()
+                {
+                    if !current.approvals.is_empty() {
+                        current.approvals.append(&mut latest.approvals);
+                        current.approvals.truncate(128);
+                        latest.approvals = std::mem::take(&mut current.approvals);
+                    }
+                    *current = latest;
+                }
+            }
             Ok(Event::Error {
                 code: ErrorCode::ReplayUnavailable,
                 detail,
@@ -815,7 +913,11 @@ fn handle_client(
             &mut verified_agent,
         ) {
             let _ = events.try_send(Event::Error {
-                code: ErrorCode::InvalidRequest,
+                code: match error.kind() {
+                    io::ErrorKind::NotFound => ErrorCode::UnknownSession,
+                    io::ErrorKind::PermissionDenied => ErrorCode::Unauthorized,
+                    _ => ErrorCode::InvalidRequest,
+                },
                 detail: error.to_string(),
             });
         }
@@ -965,15 +1067,51 @@ fn handle_request(
                 .ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotFound, "agent session unavailable")
                 })?;
-            let (mut status, identity) = agent::status(session)?;
+            let runtime = session.agent.as_ref().ok_or(io::ErrorKind::NotFound)?;
+            let (runtime, path, attached) = (
+                Arc::clone(&runtime.runtime),
+                runtime.path.clone(),
+                session.owned_by(client.id),
+            );
             drop(table);
-            status.thread = identity
-                .map(|identity| identity.read())
-                .transpose()?
-                .flatten();
+            let Some((mut status, identity)) = agent::status(&runtime, &path, attached)? else {
+                return Ok(());
+            };
+            status.thread = identity.and_then(|identity| identity.read().ok().flatten());
             events
                 .try_send(Event::AgentStatus(status))
                 .map_err(channel_error)
+        }
+        Request::StopAgentForSignIn { session_id } => {
+            let stopped = agent::stop_for_sign_in(sessions, session_id, *verified_agent)?;
+            events
+                .try_send(Event::AgentStoppedForSignIn { stopped })
+                .map_err(channel_error)
+        }
+        Request::StopAgent {
+            agent: open,
+            instance,
+        } => {
+            agent::stop_saved(sessions, data, &open, instance)?;
+            events.try_send(Event::AgentStopped).map_err(channel_error)
+        }
+        Request::CancelAgentOpen {
+            session_id,
+            instance,
+        } => {
+            let mut table = sessions.lock().map_err(lock_error)?;
+            if *verified_agent == Some((session_id, instance))
+                && table.get(&session_id).is_some_and(|session| {
+                    session.instance == instance
+                        && session.agent.is_some()
+                        && session.subscriber.is_none()
+                })
+            {
+                let cancelled = table.remove(&session_id);
+                drop(table);
+                drop(cancelled);
+            }
+            Ok(())
         }
         Request::AttachSession { session_id } | Request::ResumeSession { session_id, .. } => {
             let mut sessions = sessions.lock().map_err(lock_error)?;

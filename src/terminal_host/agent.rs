@@ -22,17 +22,43 @@ pub(crate) struct OpenAgent {
     pub(super) expected_instance: Option<Uuid>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+impl OpenAgent {
+    pub(crate) fn for_chat(
+        project: Uuid,
+        chat: Uuid,
+        binding: &crate::project_sessions::ProjectChat,
+        permissions: AgentPermissionMode,
+    ) -> Self {
+        let grid = gpui_terminal::DEFAULT_GRID_SIZE;
+        Self {
+            project,
+            chat,
+            account: binding.account.clone(),
+            worktree: binding.worktree,
+            thread: binding.thread.clone(),
+            permissions,
+            rows: grid.rows as u16,
+            columns: grid.columns as u16,
+            expected_instance: binding.host_instance,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct AgentStatus {
     pub(crate) turn: TurnStatus,
     pub(crate) thread: Option<String>,
     pub(crate) completed_turn: Option<u64>,
+    #[serde(default)]
+    pub(crate) title_source: Option<crate::live::ConversationTitleSource>,
+    #[serde(default)]
+    pub(crate) approvals: Vec<String>,
 }
 
 pub(super) struct HostedAgent {
     pub(super) worktree: Option<Uuid>,
     pub(super) path: PathBuf,
-    pub(super) runtime: Box<dyn provider::AgentSession>,
+    pub(super) runtime: Arc<Mutex<Box<dyn provider::AgentSession>>>,
     checkout: crate::live::CheckoutIdentity,
 }
 
@@ -93,6 +119,7 @@ pub(super) fn authorize_session(
         .try_send(Event::AgentOpened {
             descriptor,
             worktree,
+            instance: Some(instance),
         })
         .map_err(channel_error)
 }
@@ -141,14 +168,17 @@ fn open_session_with(
                     session.instance,
                     hosted.path.clone(),
                     hosted.checkout.clone(),
-                    hosted.runtime.conversation_identity(),
+                    Arc::clone(&hosted.runtime),
                 ))
             })
             .transpose()?
     };
-    if let Some((descriptor, worktree, instance, path, checkout, identity)) = attached {
+    if let Some((descriptor, worktree, instance, path, checkout, runtime)) = attached {
         if let Some(expected) = &open.thread
-            && identity
+            && runtime
+                .lock()
+                .map_err(lock_error)?
+                .conversation_identity()
                 .map(|identity| identity.read())
                 .transpose()?
                 .flatten()
@@ -221,7 +251,7 @@ fn open_session_with(
         Some(HostedAgent {
             worktree,
             path,
-            runtime,
+            runtime: Arc::new(Mutex::new(runtime)),
             checkout,
         }),
     )?;
@@ -236,17 +266,109 @@ fn identity_changed() -> io::Error {
 }
 
 pub(super) fn status(
-    session: &HostSession,
-) -> io::Result<(AgentStatus, Option<crate::live::ConversationIdentity>)> {
-    let agent = session.agent.as_ref().ok_or_else(identity_changed)?;
-    Ok((
+    runtime: &Mutex<Box<dyn provider::AgentSession>>,
+    path: &Path,
+    attached: bool,
+) -> io::Result<Option<(AgentStatus, Option<crate::live::ConversationIdentity>)>> {
+    let runtime = match runtime.try_lock() {
+        Ok(runtime) => runtime,
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::sync::TryLockError::Poisoned(error)) => return Err(lock_error(error)),
+    };
+    Ok(Some((
         AgentStatus {
-            turn: agent.runtime.turn_status(),
+            turn: runtime.turn_status(),
             thread: None,
-            completed_turn: agent.runtime.completed_turn_at(&agent.path),
+            completed_turn: runtime.completed_turn_at(path),
+            title_source: runtime.conversation_title_source(),
+            approvals: if attached {
+                runtime
+                    .take_new_approvals()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                Vec::new()
+            },
         },
-        agent.runtime.conversation_identity(),
-    ))
+        runtime.conversation_identity(),
+    )))
+}
+
+pub(super) fn stop_for_sign_in(
+    sessions: &Sessions,
+    session_id: SessionId,
+    verified: Option<(SessionId, Uuid)>,
+) -> io::Result<bool> {
+    let _launch = LAUNCH.lock().map_err(lock_error)?;
+    let runtime = {
+        let table = sessions.lock().map_err(lock_error)?;
+        let session = table
+            .get(&session_id)
+            .filter(|session| verified == Some((session_id, session.instance)))
+            .ok_or_else(identity_changed)?;
+        Arc::clone(&session.agent.as_ref().ok_or_else(identity_changed)?.runtime)
+    };
+    if !runtime.lock().map_err(lock_error)?.stop_for_sign_in()? {
+        return Ok(false);
+    }
+    remove_verified(sessions, session_id, verified)?;
+    drop(runtime);
+    Ok(true)
+}
+
+pub(super) fn stop_saved(
+    sessions: &Sessions,
+    data: &Path,
+    scope: &OpenAgent,
+    instance: Uuid,
+) -> io::Result<()> {
+    let _launch = LAUNCH.lock().map_err(lock_error)?;
+    let state = ProjectSessions::load(data)?;
+    if !state
+        .projects
+        .get(&scope.project)
+        .and_then(|project| project.chats().get(&scope.chat))
+        .is_some_and(|binding| {
+            binding.account == scope.account && binding.host_instance == Some(instance)
+        })
+    {
+        return Err(identity_changed());
+    }
+    {
+        let table = sessions.lock().map_err(lock_error)?;
+        let session = table.get(&scope.chat).ok_or(io::ErrorKind::NotFound)?;
+        if session.instance != instance
+            || session.descriptor.project_id != Some(scope.project)
+            || session.descriptor.chat_id != Some(scope.chat)
+            || session.descriptor.profile_id != scope.account
+        {
+            return Err(identity_changed());
+        }
+    }
+    remove_verified(sessions, scope.chat, Some((scope.chat, instance)))
+}
+
+fn remove_verified(
+    sessions: &Sessions,
+    session_id: SessionId,
+    verified: Option<(SessionId, Uuid)>,
+) -> io::Result<()> {
+    let mut table = sessions.lock().map_err(lock_error)?;
+    let session = if let Some(session) = table.get_mut(&session_id)
+        && verified == Some((session_id, session.instance))
+    {
+        session.publish(Event::SessionExit {
+            session_id,
+            code: None,
+        });
+        table.remove(&session_id)
+    } else {
+        return Err(identity_changed());
+    };
+    drop(table);
+    drop(session);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -258,20 +380,26 @@ mod tests {
         guard: Option<crate::projects::ActivityGuard>,
     }
 
-    impl provider::AgentSession for FixtureAgent {
-        fn terminal(&self) -> PtyCommand {
-            let program = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
-            PtyCommand::new(program).cwd(crate::platform::terminal_directory(&self.directory))
-        }
-
+    impl provider::AgentRuntime for FixtureAgent {
         fn turn_status(&self) -> TurnStatus {
             TurnStatus::Working
+        }
+
+        fn stop_for_sign_in(&mut self) -> io::Result<bool> {
+            Ok(false)
         }
 
         fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
             Some(crate::live::ConversationIdentity::Known(
                 "terminal-thread".into(),
             ))
+        }
+    }
+
+    impl provider::AgentSession for FixtureAgent {
+        fn terminal(&self) -> PtyCommand {
+            let program = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+            PtyCommand::new(program).cwd(crate::platform::terminal_directory(&self.directory))
         }
 
         fn hold_checkout(&mut self, guard: crate::projects::ActivityGuard) {
@@ -403,6 +531,19 @@ mod tests {
             })) if thread == "terminal-thread"
         ));
         handle_request(
+            Request::StopAgentForSignIn { session_id: chat },
+            generation,
+            &client,
+            &sessions,
+            data.path(),
+            &stopping,
+            &mut verified,
+        )?;
+        assert!(matches!(
+            replies.try_recv(),
+            Ok(Event::AgentStoppedForSignIn { stopped: false })
+        ));
+        handle_request(
             attach,
             generation,
             &client,
@@ -416,7 +557,11 @@ mod tests {
             let table = sessions.lock().map_err(lock_error)?;
             let session = &table[&chat];
             assert_eq!(session.terminal.process_id(), pid);
-            assert_eq!(status(session)?.0.turn, TurnStatus::Working);
+            let hosted = session.agent.as_ref().unwrap();
+            assert_eq!(
+                status(&hosted.runtime, &hosted.path, true)?.unwrap().0.turn,
+                TurnStatus::Working
+            );
         }
         let binding = saved
             .projects
@@ -540,6 +685,12 @@ mod tests {
         }
         request(Request::OpenAgent(second.clone()))?;
         assert!(matches!(replies.try_recv(), Ok(Event::AgentOpened { .. })));
+        assert!(
+            request(Request::StopAgentForSignIn {
+                session_id: first.session_id
+            })
+            .is_err()
+        );
         assert!(
             request(Request::AttachSession {
                 session_id: first.session_id
