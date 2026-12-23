@@ -2,12 +2,22 @@
 
 ## Unreleased
 
-### Fixed
+## v0.14.6
 
-- Preserve the terminal cursor across split redraws while an active chat streams output.
-- Restore Codex account rotation for background project chats. A successful switch keeps the same conversation and checkout, and unfinished work gets one continuation request.
+### Restore Codex account rotation in background chats
 
-An existing v0.14.5 terminal host stays active through an update. To enable the fix for those sessions, finish running work, choose **Stop background terminals** from the app menu, and reopen the chats.
+- **Codex account rotation.** When a profile reaches the configured five-hour limit or threshold, Angelos can switch to an eligible reserve in the same conversation, tab, and checkout. Unfinished work gets one continuation request. by @FernaandoJr in #60
+- **Terminal cursor.** Keep the cursor visible when a split terminal redraws during streamed output. by @FernaandoJr in [96a37cb](https://github.com/FernaandoJr/angelos/commit/96a37cb224739008ac35e0a44a864c4ff2891096)
+
+#### Upgrading from v0.14.5
+
+After updating, finish any work running in background terminals. In the profile menu, choose **Stop background terminals**. Close the old project chat tab and reopen the saved conversation from the sidebar. This starts the updated terminal host and preserves the conversation and checkout.
+
+#### Downloads
+
+[Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/SHA256SUMS.txt)
+
+[Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.14.5...v0.14.6)
 
 ## v0.14.5
 
