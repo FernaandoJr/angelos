@@ -113,10 +113,36 @@ impl Render for Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .min_h_0()
+                                .when(self.onboarding_open(), |settings| {
+                                    settings.child(
+                                        div().px_4().py_2().child(
+                                            action_button("return-to-onboarding")
+                                                .outline()
+                                                .label(crate::i18n::message!(
+                                                    Language::resolve(self.layout.language),
+                                                    "onboardingReturn"
+                                                ))
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.return_to_onboarding(window, cx)
+                                                })),
+                                        ),
+                                    )
+                                })
                                 .child(self.settings_view(page, cx)),
                         ),
                 )
                 .child(self.status_bar(cx))
+                .into_any_element();
+        }
+        if let Some(onboarding) = self.onboarding_surface(window, cx) {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(rgb(colors(cx).chrome))
+                .text_color(rgb(colors(cx).text))
+                .child(self.title_bar(window, compact, cx))
+                .child(onboarding)
                 .into_any_element();
         }
         let workspace = div()
@@ -219,6 +245,7 @@ impl Render for Workspace {
                 |root| root.child(self.git_sidebar(compact, cx)),
             );
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -227,6 +254,7 @@ impl Render for Workspace {
             .child(self.title_bar(window, compact, cx))
             .child(div().flex_1().min_h_0().child(workspace))
             .child(self.status_bar(cx))
+            .children(self.onboarding_handoff(window))
             .into_any_element()
     }
 }

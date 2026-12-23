@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Set up Angelos on first launch with an interactive welcome, live appearance previews, and a direct path to a local folder, terminal, or agent chat. Resume unfinished setup or revisit the welcome from Settings.
+
 ### Fixed
 
 - Preserve the terminal cursor across split redraws while an active chat streams output.

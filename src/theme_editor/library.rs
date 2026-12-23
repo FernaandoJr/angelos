@@ -5,7 +5,7 @@ impl Workspace {
         let resolved = self
             .layout
             .custom_themes
-            .resolve(self.layout.appearance, window.appearance());
+            .resolve(self.displayed_appearance(), window.appearance());
         theme::install(resolved, cx);
         self.refresh_terminal_styles(cx);
     }

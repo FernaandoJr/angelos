@@ -4,7 +4,7 @@ impl Workspace {
     pub(super) fn title_bar(&self, window: &Window, compact: bool, cx: &Context<Self>) -> Div {
         let language = Language::resolve(self.layout.language);
         let sidebar_width = crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.));
-        let tab_start = if compact || self.settings_page.is_some() {
+        let tab_start = if compact || self.settings_page.is_some() || self.onboarding_open() {
             RAIL_WIDTH
         } else {
             rems(RAIL_WIDTH.0 + sidebar_width.0) + crate::theme::ui_rem(4.)
@@ -45,65 +45,74 @@ impl Workspace {
                                 crate::theme::ui_rem(24.),
                             )),
                     )
-                    .when(self.settings_page.is_none(), |bar| {
-                        bar.when(!compact, |bar| {
-                            bar.child(
-                                div()
-                                    .w(sidebar_width)
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_end()
-                                    .border_r_1()
-                                    .border_color(rgb(colors(cx).border))
-                                    .px_2()
-                                    .children(
-                                        [
-                                            (
-                                                false,
-                                                LucideIcon::ArrowLeft,
-                                                message!(language, "navigationBack"),
-                                            ),
-                                            (
-                                                true,
-                                                LucideIcon::ArrowRight,
-                                                message!(language, "navigationForward"),
-                                            ),
-                                        ]
-                                        .into_iter()
-                                        .map(
-                                            |(forward, icon, label)| {
-                                                div().occlude().child(
-                                                    icon_control(
-                                                        ("tab-history", usize::from(forward)),
-                                                        icon,
-                                                        label.clone(),
+                    .when(
+                        self.settings_page.is_none() && !self.onboarding_open(),
+                        |bar| {
+                            bar.when(!compact, |bar| {
+                                bar.child(
+                                    div()
+                                        .w(sidebar_width)
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_end()
+                                        .border_r_1()
+                                        .border_color(rgb(colors(cx).border))
+                                        .px_2()
+                                        .children(
+                                            [
+                                                (
+                                                    false,
+                                                    LucideIcon::ArrowLeft,
+                                                    message!(language, "navigationBack"),
+                                                ),
+                                                (
+                                                    true,
+                                                    LucideIcon::ArrowRight,
+                                                    message!(language, "navigationForward"),
+                                                ),
+                                            ]
+                                            .into_iter()
+                                            .map(
+                                                |(forward, icon, label)| {
+                                                    div().occlude().child(
+                                                        icon_control(
+                                                            ("tab-history", usize::from(forward)),
+                                                            icon,
+                                                            label.clone(),
+                                                        )
+                                                        .tooltip(label)
+                                                        .disabled(
+                                                            self.tab_history_index(forward)
+                                                                .is_none(),
+                                                        )
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.navigate_tab_history(
+                                                                    forward, window, cx,
+                                                                );
+                                                            },
+                                                        )),
                                                     )
-                                                    .tooltip(label)
-                                                    .disabled(
-                                                        self.tab_history_index(forward).is_none(),
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.navigate_tab_history(
-                                                                forward, window, cx,
-                                                            );
-                                                        },
-                                                    )),
-                                                )
-                                            },
+                                                },
+                                            ),
                                         ),
-                                    ),
+                                )
+                                .child(div().w(crate::theme::ui_rem(4.)).flex_shrink_0())
+                            })
+                            .child(self.tab_bar(window, cx))
+                            .child(div().w(crate::theme::ui_rem(32.)).h_full().flex_shrink_0())
+                            .when(
+                                self.selected_project_has_git(),
+                                |bar| {
+                                    bar.child(
+                                        div().flex_shrink_0().occlude().child(self.git_toggle(cx)),
+                                    )
+                                },
                             )
-                            .child(div().w(crate::theme::ui_rem(4.)).flex_shrink_0())
-                        })
-                        .child(self.tab_bar(window, cx))
-                        .child(div().w(crate::theme::ui_rem(32.)).h_full().flex_shrink_0())
-                        .when(self.selected_project_has_git(), |bar| {
-                            bar.child(div().flex_shrink_0().occlude().child(self.git_toggle(cx)))
-                        })
-                    })
+                        },
+                    )
                     .when(crate::preview::data().is_some(), |bar| {
                         bar.child(
                             div()
@@ -225,10 +234,14 @@ impl Workspace {
                 let updates = target.clone();
                 let restart = target.clone();
                 let stop_terminals = target.clone();
+                let onboarding = target.clone();
                 let menu = menu.item(
                     PopupMenuItem::new(crate::i18n::message!(language, "onboarding"))
                         .icon(Icon::default().path(LucideIcon::Map.asset_path()))
-                        .disabled(true),
+                        .on_click(move |_, window, cx| {
+                            let _ = onboarding
+                                .update(cx, |this, cx| this.replay_onboarding(window, cx));
+                        }),
                 );
                 let menu = [
                     (

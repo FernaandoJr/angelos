@@ -70,6 +70,7 @@ impl Workspace {
         if record_history {
             self.navigation.record(&tab);
         }
+        self.complete_onboarding_for_activation(window, cx);
         self.settings_page = None;
         self.terminal_find_target = None;
         self.terminal_match = None;

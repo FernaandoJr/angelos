@@ -6,6 +6,7 @@ mod git_panel;
 mod history;
 mod initialization;
 mod navigation_save;
+mod onboarding;
 mod profile_runtime;
 mod profile_settings;
 mod project_chat_launch;
@@ -212,6 +213,9 @@ pub(crate) struct Workspace {
     pub(crate) history_search: Entity<InputState>,
     history: history::HistoryState,
     pub(crate) settings_page: Option<SettingsPage>,
+    onboarding: Option<onboarding::Onboarding>,
+    onboarding_handoff: Option<std::time::Instant>,
+    onboarding_system_reduce_motion: Option<bool>,
     #[cfg(feature = "whatsapp")]
     pub(crate) whatsapp: Option<crate::whatsapp::Bridge>,
     #[cfg(feature = "whatsapp")]
@@ -944,6 +948,10 @@ impl Workspace {
     pub(crate) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         diagnostics::event("workspace.settings", json!({}));
         if self.settings_page.take().is_some() {
+            if self.onboarding_open() {
+                self.return_to_onboarding(window, cx);
+                return;
+            }
             if let Some(tab) = self.active.clone() {
                 self.activate(tab, window, cx);
             } else {
@@ -962,6 +970,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.settings_page = Some(page);
+        if self.onboarding_open() {
+            self.suspend_onboarding(window, cx);
+        }
         self.load_project_settings(window, cx);
         if page == SettingsPage::Terminal {
             self.prepare_terminal_font_picker(window, cx);

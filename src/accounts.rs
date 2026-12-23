@@ -57,6 +57,14 @@ pub struct WorkspaceState {
     pub(crate) language: Option<crate::i18n::Language>,
     pub(crate) agent_permission_mode: AgentPermissionMode,
     pub(crate) appearance: crate::theme::Appearance,
+    #[serde(
+        default,
+        deserialize_with = "crate::onboarding::deserialize_progress",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) onboarding: Option<crate::onboarding::Progress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) onboarding_motion: Option<bool>,
     pub(crate) app_icon: Option<u8>,
     pub(crate) custom_themes: crate::custom_themes::ThemeLibrary,
     pub(crate) terminal_independent_palette: bool,
@@ -578,6 +586,8 @@ mod tests {
             language: Some(crate::i18n::Language::French),
             agent_permission_mode: AgentPermissionMode::Ask,
             appearance: crate::theme::Appearance::HighContrast,
+            onboarding: None,
+            onboarding_motion: None,
             custom_themes: Default::default(),
             terminal_independent_palette: true,
             app_icon: Some(29),

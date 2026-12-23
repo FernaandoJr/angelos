@@ -4,15 +4,15 @@
 
 On first launch, Angelos should feel designed from the first frame and get the user into a real workspace quickly. A brief branded entrance leads into live appearance personalization and a choice of how to start working. The final frame is the actual workspace, with a folder, terminal, or agent chat chosen by the user. Existing installations recover their previous workspace directly.
 
-The [reference study](onboarding-reference-study.md) covers both supplied videos with timelines, visual effects, audio measurement, and the implementation implications. Arc informs the pacing and focus. Rex informs the reveal and immediate personalization. The Angelos treatment uses the existing Angelos mark, an ink-colored stage, a narrow pearlescent band in the product accent, and native controls.
+The [reference study](onboarding-reference-study.md) covers both supplied videos with timelines, visual effects, and implementation implications. Arc informs the pacing and focus. Rex informs the reveal and immediate personalization. The Angelos treatment uses the existing Angelos mark, an ink-colored stage, a narrow pearlescent band in the product accent, and native controls.
 
-The onboarding runs interactively in the existing desktop window. Rust and GPUI render the artwork, controls, and transitions in real time. The two supplied videos are visual and audio references for the team.
+The onboarding runs interactively in the existing desktop window. Rust and GPUI render the artwork, controls, and transitions in real time. The two supplied videos are visual references for the team.
 
 ## User journey
 
 | Scene | Content and primary action | Back, skip, and recovery |
 | --- | --- | --- |
-| Welcome | Animated Angelos mark, one line of copy such as “A workspace for your agents”, and **Get started**. Optional **Preview sound** sits outside the primary path. Keep native minimize and close available. | **Skip setup** opens the normal workspace. Closing before a checkpoint returns to a usable static welcome on next launch without a sound cue. |
+| Welcome | Animated Angelos mark, one line of copy such as “A workspace for your agents”, and **Get started**. Keep native minimize and close available. | **Skip setup** opens the normal workspace. Closing before a checkpoint returns to a usable static welcome on next launch. |
 | Appearance | **System**, **Light**, and **Dark**, using existing options. Show a small workspace composition with a project rail, an active tab, and a terminal color sample using shipped theme tokens. **Continue** commits the current choice. | **Back** reloads the draft during the current visit. Leaving without confirming restores the saved theme. Reopening setup starts from the saved choice. |
 | Workspace | **Open a folder** invokes the system folder picker. Any readable folder can be a project. **Open a terminal** is a direct path to a usable local shell. | Picker cancellation keeps the same scene and returns focus to the button. A failed read or registration shows an inline localized error and retry. **Skip setup** remains available. |
 | Agent, optional | Show providers from the registry after a folder is ready. Display observed CLI availability, **Connect an agent**, and **Open workspace**. Explicitly requested install, add profile, and sign-in use the existing actions and provider-specific UI. **Start chat** appears when the selected project and profile are ready, then invokes the normal chat launcher on click. | Users can proceed offline, with a missing CLI, or while choosing to sign in later. Success is scoped to the requested profile. Sign-in cancellation, a failed browser return, and unavailable capabilities have targeted recovery actions. |
@@ -43,13 +43,7 @@ Keep animation and decoration inside the existing content area. Fit the action r
 - **Typography and pacing.** Give the mark, headline, and primary action distinct beats. Check optical alignment, consistent spacing, stable baselines, and crisp text throughout the transition. Once settled, the screen should have a clear reading order and a single primary action.
 - **Controls under the pointer and keyboard.** Hover, press, focus, and selected states should respond immediately and remain distinguishable in both color modes. Rapid theme switching should update the preview coherently, with cards, chrome, and the terminal sample reflecting the same choice.
 - **Arrival in the workspace.** Carry the chosen palette and visual anchor into the real destination. Verify that the native chrome stays stable, the background never flashes between surfaces, and the target accepts input as soon as it receives focus.
-- **Finish in the quiet states.** Review the idle, muted, and reduced-motion versions in the same interactive build. They need the same contrast, spacing, and clarity as the motion pass.
-
-### Sound
-
-Proposed cues are an original 0.7–1.0 s welcome preview, with a soft onset and small brightness change near the aperture, and an optional 0.15–0.25 s workspace confirmation with a short tail. Offer playback only after explicit consent. Keep mute available in the scene and retain the chosen preference. End or cancel cues on skip, exit, loss of focus, or audio disable. Enable only one cue at a time and leave theme changes and keyboard navigation silent. A missing endpoint or backend must leave the experience fully usable.
-
-The first motion pass is silent and uses an injectable cue schedule. Compare a narrow cross-platform playback backend against platform adapters using Windows and Linux package builds and a no-device test. Only adopt a backend after measuring the package size and confirming required licenses and system libraries. Start auditioning around −24 LUFS integrated for the welcome cue and cap the file at −6 dBTP. Treat short-cue loudness as a starting point for speaker and headphone review. Use original sources with provenance. Keep audio work and errors off the UI thread, and play each cue at most once per accepted interaction.
+- **Finish in the quiet states.** Review the idle and reduced-motion versions in the same interactive build. They need the same contrast, spacing, and clarity as the motion pass.
 
 ## Repository integration
 
@@ -83,13 +77,13 @@ Use a small typed flow for eligibility, resumable progress, and termination. Kee
 
 ## Delivery and acceptance
 
-- [x] Review both supplied video timelines and inspect the Arc track's waveform envelope and frequency content.
+- [x] Review both supplied video timelines.
 - [x] Trace current startup, empty workspace, theme, project, provider and terminal handlers.
 - [x] Record proposed behavior, effects, integration boundaries and acceptance criteria.
-- [ ] **A. Motion and identity prototype** — build a named Windows preview with original artwork, cue markers, and a static equivalent. Compare timing against the reference beats in the interactive app. Confirm feasibility on graphical Linux and collect before/after frame pacing and startup measurements.
+- [ ] **A. Motion and identity prototype** — build a named Windows preview with original artwork and a static equivalent. Compare timing against the reference beats in the interactive app. Confirm feasibility on graphical Linux and collect before/after frame pacing and startup measurements.
 - [ ] **B. Start, resume, and skip** — implement the first-run state, migration and checkpoint fixtures, focus routing, skip, and explicit replay. Verify the normal app session stays available beside named previews.
 - [ ] **C. Live appearance and real setup** — hook up system/light/dark preview, folder/shell selection, optional provider setup, and project/chat handoff through existing operations. Exercise all rows in the matrix below.
-- [ ] **D. Sound and accessibility** — listen to the reference to confirm cue character, audition original cues on speakers and headphones, validate silent behavior with endpoint loss, and review screen-reader names, contrast, and preference fallbacks.
+- [ ] **D. Accessibility** — review keyboard navigation, screen-reader names, contrast, and preference fallbacks.
 - [ ] **E. Hardening and rollout** — review a final user-visible preview plus Windows/Linux evidence, run the existing CI matrix, exercise installed and portable packages, document the changes under Unreleased, and plan release separately.
 
 | Case | Acceptance evidence |
@@ -102,7 +96,7 @@ Use a small typed flow for eligibility, resumable progress, and termination. Kee
 | Theme fidelity | Verify system changes, quick alternate input, light/dark cards, preview rollback, committed persistence, terminal colors, and UI during update/restart. |
 | Keyboard and screen reader | Tab/Shift+Tab, Enter/Space, Escape, Back and Skip, modal focus return, narration, high contrast, reduced motion, untranslated keys, long text, and no shortcut leaks into ABNT2/AltGr terminal input. Review English and Portuguese at minimum. |
 | Native desktop and renderer | Windows at 100%, 150%, and 200% and Linux under supported X11/Wayland setups. Narrow window, resize mid-reveal, minimize/restore, monitors, app quit, menu/settings, and no-GPU or software path where supported. |
-| Audio and idle | Silent defaults, deliberate opt-in, mute, device denied, endpoint loss, interrupted cue, no overlapping play, quiet idle with an open welcome, and no frame requests while hidden or after handoff. |
+| Idle and visibility | Stable idle with an open welcome, and no onboarding frame requests while hidden or after handoff. |
 | Packaging and CI | Run `cargo fmt --package angelos -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and corresponding WhatsApp feature checks. Build `cargo build --locked` before preview and run Windows installer/portable and Linux archive smoke checks on the final implementation head. |
 
 Open the next named desktop preview for interactive review of the normal and reduced-motion paths. Capture functional failures and performance measurements against the same fixtures so the design and engineering reviews can use the same evidence.
