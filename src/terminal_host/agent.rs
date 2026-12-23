@@ -50,6 +50,10 @@ pub(crate) struct AgentStatus {
     pub(crate) thread: Option<String>,
     pub(crate) completed_turn: Option<u64>,
     #[serde(default)]
+    pub(crate) rotation: Option<crate::live::QuotaFailure>,
+    #[serde(default)]
+    pub(crate) quota_failure: Option<crate::live::QuotaFailure>,
+    #[serde(default)]
     pub(crate) title_source: Option<crate::live::ConversationTitleSource>,
     #[serde(default)]
     pub(crate) approvals: Vec<String>,
@@ -75,6 +79,9 @@ fn saved_binding(data: &Path, open: &OpenAgent) -> io::Result<()> {
                 && chat.account == open.account
                 && chat.worktree == open.worktree
                 && chat.thread == open.thread
+                && open
+                    .expected_instance
+                    .is_none_or(|instance| chat.host_instance == Some(instance))
         })
     {
         return Ok(());
@@ -138,12 +145,23 @@ fn open_session_with(
             "invalid terminal size",
         ));
     }
-    // Serialize agent launches without blocking input or output on existing PTYs.
     let _launch = LAUNCH.lock().map_err(lock_error)?;
+    open_locked(sessions, data, generation, open, stopping, open, start)
+}
+
+fn open_locked(
+    sessions: &Sessions,
+    data: &Path,
+    generation: Uuid,
+    open: &OpenAgent,
+    stopping: &AtomicU8,
+    authorized: &OpenAgent,
+    start: impl FnOnce(SessionRequest<'_>) -> io::Result<Box<dyn provider::AgentSession>>,
+) -> io::Result<(SessionDescriptor, Option<Uuid>, Uuid)> {
     if stopping.load(Ordering::Acquire) != HOST_RUNNING {
         return Err(io::Error::other("terminal host is stopping"));
     }
-    saved_binding(data, open)?;
+    saved_binding(data, authorized)?;
     let (project, account) = project_and_account(data, open)?;
     let attached = {
         let table = sessions.lock().map_err(lock_error)?;
@@ -191,7 +209,7 @@ fn open_session_with(
             return Err(identity_changed());
         }
         checkout.validate()?;
-        saved_binding(data, open)?;
+        saved_binding(data, authorized)?;
         return Ok((descriptor, worktree, instance));
     }
     if open.expected_instance.is_some() {
@@ -220,7 +238,7 @@ fn open_session_with(
         permission_mode: open.permissions,
     })?;
     runtime.hold_checkout(guard);
-    saved_binding(data, open)?;
+    saved_binding(data, authorized)?;
     let command = runtime
         .terminal()
         .env("ANGELOS_PROJECT_CHAT", open.chat.to_string());
@@ -258,6 +276,187 @@ fn open_session_with(
     Ok((descriptor, worktree, instance))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn rotate_session(
+    sessions: &Sessions,
+    data: &Path,
+    generation: Uuid,
+    source: &OpenAgent,
+    stopping: &AtomicU8,
+    candidates: Vec<AccountId>,
+    failure: crate::live::QuotaFailure,
+    policy: crate::account_rotation::Policy,
+) -> Result<(SessionDescriptor, Option<Uuid>, Uuid), (io::Error, bool)> {
+    rotate_session_with(
+        sessions,
+        data,
+        generation,
+        source,
+        stopping,
+        candidates,
+        failure,
+        policy,
+        |request| provider::registry().start_session(request),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rotate_session_with(
+    sessions: &Sessions,
+    data: &Path,
+    generation: Uuid,
+    source: &OpenAgent,
+    stopping: &AtomicU8,
+    candidates: Vec<AccountId>,
+    failure: crate::live::QuotaFailure,
+    policy: crate::account_rotation::Policy,
+    start: impl FnOnce(SessionRequest<'_>) -> io::Result<Box<dyn provider::AgentSession>>,
+) -> Result<(SessionDescriptor, Option<Uuid>, Uuid), (io::Error, bool)> {
+    let mut source_stopped = false;
+    let result = (|| {
+        let _launch = LAUNCH.lock().map_err(lock_error)?;
+        if stopping.load(Ordering::Acquire) != HOST_RUNNING {
+            return Err(io::Error::other("terminal host is stopping"));
+        }
+        saved_binding(data, source)?;
+        let instance = source.expected_instance.ok_or_else(identity_changed)?;
+        let (runtime, worktree) = {
+            let table = sessions.lock().map_err(lock_error)?;
+            let session = table
+                .get(&source.chat)
+                .filter(|session| {
+                    session.instance == instance
+                        && session.descriptor.project_id == Some(source.project)
+                        && session.descriptor.profile_id == source.account
+                        && session.descriptor.shell == "codex"
+                })
+                .ok_or_else(identity_changed)?;
+            let hosted = session.agent.as_ref().ok_or_else(identity_changed)?;
+            (Arc::clone(&hosted.runtime), hosted.worktree)
+        };
+        let account_root = data.join("accounts");
+        let accounts = accounts::read_accounts(&account_root)?;
+        let current = accounts::load_workspace_from(&account_root, &accounts)?;
+        if !policy.enabled
+            || current.account_rotation.get(&provider::ProviderId::CODEX) != Some(&policy)
+        {
+            return Err(identity_changed());
+        }
+        let mut last_error = io::Error::new(io::ErrorKind::NotFound, "no eligible Codex reserve");
+        let mut selected = None;
+        for id in candidates {
+            let Some(account) = accounts.iter().find(|account| {
+                account.id == id
+                    && account.id != source.account
+                    && account.provider == provider::ProviderId::CODEX
+            }) else {
+                continue;
+            };
+            let reservation = match crate::account_rotation::reserve_profile(&account.home) {
+                Ok(lock) => lock,
+                Err(error) => {
+                    last_error = error;
+                    continue;
+                }
+            };
+            let mut live = runtime.lock().map_err(lock_error)?;
+            let preparation = live.prepare_account_fallback(&account.home, &failure, Some(&policy));
+            source_stopped = live.account_fallback_stopped();
+            drop(live);
+            match preparation {
+                Ok(handoff) => {
+                    selected = Some((id, handoff, reservation));
+                    break;
+                }
+                Err(error) if !source_stopped => last_error = error,
+                Err(error) => {
+                    last_error = error;
+                    break;
+                }
+            }
+        }
+        if source_stopped {
+            remove_verified(sessions, source.chat, Some((source.chat, instance)))?;
+        }
+        drop(runtime);
+        let (account, handoff, reservation) = selected.ok_or(last_error)?;
+        let destination = OpenAgent {
+            account,
+            worktree,
+            thread: Some(failure.thread),
+            expected_instance: None,
+            ..source.clone()
+        };
+        let mut continuation = None;
+        let opened = open_locked(
+            sessions,
+            data,
+            generation,
+            &destination,
+            stopping,
+            source,
+            |request| {
+                let live = start(request)?;
+                continuation =
+                    live.confirm_account_fallback(&handoff.identity, handoff.unfinished)?;
+                Ok(live)
+            },
+        )?;
+        let data = data.to_owned();
+        let instance = opened.2;
+        let sessions = Arc::clone(sessions);
+        thread::spawn(move || {
+            let _reservation = reservation;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while Instant::now() < deadline {
+                let committed = ProjectSessions::load(&data).is_ok_and(|state| {
+                    state
+                        .projects
+                        .get(&destination.project)
+                        .and_then(|project| project.chats().get(&destination.chat))
+                        .is_some_and(|chat| {
+                            chat.enabled
+                                && chat.host_instance == Some(instance)
+                                && chat.account == destination.account
+                                && chat.thread == destination.thread
+                                && chat.worktree == destination.worktree
+                        })
+                });
+                if committed {
+                    if let Some(continuation) = continuation {
+                        let result = continuation.submit(
+                            destination.project,
+                            destination.chat,
+                            destination.worktree,
+                            destination.account,
+                        );
+                        let (outcome, turn) = match result {
+                            Ok(Some(turn)) => ("started", Some(turn)),
+                            Ok(None) => ("superseded", None),
+                            Err(_) => ("failed", None),
+                        };
+                        crate::diagnostics::event(
+                            "codex.account_handoff.continuation",
+                            serde_json::json!({
+                                "chat": destination.chat, "outcome": outcome, "turn": turn
+                            }),
+                        );
+                    }
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            let _ = remove_verified(
+                &sessions,
+                destination.chat,
+                Some((destination.chat, instance)),
+            );
+        });
+        Ok(opened)
+    })();
+    result.map_err(|error| (error, source_stopped))
+}
+
 fn identity_changed() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
@@ -280,6 +479,8 @@ pub(super) fn status(
             turn: runtime.turn_status(),
             thread: None,
             completed_turn: runtime.completed_turn_at(path),
+            rotation: runtime.quota_witness(),
+            quota_failure: runtime.current_quota_failure(),
             title_source: runtime.conversation_title_source(),
             approvals: if attached {
                 runtime
@@ -378,6 +579,7 @@ mod tests {
     struct FixtureAgent {
         directory: PathBuf,
         guard: Option<crate::projects::ActivityGuard>,
+        stopped: bool,
     }
 
     impl provider::AgentRuntime for FixtureAgent {
@@ -387,6 +589,41 @@ mod tests {
 
         fn stop_for_sign_in(&mut self) -> io::Result<bool> {
             Ok(false)
+        }
+
+        fn quota_witness(&self) -> Option<crate::live::QuotaFailure> {
+            Some(crate::live::QuotaFailure {
+                thread: "terminal-thread".into(),
+                completed_turn: 3,
+            })
+        }
+
+        fn prepare_account_fallback(
+            &mut self,
+            _: &Path,
+            failure: &crate::live::QuotaFailure,
+            _: Option<&crate::account_rotation::Policy>,
+        ) -> io::Result<crate::live::AccountHandoff> {
+            assert_eq!(Some(failure.clone()), self.quota_witness());
+            self.stopped = true;
+            Ok(crate::live::AccountHandoff {
+                identity: "fixture-reserve".into(),
+                unfinished: false,
+            })
+        }
+
+        fn account_fallback_stopped(&self) -> bool {
+            self.stopped
+        }
+
+        fn confirm_account_fallback(
+            &self,
+            identity: &str,
+            unfinished: bool,
+        ) -> io::Result<Option<crate::live::AccountContinuation>> {
+            assert_eq!(identity, "fixture-reserve");
+            assert!(!unfinished);
+            Ok(None)
         }
 
         fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
@@ -465,6 +702,7 @@ mod tests {
                 Ok(Box::new(FixtureAgent {
                     directory: checkout.path.to_owned(),
                     guard: None,
+                    stopped: false,
                 }))
             },
         )?;
@@ -473,6 +711,14 @@ mod tests {
             .process_id();
         assert!(pid.is_some());
         open.expected_instance = Some(instance);
+        saved
+            .projects
+            .get_mut(&project.id)
+            .unwrap()
+            .chat_mut(&chat)
+            .unwrap()
+            .host_instance = Some(instance);
+        saved.save(data.path())?;
         let (reattached, _, reattached_instance) =
             open_session_with(&sessions, data.path(), generation, &open, &stopping, |_| {
                 Err(io::Error::other("reattach must reuse the provider runtime"))
@@ -527,8 +773,9 @@ mod tests {
             Ok(Event::AgentStatus(AgentStatus {
                 turn: TurnStatus::Working,
                 thread: Some(thread),
+                rotation: Some(rotation),
                 ..
-            })) if thread == "terminal-thread"
+            })) if thread == "terminal-thread" && rotation.thread == thread && rotation.completed_turn == 3
         ));
         handle_request(
             Request::StopAgentForSignIn { session_id: chat },
@@ -562,6 +809,111 @@ mod tests {
                 status(&hosted.runtime, &hosted.path, true)?.unwrap().0.turn,
                 TurnStatus::Working
             );
+        }
+        let reserve = accounts::create_account(
+            provider::registry(),
+            &data.path().join("accounts"),
+            &provider::ProviderId::CODEX,
+            "Terminal Host Reserve",
+        )?;
+        let policy = crate::account_rotation::Policy {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut workspace = accounts::WorkspaceState::default();
+        workspace
+            .account_rotation
+            .insert(provider::ProviderId::CODEX, policy.clone());
+        fs::write(
+            data.path().join("accounts/workspace.json"),
+            serde_json::to_vec(&workspace)?,
+        )?;
+        let failure = crate::live::QuotaFailure {
+            thread: "terminal-thread".into(),
+            completed_turn: 3,
+        };
+        let original_account = open.account.clone();
+        let mut instance = instance;
+        for destination in [&reserve.id, &original_account] {
+            let binding = saved
+                .projects
+                .get_mut(&project.id)
+                .unwrap()
+                .chat_mut(&chat)
+                .unwrap();
+            binding.worktree = worktree;
+            saved.save(data.path())?;
+            open.worktree = worktree;
+            let no_reserve = rotate_session_with(
+                &sessions,
+                data.path(),
+                generation,
+                &open,
+                &stopping,
+                vec![open.account.clone()],
+                failure.clone(),
+                policy.clone(),
+                |_| panic!("ineligible reserve must leave the source running"),
+            );
+            assert!(
+                matches!(no_reserve, Err((error, false)) if error.kind() == io::ErrorKind::NotFound)
+            );
+            assert_eq!(
+                sessions.lock().map_err(lock_error)?[&chat].instance,
+                instance
+            );
+            let (rotated, rotated_worktree, next_instance) = rotate_session_with(
+                &sessions,
+                data.path(),
+                generation,
+                &open,
+                &stopping,
+                vec![destination.clone()],
+                failure.clone(),
+                policy.clone(),
+                |request| {
+                    assert_eq!(&request.account.id, destination);
+                    assert_eq!(request.conversation, Some("terminal-thread"));
+                    Ok(Box::new(FixtureAgent {
+                        directory: request.checkout.unwrap().path.to_owned(),
+                        guard: None,
+                        stopped: false,
+                    }))
+                },
+            )
+            .map_err(|(error, _)| error)?;
+            assert_ne!(next_instance, instance);
+            assert_eq!(rotated.session_id, chat);
+            assert_eq!(&rotated.profile_id, destination);
+            assert_eq!(rotated_worktree, worktree);
+            let binding = saved
+                .projects
+                .get_mut(&project.id)
+                .unwrap()
+                .chat_mut(&chat)
+                .unwrap();
+            binding.account = destination.clone();
+            binding.host_instance = Some(next_instance);
+            saved.save(data.path())?;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let home = if destination == &reserve.id {
+                    &reserve.home
+                } else {
+                    break;
+                };
+                if crate::account_rotation::reserve_profile(home).is_ok() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "commit must release the reserve lock"
+                );
+                thread::sleep(Duration::from_millis(25));
+            }
+            open.account = destination.clone();
+            open.expected_instance = Some(next_instance);
+            instance = next_instance;
         }
         let binding = saved
             .projects
@@ -642,6 +994,7 @@ mod tests {
                     Ok(Box::new(FixtureAgent {
                         directory: request.checkout.unwrap().path.to_owned(),
                         guard: None,
+                        stopped: false,
                     }))
                 },
             )
