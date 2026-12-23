@@ -652,6 +652,8 @@ updateDownloadFailed = アップデートのダウンロードまたは検証に
 updateInstallFailed = アップデートをインストールできませんでした。診断ログを確認してください。
 updateInstalled = Angelos を更新しました。
 updateLocalSessions = ローカル端末とエージェントセッションが終了します。今すぐインストールして再起動しますか？
+updateStopAndInstall = ローカルセッションを終了してインストール
+updatePostpone = 後で
 
 projectChatPrivateWorktree = 専用ワークツリー
 projectChatMoveWorktree = チャットをワークツリーに移動

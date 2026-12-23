@@ -667,6 +667,8 @@ updateDownloadFailed = Не удалось скачать или провери�
 updateInstallFailed = Не удалось установить обновление. Подробности в журнале диагностики.
 updateInstalled = Angelos обновлён.
 updateLocalSessions = Локальные терминалы и сеансы агентов завершатся. Установить обновление и перезапустить приложение сейчас?
+updateStopAndInstall = Завершить локальные сеансы и установить
+updatePostpone = Отложить
 
 projectChatPrivateWorktree = Личное рабочее дерево
 projectChatMoveWorktree = Перенести чат в рабочее дерево

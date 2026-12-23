@@ -652,6 +652,8 @@ updateDownloadFailed = Pembaruan tidak dapat diunduh atau diverifikasi. Coba lag
 updateInstallFailed = Pembaruan tidak dapat diinstal. Lihat log diagnostik.
 updateInstalled = Angelos telah diperbarui.
 updateLocalSessions = Terminal lokal dan sesi agen akan dihentikan. Instal dan mulai ulang sekarang?
+updateStopAndInstall = Hentikan sesi lokal dan instal
+updatePostpone = Tunda
 
 projectChatPrivateWorktree = Worktree privat
 projectChatMoveWorktree = Pindahkan chat ke worktree

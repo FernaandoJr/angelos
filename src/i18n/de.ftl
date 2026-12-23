@@ -661,6 +661,8 @@ updateDownloadFailed = Das Update konnte nicht heruntergeladen oder geprüft wer
 updateInstallFailed = Das Update konnte nicht installiert werden. Details stehen im Diagnoseprotokoll.
 updateInstalled = Angelos wurde aktualisiert.
 updateLocalSessions = Lokale Terminals und Agentensitzungen werden beendet. Jetzt installieren und neu starten?
+updateStopAndInstall = Lokale Sitzungen beenden und installieren
+updatePostpone = Später installieren
 
 projectChatPrivateWorktree = Privater Worktree
 projectChatMoveWorktree = Chat in einen Worktree verschieben

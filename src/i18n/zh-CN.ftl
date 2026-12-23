@@ -652,6 +652,8 @@ updateDownloadFailed = 无法下载或验证更新。请重试。
 updateInstallFailed = 无法安装更新。详情请查看诊断日志。
 updateInstalled = Angelos 已更新。
 updateLocalSessions = 本地终端和代理会话将停止。立即安装并重启吗？
+updateStopAndInstall = 结束本地会话并安装
+updatePostpone = 稍后安装
 
 projectChatPrivateWorktree = 私有工作树
 projectChatMoveWorktree = 将聊天移至工作树

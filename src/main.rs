@@ -61,6 +61,7 @@ fn main() -> io::Result<()> {
         }
         Some("--update-version") => return io::stdout().write_all(updates::INSTALLED.as_bytes()),
         Some("--apply-update") => {
+            preview::init_child_data()?;
             args.next();
             let plan = args
                 .next()
@@ -235,9 +236,6 @@ fn run_desktop(
                 });
                 #[cfg(windows)]
                 tray::install(&workspace, window, cx, &title);
-                if preview::data().is_some() {
-                    return workspace;
-                }
                 let weak = workspace.downgrade();
                 window.on_next_frame(move |window, cx| {
                     if let Some(marker) = update_marker {

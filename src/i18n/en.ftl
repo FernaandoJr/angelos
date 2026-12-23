@@ -661,6 +661,8 @@ updateDownloadFailed = Could not download or verify the update. Try again.
 updateInstallFailed = Could not install the update. See the diagnostic log for details.
 updateInstalled = Angelos was updated.
 updateLocalSessions = Local terminals and agent sessions will stop. Install and restart now?
+updateStopAndInstall = Stop local sessions and install
+updatePostpone = Postpone
 
 projectChatPrivateWorktree = Private worktree
 projectChatMoveWorktree = Move chat to worktree

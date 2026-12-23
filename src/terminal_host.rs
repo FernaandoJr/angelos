@@ -236,6 +236,15 @@ impl HostTransport {
                     pending,
                 ) {
                     worker_exited.store(true, std::sync::atomic::Ordering::Release);
+                    crate::diagnostics::event(
+                        "terminal.host.connect_failed",
+                        serde_json::json!({
+                            "session": launch.id,
+                            "restore": launch.restore,
+                            "kind": format!("{:?}", error.kind()),
+                            "detail": error.to_string(),
+                        }),
+                    );
                     sink.input_failed(error.into());
                     sink.exited(gpui_terminal::ExitReport::new(None));
                 }

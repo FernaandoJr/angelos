@@ -661,6 +661,8 @@ updateDownloadFailed = Impossibile scaricare o verificare l’aggiornamento. Rip
 updateInstallFailed = Impossibile installare l’aggiornamento. Consulta il log diagnostico.
 updateInstalled = Angelos è stato aggiornato.
 updateLocalSessions = I terminali locali e le sessioni degli agenti verranno chiusi. Installare e riavviare ora?
+updateStopAndInstall = Chiudi le sessioni locali e installa
+updatePostpone = Rimanda
 
 projectChatPrivateWorktree = Worktree privata
 projectChatMoveWorktree = Sposta la chat nella worktree

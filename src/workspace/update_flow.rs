@@ -7,12 +7,11 @@ use crate::{
     updates::{self, UpdateCheck, UpdateCheckSource},
 };
 
-use super::Workspace;
+use super::{AgentState, Workspace};
 
 enum InstallHandoff {
     Ready(std::process::ChildStdin),
     Retry(updates::install::StagedUpdate, std::io::Error),
-    Failed(std::io::Error),
 }
 
 impl Workspace {
@@ -217,16 +216,23 @@ impl Workspace {
         let local_split = self.split_terminals.iter().any(|split| {
             split.hosted.is_none() && split.view.read(cx).terminal().exit_report().is_none()
         });
-        if !self.project_agents.is_empty() || local_shell || local_split {
+        let local_agent = self.project_agents.values().any(|state| match state {
+            AgentState::Starting { .. } => true,
+            AgentState::Ready { terminal, .. } => {
+                terminal.read(cx).terminal().exit_report().is_none()
+            }
+            AgentState::Failed(_) => false,
+        });
+        if local_agent || local_shell || local_split {
             let language = crate::i18n::Language::resolve(self.layout.language);
             let warning = crate::i18n::message!(language, "updateLocalSessions");
-            let install = crate::i18n::message!(language, "updateInstall");
-            let cancel = crate::i18n::message!(language, "cancel");
+            let install = crate::i18n::message!(language, "updateStopAndInstall");
+            let postpone = crate::i18n::message!(language, "updatePostpone");
             let answer = window.prompt(
                 PromptLevel::Warning,
                 &warning,
                 None,
-                &[install.as_str(), cancel.as_str()],
+                &[install.as_str(), postpone.as_str()],
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
@@ -260,14 +266,15 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    if let Err(error) =
-                        crate::terminal_host::verify_sessions(&hosted).and_then(|()| writes.flush())
-                    {
-                        return InstallHandoff::Retry(staged, error);
-                    }
-                    match staged.start(args) {
-                        Ok(gate) => InstallHandoff::Ready(gate),
-                        Err(error) => InstallHandoff::Failed(error),
+                    let gate = crate::terminal_host::verify_sessions(&hosted)
+                        .and_then(|()| writes.flush())
+                        .and_then(|()| staged.start(args));
+                    match gate {
+                        Ok(gate) => {
+                            staged.handoff();
+                            InstallHandoff::Ready(gate)
+                        }
+                        Err(error) => InstallHandoff::Retry(staged, error),
                     }
                 })
                 .await;
@@ -280,7 +287,6 @@ impl Workspace {
                         this.update_transfer = updates::Transfer::Ready(staged);
                         Err(error)
                     }
-                    InstallHandoff::Failed(error) => Err(error),
                 };
                 match result {
                     Ok(()) => cx.quit(),
