@@ -787,5 +787,12 @@ terminalCursorText = Texto sob o cursor
 
 addLocalFolder = Adicionar pasta local
 selectProjectFolder = Selecionar pasta do projeto
+terminalHostConnecting = Conectando ao host de terminais…
+terminalHostConnected = Terminal em segundo plano
+terminalHostReconnecting = Reconectando terminal…
+terminalHostRestored = Terminal restaurado
+terminalHostUnavailable = Host de terminais indisponível
+terminalHostExited = Terminal encerrado
+retryTerminalConnection = Tentar reconectar o terminal
 stopBackgroundTerminals = Encerrar terminais em segundo plano
 confirmStopBackgroundTerminals = Os comandos em execução nesses terminais serão interrompidos.

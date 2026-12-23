@@ -8,6 +8,11 @@ enum ZoomSurface {
     Terminal,
 }
 
+enum HostedPane {
+    Main(usize),
+    Split(usize),
+}
+
 fn adjusted_zoom(current: u16, step: i8) -> u16 {
     if step == 0 {
         100
@@ -118,25 +123,102 @@ impl Workspace {
         if let Ok(view) = &view
             && hosted.is_some()
         {
-            cx.subscribe(view, move |this, _, event: &TerminalEvent, cx| {
-                if let TerminalEvent::TransportFailed(error) = event
-                    && this
-                        .terminals
-                        .iter()
-                        .any(|(terminal, _, _)| *terminal == id)
-                {
-                    this.error = Some(UiError::with_arg(
-                        "terminalOpenFailed",
-                        "detail",
-                        error.to_string(),
-                    ));
-                    cx.notify();
-                }
-            })
-            .detach();
+            Self::observe_host_connection(view, cx);
         }
         self.terminals.push((id, name, view));
         self.tabs.push(Tab::Terminal(id));
+    }
+
+    pub(crate) fn retry_hosted_terminal(
+        &mut self,
+        view: &Entity<Terminal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui_terminal::ConnectionState;
+
+        if self.installing_update()
+            || view.read(cx).terminal().connection_state() != Some(ConnectionState::Unavailable)
+        {
+            return;
+        }
+        let matches = |terminal: &Entity<Terminal>| terminal.entity_id() == view.entity_id();
+        let target = if let Some(index) = self
+            .terminals
+            .iter()
+            .position(|row| row.2.as_ref().is_ok_and(matches))
+        {
+            let id = self.terminals[index].0;
+            let location = self.terminal_checkout_guards.get(&id).map_or_else(
+                || {
+                    self.project_sessions
+                        .as_ref()?
+                        .standalone
+                        .iter()
+                        .find_map(|saved| (saved.id == id).then(|| (None, saved.directory.clone())))
+                },
+                |checkout| Some((Some(checkout.project), checkout.directory.clone())),
+            );
+            location.map(|(project, directory)| (HostedPane::Main(index), project, id, directory))
+        } else if let Some(index) = self
+            .split_terminals
+            .iter()
+            .position(|split| matches(&split.view))
+        {
+            let split = &self.split_terminals[index];
+            let owner = split.owner.clone();
+            split.hosted.and_then(|(project, id)| {
+                let directory = self.saved_split(&owner)?.as_ref()?.directory.clone();
+                Some((HostedPane::Split(index), project, id, directory))
+            })
+        } else {
+            None
+        };
+        let Some((pane, project, id, directory)) = target else {
+            return;
+        };
+        let command = self
+            .shell_command()
+            .1
+            .cwd(crate::platform::terminal_directory(&directory));
+        let replacement = terminal(
+            Some(crate::terminal_host::Launch {
+                project,
+                id,
+                restore: true,
+            }),
+            command,
+            self.terminal_view_style(cx),
+            None,
+            cx,
+        );
+        let replacement = match replacement {
+            Ok(replacement) => replacement,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        Self::observe_host_connection(&replacement, cx);
+        match pane {
+            HostedPane::Main(index) => self.terminals[index].2 = Ok(replacement.clone()),
+            HostedPane::Split(index) => self.split_terminals[index].view = replacement.clone(),
+        }
+        if self.terminal_find_target.as_ref().is_some_and(matches) {
+            self.terminal_find_target = None;
+        }
+        replacement.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn observe_host_connection(view: &Entity<Terminal>, cx: &mut Context<Self>) {
+        cx.subscribe(view, |_, _, event: &TerminalEvent, cx| {
+            if matches!(event, TerminalEvent::ConnectionChanged(_)) {
+                cx.notify();
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn open_split_terminal(
@@ -256,6 +338,9 @@ impl Workspace {
             None,
             cx,
         )?;
+        if hosted.is_some() {
+            Self::observe_host_connection(&view, cx);
+        }
         self.split_terminals.push(TerminalSplit {
             owner: tab,
             view: view.clone(),

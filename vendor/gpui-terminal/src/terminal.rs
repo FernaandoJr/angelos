@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 
 use crate::consts::DEFAULT_GRID_SIZE;
 use crate::sink::{ExitHook, OutputHook};
-use crate::{ExitReport, Grid, GridSize, Result, TerminalEvent, TerminalSink, Transport};
+use crate::{ConnectionState, ExitReport, Grid, GridSize, Result, TerminalEvent, TerminalSink, Transport};
 
 /// Configures a [`Terminal`] before its transport starts producing output.
 pub struct TerminalBuilder {
@@ -134,6 +134,10 @@ impl<T: Transport> Terminal<T> {
 
     pub fn exit_report(&self) -> Option<ExitReport> {
         self.sink.exit_report()
+    }
+
+    pub fn connection_state(&self) -> Option<ConnectionState> {
+        self.sink.connection_state()
     }
 
     pub(crate) fn with_grid_mut<R>(&self, change: impl FnOnce(&mut Grid) -> R) -> R {

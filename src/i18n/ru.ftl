@@ -793,5 +793,12 @@ terminalCursorText = Текст под курсором
 
 addLocalFolder = Добавить локальную папку
 selectProjectFolder = Выбрать папку проекта
+terminalHostConnecting = Подключение к хосту терминалов…
+terminalHostConnected = Фоновый терминал
+terminalHostReconnecting = Повторное подключение терминала…
+terminalHostRestored = Терминал восстановлен
+terminalHostUnavailable = Хост терминалов недоступен
+terminalHostExited = Терминал завершён
+retryTerminalConnection = Повторить подключение терминала
 stopBackgroundTerminals = Остановить фоновые терминалы
 confirmStopBackgroundTerminals = Выполняющиеся в этих терминалах команды завершатся.

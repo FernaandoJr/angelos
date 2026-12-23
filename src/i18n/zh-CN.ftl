@@ -778,5 +778,12 @@ terminalCursorText = 光标下的文本
 
 addLocalFolder = 添加本地文件夹
 selectProjectFolder = 选择项目文件夹
+terminalHostConnecting = 正在连接终端宿主…
+terminalHostConnected = 后台终端
+terminalHostReconnecting = 正在重新连接终端…
+terminalHostRestored = 终端已恢复
+terminalHostUnavailable = 终端宿主不可用
+terminalHostExited = 终端已退出
+retryTerminalConnection = 重试连接终端
 stopBackgroundTerminals = 停止后台终端
 confirmStopBackgroundTerminals = 这些终端中正在运行的命令将停止。

@@ -787,5 +787,12 @@ terminalCursorText = Text unter dem Cursor
 
 addLocalFolder = Lokalen Ordner hinzufügen
 selectProjectFolder = Projektordner auswählen
+terminalHostConnecting = Verbindung zum Terminal-Host wird hergestellt…
+terminalHostConnected = Hintergrundterminal
+terminalHostReconnecting = Terminal wird erneut verbunden…
+terminalHostRestored = Terminal wiederhergestellt
+terminalHostUnavailable = Terminal-Host nicht verfügbar
+terminalHostExited = Terminal beendet
+retryTerminalConnection = Terminal erneut verbinden
 stopBackgroundTerminals = Hintergrundterminals beenden
 confirmStopBackgroundTerminals = Laufende Befehle in Hintergrundterminals werden beendet.

@@ -18,7 +18,8 @@ use std::{
 };
 
 use gpui_terminal::{
-    GridSize, PtyCommand, PtyTransport, Terminal, TerminalBuilder, TerminalSink, Transport,
+    ConnectionState, GridSize, PtyCommand, PtyTransport, Terminal, TerminalBuilder, TerminalSink,
+    Transport,
 };
 use interprocess::TryClone;
 use interprocess::local_socket::traits::{ListenerExt as _, Stream as _};
@@ -224,6 +225,11 @@ impl HostTransport {
         let worker_exited = Arc::clone(&exited);
         let worker_closing = Arc::clone(&closing);
         let (requests, pending) = mpsc::sync_channel(32);
+        sink.set_connection_state(if launch.restore {
+            ConnectionState::Reconnecting
+        } else {
+            ConnectionState::Connecting
+        });
         thread::Builder::new()
             .name("angelos-terminal-host-input".into())
             .spawn(move || {
@@ -236,6 +242,7 @@ impl HostTransport {
                     pending,
                 ) {
                     worker_exited.store(true, std::sync::atomic::Ordering::Release);
+                    sink.set_connection_state(ConnectionState::Unavailable);
                     crate::diagnostics::event(
                         "terminal.host.connect_failed",
                         serde_json::json!({
@@ -327,7 +334,7 @@ impl HostTransport {
                 _ => return Err(io::Error::other("terminal host rejected session creation")),
             }
         }
-        connection.run(&endpoint, launch.id, sink, exited, closing, &pending)
+        connection.run(&endpoint, launch, sink, exited, closing, &pending)
     }
 }
 
@@ -335,21 +342,29 @@ impl HostConnection {
     fn run(
         mut self,
         endpoint: &HostEndpoint,
-        session_id: SessionId,
+        launch: Launch,
         sink: &TerminalSink,
         exited: &AtomicBool,
         closing: &AtomicBool,
         pending: &mpsc::Receiver<Request>,
     ) -> io::Result<()> {
+        let session_id = launch.id;
         let mut request = Request::AttachSession { session_id };
+        let mut restoring = launch.restore;
         loop {
             let attachment = self.attach(endpoint, request)?;
             let instance = attachment.instance;
+            sink.set_connection_state(if restoring {
+                ConnectionState::Restored
+            } else {
+                ConnectionState::Connected
+            });
             let outcome = self.forward(endpoint, session_id, sink, closing, pending, attachment)?;
             match outcome {
                 AttachmentEnd::Detached => return Ok(()),
                 AttachmentEnd::Exited(code) => {
                     exited.store(true, Ordering::Release);
+                    sink.set_connection_state(ConnectionState::Exited);
                     sink.exited(gpui_terminal::ExitReport::new(code));
                     return Ok(());
                 }
@@ -358,6 +373,8 @@ impl HostConnection {
                     error,
                 } => {
                     let instance = instance.ok_or(error)?;
+                    sink.set_connection_state(ConnectionState::Reconnecting);
+                    restoring = true;
                     // Reuse the original endpoint. A new host or PTY must not receive queued input.
                     self = Self::open(endpoint)?;
                     request = Request::ResumeSession {

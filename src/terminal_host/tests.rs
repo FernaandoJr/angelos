@@ -202,7 +202,11 @@ fn terminal_client_recovers_a_live_output_gap_without_replaying_applied_bytes() 
         .connect(|sink| {
             HostConnection::open(&endpoint)?.run(
                 &endpoint,
-                id,
+                Launch {
+                    id,
+                    project: None,
+                    restore: false,
+                },
                 &sink,
                 &exited,
                 &AtomicBool::new(false),
@@ -223,6 +227,7 @@ fn terminal_client_recovers_a_live_output_gap_without_replaying_applied_bytes() 
     assert_eq!(*output.lock().map_err(lock_error)?, b"one two three");
     assert_eq!(terminal.exit_report().and_then(|exit| exit.code), Some(42));
     assert!(exited.load(Ordering::Acquire));
+    assert_eq!(terminal.connection_state(), Some(ConnectionState::Exited));
     Ok(())
 }
 

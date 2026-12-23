@@ -787,5 +787,12 @@ terminalCursorText = Text under cursor
 
 addLocalFolder = Add local folder
 selectProjectFolder = Select project folder
+terminalHostConnecting = Connecting to terminal host…
+terminalHostConnected = Background terminal
+terminalHostReconnecting = Reconnecting terminal…
+terminalHostRestored = Terminal restored
+terminalHostUnavailable = Terminal host unavailable
+terminalHostExited = Terminal exited
+retryTerminalConnection = Retry terminal connection
 stopBackgroundTerminals = Stop background terminals
 confirmStopBackgroundTerminals = Running commands in background terminals will end.

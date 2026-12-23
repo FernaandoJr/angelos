@@ -778,5 +778,12 @@ terminalCursorText = Teks di bawah kursor
 
 addLocalFolder = Tambahkan folder lokal
 selectProjectFolder = Pilih folder proyek
+terminalHostConnecting = Menghubungkan ke host terminal…
+terminalHostConnected = Terminal latar belakang
+terminalHostReconnecting = Menghubungkan ulang terminal…
+terminalHostRestored = Terminal dipulihkan
+terminalHostUnavailable = Host terminal tidak tersedia
+terminalHostExited = Terminal telah berhenti
+retryTerminalConnection = Coba sambungkan ulang terminal
 stopBackgroundTerminals = Hentikan terminal latar belakang
 confirmStopBackgroundTerminals = Perintah yang berjalan di terminal tersebut akan dihentikan.

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::{ExitReport, Grid, GridSize};
+use crate::{ConnectionState, ExitReport, Grid, GridSize};
 
 /// Sees every chunk of output before the grid parses it. Runs on the
 /// transport's reader thread, so it must not block.
@@ -26,6 +26,7 @@ struct Shared {
     on_output: Option<OutputHook>,
     on_exit:   Option<ExitHook>,
     exit:      Mutex<Option<ExitReport>>,
+    connection: Mutex<Option<ConnectionState>>,
     input_error: Mutex<Option<Arc<crate::Error>>>,
     parse_output: bool,
     /// Bounded to one: a wake already queued covers every report after it,
@@ -41,6 +42,7 @@ impl TerminalSink {
                                          on_output,
                                          on_exit,
                                          exit: Mutex::new(None),
+                                         connection: Mutex::new(None),
                                          input_error: Mutex::new(None),
                                          parse_output,
                                          wake }), }
@@ -87,6 +89,16 @@ impl TerminalSink {
 
     pub(crate) fn exit_report(&self) -> Option<ExitReport> {
         *self.shared.exit.lock()
+    }
+
+    /// Reports a connection transition to the view independently of terminal output.
+    pub fn set_connection_state(&self, state: ConnectionState) {
+        *self.shared.connection.lock() = Some(state);
+        self.wake();
+    }
+
+    pub(crate) fn connection_state(&self) -> Option<ConnectionState> {
+        *self.shared.connection.lock()
     }
 
     /// Reports an asynchronous transport failure to the terminal view.

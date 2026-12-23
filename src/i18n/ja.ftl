@@ -778,5 +778,12 @@ terminalCursorText = カーソル下のテキスト
 
 addLocalFolder = ローカルフォルダーを追加
 selectProjectFolder = プロジェクトフォルダーを選択
+terminalHostConnecting = 端末ホストに接続中…
+terminalHostConnected = バックグラウンド端末
+terminalHostReconnecting = 端末に再接続中…
+terminalHostRestored = 端末を復元しました
+terminalHostUnavailable = 端末ホストを利用できません
+terminalHostExited = 端末は終了しました
+retryTerminalConnection = 端末への再接続を試す
 stopBackgroundTerminals = バックグラウンド端末を終了
 confirmStopBackgroundTerminals = これらの端末で実行中のコマンドが終了します。
