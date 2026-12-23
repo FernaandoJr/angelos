@@ -137,8 +137,16 @@ impl Workspace {
                 }
                 let failure = live.take_quota_failure().or_else(|| live.quota_witness())?;
                 // The first completed turn can make a previously unsaved thread eligible.
-                let attempt = (account, limits.observed_at, failure.completed_turn);
-                if self.rotation_attempts.get(&chat) == Some(&attempt) {
+                let attempt = crate::account_rotation::RotationAttempt {
+                    account,
+                    observation: Some(limits.observed_at),
+                    completed_turn: failure.completed_turn,
+                };
+                if self
+                    .rotation_attempts
+                    .get(&chat)
+                    .is_some_and(|previous| previous.blocks(&attempt))
+                {
                     return Some("already_evaluated");
                 }
                 self.rotation_attempts.insert(chat, attempt);

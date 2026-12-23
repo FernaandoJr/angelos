@@ -170,6 +170,40 @@ mod tests {
     }
 
     #[test]
+    fn failed_rotation_commit_does_not_replace_the_saved_source_route() -> io::Result<()> {
+        let data = tempfile::tempdir()?;
+        let project = uuid::Uuid::new_v4();
+        let worktree = uuid::Uuid::new_v4();
+        let mut source = ProjectSessions::default();
+        let session = source.projects.entry(project).or_default();
+        let chat = session.new_chat("source".into(), Some(worktree));
+        session.chat_mut(&chat).unwrap().thread = Some("saved-thread".into());
+        source.save(data.path())?;
+        let mut rotating = source.clone();
+        rotating
+            .projects
+            .get_mut(&project)
+            .unwrap()
+            .chat_mut(&chat)
+            .unwrap()
+            .account = "reserve".into();
+        let queue = SaveQueue::default();
+        queue.stage(source);
+        assert!(
+            queue
+                .commit(&rotating, |_| Err(io::ErrorKind::PermissionDenied.into()))
+                .is_err()
+        );
+        queue.flush(|sessions| sessions.save(data.path()))?;
+        let saved = ProjectSessions::load(data.path())?;
+        let binding = &saved.projects[&project].chats()[&chat];
+        assert_eq!(binding.account, "source");
+        assert_eq!(binding.thread.as_deref(), Some("saved-thread"));
+        assert_eq!(binding.worktree, Some(worktree));
+        Ok(())
+    }
+
+    #[test]
     fn failed_navigation_flush_leaves_the_newest_snapshot_pending() -> io::Result<()> {
         let queue = SaveQueue::default();
         queue.stage(1);

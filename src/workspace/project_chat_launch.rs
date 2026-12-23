@@ -1,5 +1,12 @@
 use super::*;
 
+fn rotation_stage(stage: &str, error: &io::Error) {
+    diagnostics::event(
+        "codex.account_handoff.failed",
+        json!({"stage": stage, "error_kind": format!("{:?}", error.kind())}),
+    );
+}
+
 impl Workspace {
     fn available_codex_profile(&self, id: &AccountId) -> Option<&Account> {
         self.agent(id).filter(|account| {
@@ -124,6 +131,7 @@ struct PreparedFallback {
     account: AccountId,
     thread: String,
     continuation: Option<live::AccountContinuation>,
+    _reservation: std::fs::File,
 }
 
 struct ChatPreparation {
@@ -189,30 +197,44 @@ impl ChatPreparation {
                     let mut last_error =
                         io::Error::other(UiError::message("projectChatFallbackUnavailable"));
                     for account in accounts {
+                        let reservation =
+                            match crate::account_rotation::reserve_profile(&account.home) {
+                                Ok(reservation) => reservation,
+                                Err(error) => {
+                                    last_error = error;
+                                    continue;
+                                }
+                            };
                         match source.prepare_account_fallback(
                             &account.home,
                             &failure,
                             policy.as_ref(),
                         ) {
                             Ok(handoff) => {
-                                destination = Some((account, handoff));
+                                destination = Some((account, handoff, reservation));
                                 break;
                             }
                             Err(error) if !source.account_fallback_stopped() => last_error = error,
                             Err(error) => return Err(error),
                         }
                     }
-                    let (account, handoff) = destination.ok_or(last_error)?;
+                    let (account, handoff, reservation) = destination.ok_or_else(|| {
+                        rotation_stage("preflight", &last_error);
+                        last_error
+                    })?;
                     drop(previous_live.take());
-                    let live = start_agent(&account, Some(&failure.thread), checkout, permissions)?;
-                    let continuation =
-                        live.confirm_account_fallback(&handoff.identity, handoff.unfinished)?;
+                    let live = start_agent(&account, Some(&failure.thread), checkout, permissions)
+                        .inspect_err(|error| rotation_stage("destination_start", error))?;
+                    let continuation = live
+                        .confirm_account_fallback(&handoff.identity, handoff.unfinished)
+                        .inspect_err(|error| rotation_stage("destination_confirmation", error))?;
                     (
                         live,
                         Some(PreparedFallback {
                             account: account.id,
                             thread: failure.thread,
                             continuation,
+                            _reservation: reservation,
                         }),
                     )
                 }
@@ -351,6 +373,14 @@ impl Workspace {
                     return;
                 }
 
+                if result
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == io::ErrorKind::AlreadyExists)
+                    && let Some(attempt) = this.rotation_attempts.get_mut(&chat)
+                {
+                    // A fresh quota snapshot cannot resolve a saved history conflict.
+                    attempt.observation = None;
+                }
                 let result = match (result, recoverable, previous_view) {
                     (
                         Err(error),
@@ -406,6 +436,10 @@ impl Workspace {
 
                 match (state, failure_key) {
                     (Err(error), Some(key)) => {
+                        if is_fallback && let Some(attempt) = this.rotation_attempts.get_mut(&chat)
+                        {
+                            attempt.observation = None;
+                        }
                         this.project_agents.remove(&chat);
                         this.error = Some(UiError::context(key, error));
                         if this.tabs.contains(&tab) {
@@ -464,6 +498,12 @@ impl Workspace {
             if saved {
                 Ok(terminal)
             } else {
+                if fallback.is_some() {
+                    diagnostics::event(
+                        "codex.account_handoff.failed",
+                        json!({"stage":"binding_persistence"}),
+                    );
+                }
                 Err(self
                     .error
                     .clone()

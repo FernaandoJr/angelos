@@ -28,3 +28,11 @@ Call `get_usage` with `refresh: true` for fresh readings and per-chat outcomes s
 as `below_threshold`, `waiting_for_turn`, `switch_started`, or `no_eligible_account`.
 The desktop acknowledges the start before saving the destination binding.
 Set `refresh: false` for the cache-only report.
+
+## Recovery criteria
+
+A destination requires usable quota. The five-hour reading determines when
+to switch and how to rank eligible reserves. A known active weekly exhaustion
+can exclude a destination. A successful switch keeps the same chat, native
+thread, and checkout. Continuation acceptance and completion of the user's
+task are separate outcomes.

@@ -323,6 +323,22 @@ pub(crate) fn reserve_meets_policy(
 }
 
 #[test]
+fn live_reserve_check_applies_the_same_weekly_exhaustion_rule_as_ranking() -> io::Result<()> {
+    use serde_json::json;
+
+    let snapshot = |weekly_reset| {
+        json!({"rateLimitsByLimitId": {"codex": {
+            "primary": {"usedPercent": 10, "windowDurationMins": 300, "resetsAt": 300},
+            "secondary": {"usedPercent": 100, "windowDurationMins": 10080, "resetsAt": weekly_reset}
+        }}})
+    };
+    let policy = crate::account_rotation::Policy::default();
+    assert!(!reserve_meets_policy(&snapshot(201), 200, Some(&policy))?);
+    assert!(reserve_meets_policy(&snapshot(200), 200, Some(&policy))?);
+    Ok(())
+}
+
+#[test]
 fn reserve_requires_a_nonexpired_window_with_remaining_quota() -> io::Result<()> {
     use serde_json::json;
 

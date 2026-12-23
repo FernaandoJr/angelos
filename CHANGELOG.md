@@ -2,7 +2,48 @@
 
 ## Unreleased
 
+## v0.14.4
+
+Angelos 0.14.4 fixes repeated Codex account switches and makes recovery more reliable.
+
+### Fixed
+
+- Update an older copy of the same Codex conversation when rotating back to a previous profile. Preserve divergent histories and keep the original session open.
+- Skip reserve accounts with an exhausted weekly allowance. The five-hour window still determines when to switch and how to rank available reserves.
+- Serialize competing handoffs to the same reserve. Restore the source chat after a failed switch without retrying on each quota refresh.
+- Check saved turn history when a continuation reply is lost. Preserve the chat, thread, and worktree and avoid sending a duplicate continuation.
+
+### Downloads
+
+- Windows x64 installer and portable ZIP.
+- Linux x64 tarball.
+- SHA-256 checksums for all three packages.
+
+### Contributors
+
+- Safe return to a previously used account by @FernaandoJr in [#56](https://github.com/FernaandoJr/angelos/pull/56).
+- Reserve eligibility, handoff recovery, and continuation checks by @FernaandoJr in [#57](https://github.com/FernaandoJr/angelos/pull/57).
+
+## v0.14.3
+
+### Improved
+
+- Speed up CI and release packaging with Rust build caching and without duplicate release tests.
+
+### Contributors
+
+- Rust build caching and release workflow improvements by @FernaandoJr in [#53](https://github.com/FernaandoJr/angelos/pull/53).
+
+## v0.14.2
+
+### Added
+
 - Add any local folder as a project. Open chats and terminals in the selected directory and show source control only when Git is available.
+
+### Contributors
+
+- Local folder projects by @FernaandoJr in [#51](https://github.com/FernaandoJr/angelos/pull/51).
+
 
 ## v0.14.1
 
