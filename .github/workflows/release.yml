@@ -74,6 +74,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: angelos-windows-x64
@@ -88,7 +91,15 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           version=${RELEASE_TAG#v}
+          notes="$RUNNER_TEMP/angelos-release-notes.md"
+          awk -v heading="## $RELEASE_TAG" '
+            $0 == heading { found = 1; next }
+            found && /^## / { exit }
+            found && (content || NF) { print; content = 1 }
+            END { if (!content) exit 1 }
+          ' CHANGELOG.md > "$notes" || { echo "Missing changelog entry for $RELEASE_TAG" >&2; exit 1; }
           mkdir release
           cd release
           assets=("Angelos-$version-Setup.exe" "Angelos-$version-Windows-x64.zip" "Angelos-$version-Linux-x64.tar.gz")
@@ -98,4 +109,5 @@ jobs:
             cp -- "${matches[0]}" "$asset"
           done
           sha256sum -- "${assets[@]}" > SHA256SUMS.txt
-          gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes "${assets[@]}" SHA256SUMS.txt
+          gh release create "$RELEASE_TAG" --verify-tag --draft --title "$RELEASE_TAG" \
+            --notes-file "$notes" "${assets[@]}" SHA256SUMS.txt
