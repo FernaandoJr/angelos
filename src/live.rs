@@ -228,6 +228,7 @@ struct RelayState {
     quota_fallback: QuotaFallback,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 pub(crate) struct QuotaFailure {
     pub(crate) thread: String,
     pub(crate) completed_turn: u64,
@@ -259,6 +260,10 @@ impl LiveSession {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take()
+    }
+
+    pub(crate) fn current_quota_failure(&self) -> Option<QuotaFailure> {
+        self.relay_state.quota_fallback.failure.lock().ok()?.clone()
     }
 
     pub(crate) fn quota_witness(&self) -> Option<QuotaFailure> {

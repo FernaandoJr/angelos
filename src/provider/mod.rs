@@ -261,6 +261,10 @@ pub trait AgentRuntime: Send {
         None
     }
 
+    fn current_quota_failure(&self) -> Option<crate::live::QuotaFailure> {
+        None
+    }
+
     fn quota_witness(&self) -> Option<crate::live::QuotaFailure> {
         None
     }
