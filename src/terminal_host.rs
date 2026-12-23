@@ -78,6 +78,10 @@ pub(crate) enum Request {
         command: CommandSpec,
     },
     OpenAgent(agent::OpenAgent),
+    ReattachAgent {
+        agent: agent::OpenAgent,
+        instance: Uuid,
+    },
     AgentStatus {
         session_id: SessionId,
     },
@@ -929,17 +933,29 @@ fn handle_request(
                 .try_send(Event::SessionCreated { descriptor })
                 .map_err(channel_error)
         }
-        Request::OpenAgent(open) => {
-            *verified_agent = None;
-            let (descriptor, worktree, instance) =
-                agent::open_session(sessions, data, generation, &open, stopping)?;
-            *verified_agent = Some((open.chat, instance));
-            events
-                .try_send(Event::AgentOpened {
-                    descriptor,
-                    worktree,
-                })
-                .map_err(channel_error)
+        Request::OpenAgent(open) => agent::authorize_session(
+            sessions,
+            data,
+            generation,
+            &open,
+            stopping,
+            verified_agent,
+            events,
+        ),
+        Request::ReattachAgent {
+            agent: mut open,
+            instance,
+        } => {
+            open.expected_instance = Some(instance);
+            agent::authorize_session(
+                sessions,
+                data,
+                generation,
+                &open,
+                stopping,
+                verified_agent,
+                events,
+            )
         }
         Request::AgentStatus { session_id } => {
             let table = sessions.lock().map_err(lock_error)?;

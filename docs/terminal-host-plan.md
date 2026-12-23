@@ -251,6 +251,14 @@ sessions, the desktop asks for confirmation. A saved hosted terminal attaches
 to an existing session. Its restoration path does not launch a replacement if
 the host no longer has the session.
 
+On the first launch after updating from a version that owned its PTYs in the
+desktop process, the old PTYs have already ended with that process. A saved
+project terminal with no `terminal_hosted` flag opens a fresh shell in its
+saved checkout and registers it with the host. The desktop retains its tab ID
+for navigation. Subsequent launches request attachment to the registered shell.
+The update confirmation lists the interruption before restarting when the
+running desktop knows it still owns local sessions.
+
 ## Provider ownership audit
 
 The desktop currently creates the full provider runtime in

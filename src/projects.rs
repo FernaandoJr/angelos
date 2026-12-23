@@ -9,7 +9,9 @@ pub(crate) use catalog::{
     register_folder, update_preferences,
 };
 #[cfg(test)]
-pub(crate) use catalog::{clone_project_in, hide_in, register_in, update_preferences_in};
+pub(crate) use catalog::{
+    clone_project_in, hide_in, register_folder_in, register_in, update_preferences_in,
+};
 
 use std::{
     collections::HashMap,

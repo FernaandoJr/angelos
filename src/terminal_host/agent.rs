@@ -17,6 +17,9 @@ pub(crate) struct OpenAgent {
     pub(crate) permissions: AgentPermissionMode,
     pub(crate) rows: u16,
     pub(crate) columns: u16,
+    /// A reconnect must use the original runtime. A regular open may start one.
+    #[serde(skip)]
+    pub(super) expected_instance: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -71,16 +74,27 @@ fn project_and_account(data: &Path, open: &OpenAgent) -> io::Result<(Project, Ac
     Ok((project.with_defaults(&defaults), account))
 }
 
-pub(super) fn open_session(
+pub(super) fn authorize_session(
     sessions: &Sessions,
     data: &Path,
     generation: Uuid,
     open: &OpenAgent,
     stopping: &AtomicU8,
-) -> io::Result<(SessionDescriptor, Option<Uuid>, Uuid)> {
-    open_session_with(sessions, data, generation, open, stopping, |request| {
-        provider::registry().start_session(request)
-    })
+    verified: &mut Option<(Uuid, Uuid)>,
+    events: &mpsc::SyncSender<Event>,
+) -> io::Result<()> {
+    *verified = None;
+    let (descriptor, worktree, instance) =
+        open_session_with(sessions, data, generation, open, stopping, |request| {
+            provider::registry().start_session(request)
+        })?;
+    *verified = Some((open.chat, instance));
+    events
+        .try_send(Event::AgentOpened {
+            descriptor,
+            worktree,
+        })
+        .map_err(channel_error)
 }
 
 fn open_session_with(
@@ -115,6 +129,9 @@ fn open_session_with(
                     || session.descriptor.profile_id != open.account
                     || (hosted.worktree != open.worktree
                         && !(open.worktree.is_none() && hosted.worktree == Some(open.chat)))
+                    || open
+                        .expected_instance
+                        .is_some_and(|expected| expected != session.instance)
                 {
                     return Err(identity_changed());
                 }
@@ -146,6 +163,12 @@ fn open_session_with(
         checkout.validate()?;
         saved_binding(data, open)?;
         return Ok((descriptor, worktree, instance));
+    }
+    if open.expected_instance.is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the original agent runtime is unavailable",
+        ));
     }
     let guard = project.session_guard(data)?;
     let worktree = match open.worktree {
@@ -299,6 +322,7 @@ mod tests {
             permissions: AgentPermissionMode::Ask,
             rows: 24,
             columns: 100,
+            expected_instance: None,
         };
         let (descriptor, worktree, instance) = open_session_with(
             &sessions,
@@ -320,6 +344,7 @@ mod tests {
             .terminal
             .process_id();
         assert!(pid.is_some());
+        open.expected_instance = Some(instance);
         let (reattached, _, reattached_instance) =
             open_session_with(&sessions, data.path(), generation, &open, &stopping, |_| {
                 Err(io::Error::other("reattach must reuse the provider runtime"))
@@ -334,6 +359,7 @@ mod tests {
         };
         let mut verified = None;
         let attach = Request::AttachSession { session_id: chat };
+        let observe = Request::AgentStatus { session_id: chat };
         assert!(
             handle_request(
                 attach.clone(),
@@ -347,7 +373,10 @@ mod tests {
             .is_err()
         );
         handle_request(
-            Request::OpenAgent(open.clone()),
+            Request::ReattachAgent {
+                agent: open.clone(),
+                instance,
+            },
             generation,
             &client,
             &sessions,
@@ -356,6 +385,23 @@ mod tests {
             &mut verified,
         )?;
         assert!(matches!(replies.try_recv(), Ok(Event::AgentOpened { .. })));
+        handle_request(
+            observe,
+            generation,
+            &client,
+            &sessions,
+            data.path(),
+            &stopping,
+            &mut verified,
+        )?;
+        assert!(matches!(
+            replies.try_recv(),
+            Ok(Event::AgentStatus(AgentStatus {
+                turn: TurnStatus::Working,
+                thread: Some(thread),
+                ..
+            })) if thread == "terminal-thread"
+        ));
         handle_request(
             attach,
             generation,
@@ -392,6 +438,130 @@ mod tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
         let removed = sessions.lock().map_err(lock_error)?.remove(&chat);
         drop(removed);
+        let result =
+            open_session_with(&sessions, data.path(), generation, &open, &stopping, |_| {
+                Err(io::Error::other(
+                    "a stale reconnect must not launch a provider",
+                ))
+            });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+        Ok(())
+    }
+
+    #[test]
+    fn hosted_agent_connections_cannot_attach_to_another_profile_or_project() -> io::Result<()> {
+        let data = tempfile::tempdir()?;
+        let mut saved = ProjectSessions::default();
+        let mut fixture = |name| -> io::Result<_> {
+            let account = accounts::create_account(
+                provider::registry(),
+                &data.path().join("accounts"),
+                &provider::ProviderId::CODEX,
+                name,
+            )?;
+            let directory = tempfile::tempdir()?;
+            let project = crate::projects::register_folder_in(data.path(), directory.path())?;
+            let chat = saved
+                .projects
+                .entry(project.id)
+                .or_default()
+                .new_chat(account.id.clone(), None);
+            let open = OpenAgent {
+                project: project.id,
+                chat,
+                account: account.id,
+                worktree: None,
+                thread: None,
+                permissions: AgentPermissionMode::Ask,
+                rows: 24,
+                columns: 80,
+                expected_instance: None,
+            };
+            Ok((directory, open))
+        };
+        let (_first_directory, first) = fixture("First")?;
+        let (_second_directory, second) = fixture("Second")?;
+        saved.save(data.path())?;
+
+        let sessions = Sessions::default();
+        let stopping = AtomicU8::new(HOST_RUNNING);
+        let generation = Uuid::new_v4();
+        let open_fixture = |open| {
+            open_session_with(
+                &sessions,
+                data.path(),
+                generation,
+                open,
+                &stopping,
+                |request| {
+                    Ok(Box::new(FixtureAgent {
+                        directory: request.checkout.unwrap().path.to_owned(),
+                        guard: None,
+                    }))
+                },
+            )
+        };
+        let (first, _, first_instance) = open_fixture(&first)?;
+        let (second_descriptor, _, second_instance) = open_fixture(&second)?;
+        assert_ne!(first.working_directory, second_descriptor.working_directory);
+        assert_ne!(first.profile_id, second_descriptor.profile_id);
+        let (events, replies) = mpsc::sync_channel(8);
+        let client = Subscriber {
+            id: Uuid::new_v4(),
+            events,
+            lagged: Arc::new(AtomicBool::new(false)),
+        };
+        let mut verified = None;
+        let mut request = |body| {
+            handle_request(
+                body,
+                generation,
+                &client,
+                &sessions,
+                data.path(),
+                &stopping,
+                &mut verified,
+            )
+        };
+        for invalid in [
+            OpenAgent {
+                account: first.profile_id.clone(),
+                ..second.clone()
+            },
+            OpenAgent {
+                project: first.project_id.unwrap(),
+                ..second.clone()
+            },
+        ] {
+            assert_eq!(
+                request(Request::OpenAgent(invalid)).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        request(Request::OpenAgent(second.clone()))?;
+        assert!(matches!(replies.try_recv(), Ok(Event::AgentOpened { .. })));
+        assert!(
+            request(Request::AttachSession {
+                session_id: first.session_id
+            })
+            .is_err()
+        );
+        assert!(
+            request(Request::ResumeSession {
+                session_id: first.session_id,
+                instance: first_instance,
+                next_sequence: 0
+            })
+            .is_err()
+        );
+        request(Request::ResumeSession {
+            session_id: second.chat,
+            instance: second_instance,
+            next_sequence: 0,
+        })?;
+        assert!(
+            matches!(replies.try_recv(), Ok(Event::Replay { instance: Some(instance), .. }) if instance == second_instance)
+        );
         Ok(())
     }
 }

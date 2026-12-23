@@ -386,6 +386,25 @@ mod tests {
     }
 
     #[test]
+    fn project_terminal_records_without_a_host_flag_decode_as_legacy() -> io::Result<()> {
+        let id = Uuid::new_v4();
+        let legacy = serde_json::json!({
+            "id": id,
+            "content": { "kind": "terminal", "worktree": null, "checkout": "workspace" },
+        });
+        let mut record: ProjectTab = serde_json::from_value(legacy)?;
+        assert!(!record.terminal_hosted);
+        assert_eq!(record.id, id);
+        record.terminal_hosted = true;
+        let persisted = serde_json::to_vec(&record)?;
+        let restored: ProjectTab = serde_json::from_slice(&persisted)?;
+        assert!(restored.terminal_hosted);
+        assert_eq!(restored.id, id);
+        assert_eq!(restored.content, record.content);
+        Ok(())
+    }
+
+    #[test]
     fn new_chat_can_share_a_worktree_without_replacing_an_existing_conversation() {
         let worktree = Uuid::new_v4();
         let mut session = ProjectSession::default();
