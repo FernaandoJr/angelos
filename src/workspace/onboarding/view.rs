@@ -18,6 +18,7 @@ use super::{Onboarding, SettingsPage, Uuid, Workspace};
 
 const APPEARANCE_CHOICES: [Appearance; 3] =
     [Appearance::System, Appearance::Light, Appearance::Dark];
+const ACTION_HEIGHT: f32 = 40.;
 
 impl Workspace {
     pub(crate) fn onboarding_handoff(&mut self, window: &Window) -> Option<AnyElement> {
@@ -489,6 +490,8 @@ impl Workspace {
                     .child(
                         action_button("onboarding-providers")
                             .outline()
+                            .h(ui_rem(ACTION_HEIGHT))
+                            .px_4()
                             .label(message!(lang, "onboardingConnectAgent"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let current = this
@@ -522,7 +525,7 @@ fn primary(id: &'static str, key: &'static str, icon: LucideIcon, lang: Language
     action_button(id)
         .accessibility_id(id)
         .primary()
-        .h(ui_rem(40.))
+        .h(ui_rem(ACTION_HEIGHT))
         .px_4()
         .label(translate(lang, key, None))
         .icon(Icon::default().path(icon.asset_path()))
