@@ -6,6 +6,8 @@ On first launch, Angelos should feel designed from the first frame and get the u
 
 The [reference study](onboarding-reference-study.md) covers both supplied videos with timelines, visual effects, audio measurement, and the implementation implications. Arc informs the pacing and focus. Rex informs the reveal and immediate personalization. The Angelos treatment uses the existing Angelos mark, an ink-colored stage, a narrow pearlescent band in the product accent, and native controls.
 
+The onboarding runs interactively in the existing desktop window. Rust and GPUI render the artwork, controls, and transitions in real time. The two supplied videos are visual and audio references for the team.
+
 ## User journey
 
 | Scene | Content and primary action | Back, skip, and recovery |
@@ -34,6 +36,14 @@ Times below are starting targets for a prototype. Drive them from a monotonic cl
 | Hand off to workspace | 180–280 ms after target confirmation | Fade the onboarding surface and reveal the already mounted workspace. Transfer focus to the actual file/project entry, shell, or chat. Make the same operation immediate when reduced motion is on. |
 
 Keep animation and decoration inside the existing content area. Fit the action row without clipping at 800 × 600 logical pixels when possible and provide a scroll path for smaller effective viewports. Respect the existing UI zoom and monitor scaling. Reduced motion shows the final state immediately and swaps scenes without spatial motion. Check platform settings support on Windows and Linux in the prototype and expose an explicit in-app preference. If the platform preference is unknown, choose the static fallback where the user has requested reduced motion or high contrast.
+
+### Visual acceptance in the live preview
+
+- **Opening composition.** The Angelos mark is the focal point. The accent light should have a broad, smooth falloff with a deliberate direction. Inspect the reveal for visible gradient bands, a hard edge around the light, flashes, or an abrupt change at the window boundary.
+- **Typography and pacing.** Give the mark, headline, and primary action distinct beats. Check optical alignment, consistent spacing, stable baselines, and crisp text throughout the transition. Once settled, the screen should have a clear reading order and a single primary action.
+- **Controls under the pointer and keyboard.** Hover, press, focus, and selected states should respond immediately and remain distinguishable in both color modes. Rapid theme switching should update the preview coherently, with cards, chrome, and the terminal sample reflecting the same choice.
+- **Arrival in the workspace.** Carry the chosen palette and visual anchor into the real destination. Verify that the native chrome stays stable, the background never flashes between surfaces, and the target accepts input as soon as it receives focus.
+- **Finish in the quiet states.** Review the idle, muted, and reduced-motion versions in the same interactive build. They need the same contrast, spacing, and clarity as the motion pass.
 
 ### Sound
 
@@ -76,7 +86,7 @@ Use a small typed flow for eligibility, resumable progress, and termination. Kee
 - [x] Review both supplied video timelines and inspect the Arc track's waveform envelope and frequency content.
 - [x] Trace current startup, empty workspace, theme, project, provider and terminal handlers.
 - [x] Record proposed behavior, effects, integration boundaries and acceptance criteria.
-- [ ] **A. Motion and identity prototype** — build a named Windows preview with original artwork, cue markers, a static equivalent, and side-by-side timing captures against the reference beats. Confirm feasibility on graphical Linux. Capture the first before/after frame and startup measurements.
+- [ ] **A. Motion and identity prototype** — build a named Windows preview with original artwork, cue markers, and a static equivalent. Compare timing against the reference beats in the interactive app. Confirm feasibility on graphical Linux and collect before/after frame pacing and startup measurements.
 - [ ] **B. Start, resume, and skip** — implement the first-run state, migration and checkpoint fixtures, focus routing, skip, and explicit replay. Verify the normal app session stays available beside named previews.
 - [ ] **C. Live appearance and real setup** — hook up system/light/dark preview, folder/shell selection, optional provider setup, and project/chat handoff through existing operations. Exercise all rows in the matrix below.
 - [ ] **D. Sound and accessibility** — listen to the reference to confirm cue character, audition original cues on speakers and headphones, validate silent behavior with endpoint loss, and review screen-reader names, contrast, and preference fallbacks.
@@ -95,4 +105,4 @@ Use a small typed flow for eligibility, resumable progress, and termination. Kee
 | Audio and idle | Silent defaults, deliberate opt-in, mute, device denied, endpoint loss, interrupted cue, no overlapping play, quiet idle with an open welcome, and no frame requests while hidden or after handoff. |
 | Packaging and CI | Run `cargo fmt --package angelos -- --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked`, and corresponding WhatsApp feature checks. Build `cargo build --locked` before preview and run Windows installer/portable and Linux archive smoke checks on the final implementation head. |
 
-Publish the next preview with a recording of the normal path and one with reduced motion. Capture functional failures and performance measurements against the same fixtures so the design and engineering reviews can use the same evidence.
+Open the next named desktop preview for interactive review of the normal and reduced-motion paths. Capture functional failures and performance measurements against the same fixtures so the design and engineering reviews can use the same evidence.
