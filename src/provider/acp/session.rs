@@ -15,7 +15,7 @@ use crate::{
     live::ConversationTitleSource,
     platform,
     projects::ActivityGuard,
-    provider::{AgentSession, SessionRequest},
+    provider::{AgentRuntime, AgentSession, SessionRequest},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -196,17 +196,19 @@ impl Drop for ProfileLock {
     }
 }
 
-impl<Resource: Send> AgentSession for TerminalSession<Resource> {
-    fn terminal(&self) -> PtyCommand {
-        self.terminal.clone()
-    }
-
+impl<Resource: Send> AgentRuntime for TerminalSession<Resource> {
     fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
         Some(crate::live::ConversationIdentity::Known(self.id.clone()))
     }
 
     fn conversation_title_source(&self) -> Option<ConversationTitleSource> {
         self.title_source.clone()
+    }
+}
+
+impl<Resource: Send> AgentSession for TerminalSession<Resource> {
+    fn terminal(&self) -> PtyCommand {
+        self.terminal.clone()
     }
 
     fn hold_checkout(&mut self, guard: ActivityGuard) {

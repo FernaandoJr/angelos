@@ -164,7 +164,7 @@ impl CheckoutIdentity {
 type Approvals = Mutex<HashMap<String, Option<&'static str>>>;
 static COMPLETED_TURN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TurnStatus {
     #[default]
@@ -228,6 +228,7 @@ struct RelayState {
     quota_fallback: QuotaFallback,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 pub(crate) struct QuotaFailure {
     pub(crate) thread: String,
     pub(crate) completed_turn: u64,
@@ -259,6 +260,10 @@ impl LiveSession {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .take()
+    }
+
+    pub(crate) fn current_quota_failure(&self) -> Option<QuotaFailure> {
+        self.relay_state.quota_fallback.failure.lock().ok()?.clone()
     }
 
     pub(crate) fn quota_witness(&self) -> Option<QuotaFailure> {

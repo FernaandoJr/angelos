@@ -49,7 +49,7 @@ fn benchmark_terminal_row_preparation() {
                 let grid = grid.lock();
                 waits.push(started.elapsed());
                 let started = Instant::now();
-                let frame = black_box(super::rows(&grid, true, &style.palette, None, None, None, &style));
+                let frame = black_box(super::rows(&grid, grid.visible_cursor(), &style.palette, None, None, None, &style));
                 let elapsed = started.elapsed();
                 drop(grid);
                 preparation.push(elapsed);

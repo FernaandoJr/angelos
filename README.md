@@ -92,7 +92,7 @@ Angelos stores profiles and logs under `$XDG_DATA_HOME/angelos`, which defaults 
 
 Merge the release PR into `main`, then push a `v<version>` tag matching `Cargo.toml` on the release commit. The tag triggers the Windows and Linux release workflow. After both builds pass, the workflow creates a draft release with the installer, portable packages, and checksums.
 
-Write release notes in English in the [changelog](CHANGELOG.md) and use the same notes on GitHub. Start with a summary, then group the changes under **Added**, **Improved**, **Fixed**, and **Downloads** as applicable.
+Write the release notes in [CHANGELOG.md](CHANGELOG.md) before tagging. The packaging workflow uses that entry as the GitHub draft body. Follow the [release notes guide](docs/release-notes.md) for titles, scope, downloads, and contributor credit.
 
 ## Contributing
 

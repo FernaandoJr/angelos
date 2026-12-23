@@ -660,7 +660,9 @@ updateInstalling = Installation wird vorbereitet…
 updateDownloadFailed = Das Update konnte nicht heruntergeladen oder geprüft werden. Erneut versuchen.
 updateInstallFailed = Das Update konnte nicht installiert werden. Details stehen im Diagnoseprotokoll.
 updateInstalled = Angelos wurde aktualisiert.
-updateActiveAgents = Ein Agent arbeitet noch. Jetzt installieren und neu starten?
+updateLocalSessions = Lokale Terminals und Agentensitzungen werden beendet. Jetzt installieren und neu starten?
+updateStopAndInstall = Lokale Sitzungen beenden und installieren
+updatePostpone = Später installieren
 
 projectChatPrivateWorktree = Privater Worktree
 projectChatMoveWorktree = Chat in einen Worktree verschieben
@@ -785,3 +787,12 @@ terminalCursorText = Text unter dem Cursor
 
 addLocalFolder = Lokalen Ordner hinzufügen
 selectProjectFolder = Projektordner auswählen
+terminalHostConnecting = Verbindung zum Terminal-Host wird hergestellt…
+terminalHostConnected = Hintergrundterminal
+terminalHostReconnecting = Terminal wird erneut verbunden…
+terminalHostRestored = Terminal wiederhergestellt
+terminalHostUnavailable = Terminal-Host nicht verfügbar
+terminalHostExited = Terminal beendet
+retryTerminalConnection = Terminal erneut verbinden
+stopBackgroundTerminals = Hintergrundterminals beenden
+confirmStopBackgroundTerminals = Laufende Befehle in Hintergrundterminals werden beendet.

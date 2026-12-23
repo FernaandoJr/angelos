@@ -154,7 +154,7 @@ pub(crate) fn register_folder(path: &Path) -> io::Result<Project> {
     register_folder_in(&crate::platform::data_dir()?, path)
 }
 
-fn register_folder_in(directory: &Path, path: &Path) -> io::Result<Project> {
+pub(crate) fn register_folder_in(directory: &Path, path: &Path) -> io::Result<Project> {
     ProjectOperation::run("project.register_folder", None, None, |op| {
         let path = super::canonical_directory(path)?;
         fs::read_dir(&path)?;

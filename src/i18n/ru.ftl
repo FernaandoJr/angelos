@@ -666,7 +666,9 @@ updateInstalling = Подготовка к установке…
 updateDownloadFailed = Не удалось скачать или проверить обновление. Повторите попытку.
 updateInstallFailed = Не удалось установить обновление. Подробности в журнале диагностики.
 updateInstalled = Angelos обновлён.
-updateActiveAgents = Один из агентов ещё работает. Установить обновление и перезапустить сейчас?
+updateLocalSessions = Локальные терминалы и сеансы агентов завершатся. Установить обновление и перезапустить приложение сейчас?
+updateStopAndInstall = Завершить локальные сеансы и установить
+updatePostpone = Отложить
 
 projectChatPrivateWorktree = Личное рабочее дерево
 projectChatMoveWorktree = Перенести чат в рабочее дерево
@@ -791,3 +793,12 @@ terminalCursorText = Текст под курсором
 
 addLocalFolder = Добавить локальную папку
 selectProjectFolder = Выбрать папку проекта
+terminalHostConnecting = Подключение к хосту терминалов…
+terminalHostConnected = Фоновый терминал
+terminalHostReconnecting = Повторное подключение терминала…
+terminalHostRestored = Терминал восстановлен
+terminalHostUnavailable = Хост терминалов недоступен
+terminalHostExited = Терминал завершён
+retryTerminalConnection = Повторить подключение терминала
+stopBackgroundTerminals = Остановить фоновые терминалы
+confirmStopBackgroundTerminals = Выполняющиеся в этих терминалах команды завершатся.

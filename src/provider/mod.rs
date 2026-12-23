@@ -252,9 +252,16 @@ pub struct SessionRequest<'a> {
     pub executable: &'a Path,
 }
 
-/// A running provider session attached to the embedded terminal.
-pub trait AgentSession: Send {
+/// State and lifecycle operations visible to the desktop for an open agent.
+pub trait AgentRuntime: Send {
+    fn is_hosted(&self) -> bool {
+        false
+    }
     fn take_quota_failure(&self) -> Option<crate::live::QuotaFailure> {
+        None
+    }
+
+    fn current_quota_failure(&self) -> Option<crate::live::QuotaFailure> {
         None
     }
 
@@ -286,8 +293,6 @@ pub trait AgentSession: Send {
     fn stop_for_sign_in(&mut self) -> io::Result<bool> {
         Err(io::ErrorKind::Unsupported.into())
     }
-
-    fn terminal(&self) -> gpui_terminal::PtyCommand;
 
     /// Input behavior of the provider's TUI; `None` keeps ordinary shell input.
     fn prompt_input(&self) -> Option<gpui_terminal::PromptInput> {
@@ -321,6 +326,11 @@ pub trait AgentSession: Send {
             "projectChatResumeUnsupported",
         ))
     }
+}
+
+/// Provider resources owned by the process that launches its terminal.
+pub trait AgentSession: AgentRuntime {
+    fn terminal(&self) -> gpui_terminal::PtyCommand;
 
     /// Holds the checkout lock for as long as the session lives.
     fn hold_checkout(&mut self, guard: ActivityGuard);

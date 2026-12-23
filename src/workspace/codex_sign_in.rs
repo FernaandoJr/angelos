@@ -25,6 +25,7 @@ struct RestartChat {
     project: Uuid,
     chat: Uuid,
     had_tab: bool,
+    host_instance: Option<Uuid>,
 }
 
 impl RestartChat {
@@ -159,6 +160,9 @@ impl Workspace {
                     project,
                     chat,
                     had_tab: self.tabs.contains(&Tab::ProjectChat { project, chat }),
+                    host_instance: self
+                        .project_chat_binding(project, chat)
+                        .and_then(|binding| binding.host_instance),
                 },
                 self.project_agents
                     .remove(&chat)
@@ -247,7 +251,30 @@ impl Workspace {
                             });
                         }
                         match stopped {
-                            Ok(true) => restart.push(session),
+                            Ok(true) => {
+                                if let Some(instance) = session.host_instance {
+                                    let Ok(saved) = this.update_in(cx, |this, _, _| {
+                                        this.edit_project_sessions(|state| {
+                                            if let Some(binding) = state
+                                                .projects
+                                                .get_mut(&session.project)
+                                                .and_then(|project| project.chat_mut(&session.chat))
+                                                && binding.host_instance == Some(instance)
+                                            {
+                                                binding.host_instance = None;
+                                            }
+                                        })
+                                    }) else {
+                                        return;
+                                    };
+                                    if !saved {
+                                        break Err(io::Error::other(
+                                            "could not save the hosted chat sign-in handoff",
+                                        ));
+                                    }
+                                }
+                                restart.push(session);
+                            }
                             Ok(false) => {
                                 cx.background_executor()
                                     .timer(std::time::Duration::from_millis(250))

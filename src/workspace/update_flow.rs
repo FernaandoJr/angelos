@@ -7,9 +7,18 @@ use crate::{
     updates::{self, UpdateCheck, UpdateCheckSource},
 };
 
-use super::Workspace;
+use super::{AgentState, Workspace};
+
+enum InstallHandoff {
+    Ready(std::process::ChildStdin),
+    Retry(updates::install::StagedUpdate, std::io::Error),
+}
 
 impl Workspace {
+    pub(super) fn installing_update(&self) -> bool {
+        matches!(self.update_transfer, updates::Transfer::Installing)
+    }
+
     pub(crate) fn check_updates(
         &mut self,
         source: UpdateCheckSource,
@@ -198,16 +207,32 @@ impl Workspace {
         if !matches!(self.update_transfer, updates::Transfer::Ready(_)) {
             return;
         }
-        if self.has_active_agent_turns() {
+        let hosted = self.hosted_update_sessions(cx);
+        let local_shell = self.terminals.iter().any(|(id, _, view)| {
+            view.as_ref()
+                .is_ok_and(|view| view.read(cx).terminal().exit_report().is_none())
+                && !hosted.iter().any(|(_, hosted_id)| hosted_id == id)
+        });
+        let local_split = self.split_terminals.iter().any(|split| {
+            split.hosted.is_none() && split.view.read(cx).terminal().exit_report().is_none()
+        });
+        let local_agent = self.project_agents.values().any(|state| match state {
+            AgentState::Starting { .. } => true,
+            AgentState::Ready { terminal, live, .. } => {
+                !live.is_hosted() && terminal.read(cx).terminal().exit_report().is_none()
+            }
+            AgentState::Failed(_) => false,
+        });
+        if local_agent || local_shell || local_split {
             let language = crate::i18n::Language::resolve(self.layout.language);
-            let warning = crate::i18n::message!(language, "updateActiveAgents");
-            let install = crate::i18n::message!(language, "updateInstall");
-            let cancel = crate::i18n::message!(language, "cancel");
+            let warning = crate::i18n::message!(language, "updateLocalSessions");
+            let install = crate::i18n::message!(language, "updateStopAndInstall");
+            let postpone = crate::i18n::message!(language, "updatePostpone");
             let answer = window.prompt(
                 PromptLevel::Warning,
                 &warning,
                 None,
-                &[install.as_str(), cancel.as_str()],
+                &[install.as_str(), postpone.as_str()],
                 cx,
             );
             cx.spawn_in(window, async move |this, cx| {
@@ -233,23 +258,62 @@ impl Workspace {
             unreachable!()
         };
         let args = self.update_restart_args.clone();
+        self.update_feedback = None;
+        let hosted = self.hosted_update_sessions(cx);
+        let agents = self
+            .project_sessions
+            .iter()
+            .flat_map(|state| {
+                state.projects.iter().flat_map(|(project, session)| {
+                    session
+                        .chats()
+                        .iter()
+                        .filter(|(_, binding)| binding.enabled && binding.host_instance.is_some())
+                        .map(|(chat, binding)| {
+                            crate::terminal_host::OpenAgent::for_chat(
+                                *project,
+                                *chat,
+                                binding,
+                                self.layout.agent_permission_mode,
+                            )
+                        })
+                })
+            })
+            .collect::<Vec<_>>();
         self.stage_navigation_save(false);
         let writes = self.navigation_writes();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let gate = staged.start(args)?;
-                    writes.flush()?;
-                    Ok::<_, std::io::Error>(gate)
+                    let gate = writes
+                        .flush()
+                        .and_then(|()| crate::terminal_host::verify_sessions(&hosted))
+                        .and_then(|()| {
+                            agents.into_iter().try_for_each(|agent| {
+                                crate::terminal_host::PreparedAgent::open(agent).map(drop)
+                            })
+                        })
+                        .and_then(|()| staged.start(args));
+                    match gate {
+                        Ok(gate) => {
+                            staged.handoff();
+                            InstallHandoff::Ready(gate)
+                        }
+                        Err(error) => InstallHandoff::Retry(staged, error),
+                    }
                 })
                 .await;
             let _ = this.update_in(cx, |this, _, cx| {
-                let result = result.and_then(|mut gate| {
-                    gate.write_all(&[1])?;
-                    this.update_exit_gate = Some(gate);
-                    Ok(())
-                });
+                let result = match result {
+                    InstallHandoff::Ready(mut gate) => gate.write_all(&[1]).map(|()| {
+                        this.update_exit_gate = Some(gate);
+                    }),
+                    InstallHandoff::Retry(staged, error) => {
+                        this.update_transfer = updates::Transfer::Ready(staged);
+                        Err(error)
+                    }
+                };
                 match result {
                     Ok(()) => cx.quit(),
                     Err(error) => {
@@ -257,7 +321,9 @@ impl Workspace {
                             "workspace.updates.handoff.failed",
                             json!({"error": error.to_string()}),
                         );
-                        this.update_transfer = updates::Transfer::Idle;
+                        if matches!(this.update_transfer, updates::Transfer::Installing) {
+                            this.update_transfer = updates::Transfer::Idle;
+                        }
                         this.update_feedback = Some("updateInstallFailed");
                         cx.notify();
                     }
@@ -265,6 +331,34 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    fn hosted_update_sessions(&self, cx: &Context<Self>) -> Vec<(Option<uuid::Uuid>, uuid::Uuid)> {
+        let running = |id| {
+            self.terminals.iter().any(|(terminal, _, view)| {
+                *terminal == id
+                    && view
+                        .as_ref()
+                        .is_ok_and(|view| view.read(cx).terminal().exit_report().is_none())
+            })
+        };
+        self.terminal_checkout_guards
+            .iter()
+            .filter(|(id, _)| running(**id))
+            .map(|(id, checkout)| (Some(checkout.project), *id))
+            .chain(self.project_sessions.iter().flat_map(|sessions| {
+                sessions
+                    .standalone
+                    .iter()
+                    .filter(|record| running(record.id))
+                    .map(|record| (None, record.id))
+            }))
+            .chain(self.split_terminals.iter().filter_map(|split| {
+                split
+                    .hosted
+                    .filter(|_| split.view.read(cx).terminal().exit_report().is_none())
+            }))
+            .collect()
     }
 
     pub(crate) fn show_update_result(

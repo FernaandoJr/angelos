@@ -651,7 +651,9 @@ updateInstalling = Menyiapkan penginstalan…
 updateDownloadFailed = Pembaruan tidak dapat diunduh atau diverifikasi. Coba lagi.
 updateInstallFailed = Pembaruan tidak dapat diinstal. Lihat log diagnostik.
 updateInstalled = Angelos telah diperbarui.
-updateActiveAgents = Agen masih bekerja. Instal pembaruan dan mulai ulang sekarang?
+updateLocalSessions = Terminal lokal dan sesi agen akan dihentikan. Instal dan mulai ulang sekarang?
+updateStopAndInstall = Hentikan sesi lokal dan instal
+updatePostpone = Tunda
 
 projectChatPrivateWorktree = Worktree privat
 projectChatMoveWorktree = Pindahkan chat ke worktree
@@ -776,3 +778,12 @@ terminalCursorText = Teks di bawah kursor
 
 addLocalFolder = Tambahkan folder lokal
 selectProjectFolder = Pilih folder proyek
+terminalHostConnecting = Menghubungkan ke host terminal…
+terminalHostConnected = Terminal latar belakang
+terminalHostReconnecting = Menghubungkan ulang terminal…
+terminalHostRestored = Terminal dipulihkan
+terminalHostUnavailable = Host terminal tidak tersedia
+terminalHostExited = Terminal telah berhenti
+retryTerminalConnection = Coba sambungkan ulang terminal
+stopBackgroundTerminals = Hentikan terminal latar belakang
+confirmStopBackgroundTerminals = Perintah yang berjalan di terminal tersebut akan dihentikan.

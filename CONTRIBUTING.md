@@ -73,10 +73,9 @@ Reuse existing components and keep each PR focused. Add a regression test when t
 
 For user-facing changes, add an entry under `Unreleased` in the [changelog](CHANGELOG.md). Version bumps and tags are part of the release process. See the [README](README.md#releasing) for the current release workflow.
 
-Credit each change in the release notes using the contributor's GitHub handle
-and the pull request that delivered it, for example `by @contributor in #123`.
-For changes committed directly to `dev`, credit the commit author and link the
-release pull request.
+Credit contributors using plain GitHub @mentions and the PRs that brought
+their changes into the release. For direct commits, link the commit. See the
+[release notes guide](docs/release-notes.md) for release preparation and historical corrections.
 
 ## Reporting bugs
 

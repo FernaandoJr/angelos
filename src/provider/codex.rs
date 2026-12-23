@@ -15,7 +15,7 @@ const SKILL_OVERRIDES: &str =
     r#"skills.config=[{name="orca-cli",enabled=false},{name="orca-computer-use",enabled=false}]"#;
 const AMBIENT_CREDENTIALS: [&str; 3] = ["CODEX_API_KEY", "OPENAI_API_KEY", "CODEX_ACCESS_TOKEN"];
 
-const PROMPT_INPUT: PromptInput = PromptInput {
+pub(crate) const PROMPT_INPUT: PromptInput = PromptInput {
     bordered_prompt_background: Some(0x3b3b3b),
     // Codex's fallback fill for submitted prompts (also xterm color 238).
     history_prompt_background: Some(0x444444),
@@ -171,9 +171,13 @@ pub(crate) fn session_options(home: &Path, executable: &Path) -> io::Result<[Str
     ])
 }
 
-impl AgentSession for live::LiveSession {
+impl AgentRuntime for live::LiveSession {
     fn take_quota_failure(&self) -> Option<live::QuotaFailure> {
         live::LiveSession::take_quota_failure(self)
+    }
+
+    fn current_quota_failure(&self) -> Option<crate::live::QuotaFailure> {
+        live::LiveSession::current_quota_failure(self)
     }
 
     fn quota_witness(&self) -> Option<live::QuotaFailure> {
@@ -209,10 +213,6 @@ impl AgentSession for live::LiveSession {
         live::LiveSession::confirm_checkout_move(self)
     }
 
-    fn terminal(&self) -> PtyCommand {
-        live::LiveSession::terminal(self)
-    }
-
     fn prompt_input(&self) -> Option<PromptInput> {
         Some(PROMPT_INPUT)
     }
@@ -235,6 +235,12 @@ impl AgentSession for live::LiveSession {
 
     fn completed_turn_at(&self, checkout: &Path) -> Option<u64> {
         live::LiveSession::completed_turn_at(self, checkout)
+    }
+}
+
+impl AgentSession for live::LiveSession {
+    fn terminal(&self) -> PtyCommand {
+        live::LiveSession::terminal(self)
     }
 
     fn hold_checkout(&mut self, guard: ActivityGuard) {

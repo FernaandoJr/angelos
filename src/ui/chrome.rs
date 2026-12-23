@@ -224,6 +224,7 @@ impl Workspace {
                 }
                 let updates = target.clone();
                 let restart = target.clone();
+                let stop_terminals = target.clone();
                 let menu = menu.item(
                     PopupMenuItem::new(crate::i18n::message!(language, "onboarding"))
                         .icon(Icon::default().path(LucideIcon::Map.asset_path()))
@@ -291,6 +292,19 @@ impl Workspace {
                                 );
                             });
                             window.defer(cx, |_, cx| cx.restart());
+                        }),
+                    )
+                    .item(
+                        profile_menu_action(
+                            crate::i18n::message!(language, "stopBackgroundTerminals"),
+                            LucideIcon::Square,
+                            true,
+                            false,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let _ = stop_terminals.update(cx, |this, cx| {
+                                this.confirm_terminal_host_stop(window, cx);
+                            });
                         }),
                     )
             });

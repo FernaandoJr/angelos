@@ -196,7 +196,13 @@ impl Workspace {
         self.navigation
             .remembered
             .retain(|_, active| active != &tab);
-        self.split_terminals.retain(|split| split.owner != tab);
+        self.split_terminals.retain(|split| {
+            let keep = split.owner != tab;
+            if !keep {
+                let _ = split.view.read(cx).terminal().terminate();
+            }
+            keep
+        });
         if let Tab::ProjectChat { project, chat } = &tab {
             if let Some(session) = self
                 .project_sessions
@@ -206,9 +212,16 @@ impl Workspace {
                 session.close_chat_tab(*chat);
             }
             self.stop_project_chat(*chat, cx);
+            self.close_hosted_chat(*project, *chat, window, cx);
         }
         if let Tab::Terminal(id) = tab {
+            if let Some(view) = self.main_terminal(&Tab::Terminal(id)) {
+                let _ = view.read(cx).terminal().terminate();
+            }
             self.terminals.retain(|row| row.0 != id);
+            if let Some(sessions) = &mut self.project_sessions {
+                sessions.standalone.retain(|record| record.id != id);
+            }
             if let Some(terminal) = self.terminal_checkout_guards.remove(&id)
                 && let Some(session) = self
                     .project_sessions

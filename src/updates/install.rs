@@ -232,8 +232,11 @@ struct Plan {
 }
 
 impl StagedUpdate {
-    pub(crate) fn start(self, args: Vec<OsString>) -> io::Result<ChildStdin> {
-        let executable = env::current_exe()?;
+    pub(crate) fn start(&self, args: Vec<OsString>) -> io::Result<ChildStdin> {
+        self.start_from(env::current_exe()?, args)
+    }
+
+    fn start_from(&self, executable: PathBuf, args: Vec<OsString>) -> io::Result<ChildStdin> {
         let target = Target::for_executable(&executable)?;
         if target != self.target {
             return Err(io::Error::other("installation type changed"));
@@ -241,8 +244,8 @@ impl StagedUpdate {
         let plan = Plan {
             executable,
             args,
-            version: self.version,
-            asset: self.asset,
+            version: self.version.clone(),
+            asset: self.asset.clone(),
             target,
             #[cfg(windows)]
             desktop_pid: std::process::id(),
@@ -256,16 +259,28 @@ impl StagedUpdate {
             "helper"
         });
         fs::copy(&plan.executable, &helper)?;
-        let mut child = Command::new(&helper)
+        let mut command = Command::new(&helper);
+        if let Some(data) = crate::preview::data() {
+            command.env(crate::preview::CHILD_DATA_ENV, data);
+        } else {
+            command.env_remove(crate::preview::CHILD_DATA_ENV);
+        }
+        let mut child = command
             .arg("--apply-update")
             .arg(&plan_file)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        let pipe = child.stdin.take().expect("update helper stdin piped");
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("update helper did not open its input pipe"))
+    }
+
+    pub(crate) fn handoff(self) {
+        // The helper removes the staged files after it receives the commit byte and EOF.
         let _ = self.directory.keep();
-        Ok(pipe)
     }
 }
 
@@ -616,6 +631,34 @@ mod tests {
         progress.cancelled.store(true, Ordering::Relaxed);
         let error = copy_verified(&b"test package"[..], io::sink(), &asset, &progress).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    #[test]
+    fn package_remains_available_when_preparing_the_update_helper_fails() -> io::Result<()> {
+        let installation = tempfile::tempdir()?;
+        let (target, name, helper) = if cfg!(windows) {
+            (Target::WindowsPortable, "angelos.exe", "helper.exe")
+        } else {
+            (Target::LinuxArchive, "angelos", "helper")
+        };
+        let executable = installation.path().join(name);
+        fs::write(&executable, b"fixture executable")?;
+        let directory = tempfile::tempdir()?;
+        let asset = asset(b"verified package");
+        let package = directory.path().join(&asset.name);
+        fs::write(&package, b"verified package")?;
+        // A directory at the helper path deterministically causes the executable copy to fail.
+        fs::create_dir(directory.path().join(helper))?;
+        let staged = StagedUpdate {
+            directory,
+            asset,
+            target,
+            version: "999.0.0".into(),
+        };
+        assert!(staged.start_from(executable, Vec::new()).is_err());
+        assert_eq!(fs::read(package)?, b"verified package");
+        Ok(())
     }
 
     #[cfg(any(windows, target_os = "linux"))]

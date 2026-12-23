@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::TerminalStyle;
 use super::metrics::CellMetrics;
-use crate::{Result, Terminal, TerminalEvent, Transport};
+use crate::{ConnectionState, Grid, Result, Terminal, TerminalEvent, Transport};
 
 /// Input capabilities of a CLI prompt, supplied by the application.
 #[derive(Clone, Copy)]
@@ -49,10 +49,12 @@ pub struct TerminalView<T> {
     /// handlers read it too, which is sound: an event only reaches the view
     /// after a frame has drawn it, and that frame measured.
     pub(super) metrics:          Option<CellMetrics>,
-    /// Where the grid's top-left corner was last laid out, in window
-    /// coordinates, for turning a mouse position into a cell.
     #[cfg(windows)]
     pub(super) paint_window: Option<raw_window_handle::Win32WindowHandle>,
+    /// Coalesce supplemental paint requests until GPUI renders this view.
+    #[cfg(windows)]
+    pub(super) paint_window_pending: bool,
+    /// The grid's top-left corner in window coordinates, used to map mouse positions.
     pub(super) origin:           Point<Pixels>,
     /// Scrolling that hasn't yet added up to a whole line (see `on_scroll`).
     pub(super) scroll_remainder: f32,
@@ -66,6 +68,8 @@ pub struct TerminalView<T> {
     cursor_blink: Option<Task<()>>,
     cursor_on: bool,
     last_cursor_input: Option<Instant>,
+    last_visible_cursor: Option<(usize, usize)>,
+    cursor_hide: Option<Task<()>>,
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
@@ -76,6 +80,7 @@ pub struct TerminalView<T> {
     pub(super) attachment_pending: bool,
     pub(super) attachments: Vec<tempfile::TempPath>,
     host_shortcut:               Option<fn(&gpui_kit::Keystroke) -> bool>,
+    connection_reported: Option<ConnectionState>,
 }
 
 impl<T: Transport> TerminalView<T> {
@@ -103,6 +108,8 @@ impl<T: Transport> TerminalView<T> {
                metrics: None,
                #[cfg(windows)]
                paint_window: None,
+               #[cfg(windows)]
+               paint_window_pending: false,
                origin: Point::default(),
                scroll_remainder: 0.,
                selecting: false,
@@ -115,6 +122,8 @@ impl<T: Transport> TerminalView<T> {
                cursor_blink: None,
                cursor_on: true,
                last_cursor_input: None,
+               last_visible_cursor: None,
+               cursor_hide: None,
                exit_reported: false,
                _pump: pump,
                #[cfg(windows)]
@@ -124,6 +133,7 @@ impl<T: Transport> TerminalView<T> {
                attachment_pending: false,
                attachments: Vec::new(),
                host_shortcut: None,
+               connection_reported: None,
                _keys: keys }
     }
 
@@ -171,7 +181,44 @@ impl<T: Transport> TerminalView<T> {
         &self.style
     }
 
-    pub(super) fn show_cursor_phase(&mut self, blink: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn cursor_for_frame(
+        &mut self,
+        grid: &Grid,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(usize, usize)> {
+        // A TUI can hide, redraw and show its cursor in separate PTY writes.
+        // Keep its last position across those writes, with a deadline for a sustained hide.
+        const HIDE_DELAY: Duration = Duration::from_millis(64);
+        let visible = grid.visible_cursor();
+        let size = grid.size();
+        if let Some(position) = visible.filter(|_| active && grid.display_offset() == 0) {
+            self.last_visible_cursor = Some(position);
+            self.cursor_hide = None;
+        } else if !active
+            || grid.display_offset() != 0
+            || self.last_visible_cursor.is_some_and(|(column, row)| {
+                column >= size.columns || row >= size.rows
+            })
+        {
+            self.last_visible_cursor = None;
+            self.cursor_hide = None;
+        } else if self.last_visible_cursor.is_some() && self.cursor_hide.is_none() {
+            self.cursor_hide = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(HIDE_DELAY).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.last_visible_cursor = None;
+                    view.cursor_hide = None;
+                    cx.notify();
+                });
+            }));
+        }
+
+        let show = self.show_cursor_phase(active && grid.cursor_blinks(), cx);
+        if show { visible.or(self.last_visible_cursor) } else { None }
+    }
+
+    fn show_cursor_phase(&mut self, blink: bool, cx: &mut Context<Self>) -> bool {
         const INTERVAL: Duration = Duration::from_millis(500);
         if !blink {
             self.cursor_blink = None;
@@ -188,6 +235,11 @@ impl<T: Transport> TerminalView<T> {
                 });
             }));
         }
+        self.cursor_on
+    }
+
+    #[cfg(test)]
+    pub(super) fn cursor_phase_is_on(&self) -> bool {
         self.cursor_on
     }
 
@@ -240,14 +292,14 @@ impl<T: Transport> TerminalView<T> {
         if self.terminal.take_dirty() {
             cx.notify();
             #[cfg(windows)]
-            if let Some(window) = self.paint_window {
+            if let Some(window) = self.paint_window && !self.paint_window_pending {
                 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_PAINT};
                 // A synthesized WM_PAINT is dispatched only when the Windows
                 // message queue is idle. Post one after invalidating so
                 // keyboard and PTY traffic cannot starve presentation.
-                unsafe {
-                    PostMessageW(window.hwnd.get() as _, WM_PAINT, 0, 0);
-                }
+                // SAFETY: GPUI supplied the HWND and WM_PAINT carries no pointers.
+                self.paint_window_pending =
+                    unsafe { PostMessageW(window.hwnd.get() as _, WM_PAINT, 0, 0) } != 0;
             }
         }
         if let Some(error) = self.terminal.take_input_error() {
@@ -263,6 +315,11 @@ impl<T: Transport> TerminalView<T> {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
             }
             cx.emit(event);
+        }
+        if let Some(state) = self.terminal.connection_state()
+            && self.connection_reported.replace(state) != Some(state)
+        {
+            cx.emit(TerminalEvent::ConnectionChanged(state));
         }
         if !self.exit_reported
            && let Some(report) = self.terminal.exit_report()

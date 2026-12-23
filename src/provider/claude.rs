@@ -231,11 +231,7 @@ struct ClaudeSession {
     _checkout_guard: Option<ActivityGuard>,
 }
 
-impl AgentSession for ClaudeSession {
-    fn terminal(&self) -> PtyCommand {
-        self.command.clone()
-    }
-
+impl AgentRuntime for ClaudeSession {
     fn conversation_identity(&self) -> Option<crate::live::ConversationIdentity> {
         Some(crate::live::ConversationIdentity::Recorded(
             self.binding.clone(),
@@ -244,6 +240,12 @@ impl AgentSession for ClaudeSession {
 
     fn turn_status(&self) -> crate::live::TurnStatus {
         self.host.turn_status()
+    }
+}
+
+impl AgentSession for ClaudeSession {
+    fn terminal(&self) -> PtyCommand {
+        self.command.clone()
     }
 
     fn hold_checkout(&mut self, guard: ActivityGuard) {

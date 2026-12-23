@@ -27,6 +27,10 @@ impl Workspace {
         let expanded = split.and_then(|split| split.expanded);
         let ratio = split.map_or(0.5, |split| split.ratio);
         let controls = |terminal: Option<&Entity<crate::workspace::Terminal>>| {
+            let connection = terminal.and_then(|view| view.read(cx).terminal().connection_state());
+            let retry = terminal
+                .filter(|_| connection == Some(gpui_terminal::ConnectionState::Unavailable))
+                .cloned();
             let terminal = terminal.cloned();
             let fallback = colors(cx).canvas;
             div()
@@ -51,6 +55,44 @@ impl Workspace {
                     .absolute()
                     .size_full(),
                 )
+                .when_some(connection, |bar, state| {
+                    use gpui_terminal::ConnectionState;
+
+                    let (label, color) = match state {
+                        ConnectionState::Connecting => ("terminalHostConnecting", colors(cx).muted),
+                        ConnectionState::Connected => ("terminalHostConnected", colors(cx).muted),
+                        ConnectionState::Reconnecting => {
+                            ("terminalHostReconnecting", colors(cx).muted)
+                        }
+                        ConnectionState::Restored => ("terminalHostRestored", colors(cx).muted),
+                        ConnectionState::Unavailable => {
+                            ("terminalHostUnavailable", colors(cx).error)
+                        }
+                        ConnectionState::Exited => ("terminalHostExited", colors(cx).muted),
+                    };
+                    bar.child(
+                        div()
+                            .relative()
+                            .px_1()
+                            .text_xs()
+                            .text_color(rgb(color))
+                            .child(crate::i18n::translate(language, label, None)),
+                    )
+                })
+                .when_some(retry, |bar, view| {
+                    bar.child(
+                        icon_control(
+                            ("retry-terminal-host", view.entity_id()),
+                            LucideIcon::RotateCw,
+                            message!(language, "retryTerminalConnection"),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.retry_hosted_terminal(&view, window, cx);
+                            },
+                        )),
+                    )
+                })
         };
         div()
             .size_full()
@@ -67,7 +109,7 @@ impl Workspace {
                         |this, event: &DragMoveEvent<TerminalDivider>, _, cx| {
                             let Some(split) = this
                                 .split_terminals
-                                .iter_mut()
+                                .iter()
                                 .find(|split| this.active.as_ref() == Some(&split.owner))
                             else {
                                 return;
@@ -83,8 +125,7 @@ impl Workspace {
                                 ),
                             };
                             if size > px(0.) {
-                                split.ratio = (offset / size).clamp(0.23, 0.77);
-                                cx.notify();
+                                this.set_split_ratio((offset / size).clamp(0.23, 0.77), cx);
                             }
                         },
                     ))

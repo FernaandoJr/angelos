@@ -114,6 +114,101 @@ fn typing_in_the_focused_view_writes_to_the_transport(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn redraws_that_hide_the_cursor_preserve_its_blink_phase(cx: &mut TestAppContext) {
+    use gpui_kit::Render as _;
+    use std::time::Duration;
+
+    let (harness, mut window_cx) = harness(cx);
+    let clock = cx.executor();
+    window_cx.update(|window, cx| {
+        window.activate_window();
+        harness.view.focus_handle(cx).focus(window, cx);
+    });
+    let advance = |millis| {
+        while clock.tick() {}
+        clock.advance_clock(Duration::from_millis(millis));
+        while clock.tick() {}
+    };
+    advance(0);
+    let render_phase = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            harness.view.update(cx, |view, cx| {
+                let _ = view.render(window, cx);
+                view.cursor_phase_is_on()
+            })
+        })
+    };
+    assert!(render_phase(&mut window_cx));
+    advance(500);
+    assert!(!render_phase(&mut window_cx));
+
+    for output in [
+        b"\x1b[?25l\rworking".as_slice(),
+        b"\x1b[?25h",
+        b"\x1b[?25l\rworking.",
+        b"\x1b[?25h",
+    ] {
+        harness.sink.output(output);
+        assert!(!render_phase(&mut window_cx));
+        advance(16);
+    }
+
+    advance(500);
+    assert!(render_phase(&mut window_cx));
+    advance(500);
+    assert!(!render_phase(&mut window_cx));
+    harness.sink.output(b"\x1b[2 q");
+    assert!(render_phase(&mut window_cx));
+}
+
+#[gpui_kit::test]
+fn a_split_redraw_keeps_the_cursor_but_a_sustained_hide_removes_it(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let (harness, mut window_cx) = harness(cx);
+    let clock = cx.executor();
+    window_cx.update(|window, cx| {
+        window.activate_window();
+        harness.view.focus_handle(cx).focus(window, cx);
+    });
+    while clock.tick() {}
+    let frame = |cx: &mut VisualTestContext, active| {
+        harness.view.update(cx, |view, cx| {
+            let terminal = view.terminal().clone();
+            terminal.with_grid(|grid| view.cursor_for_frame(grid, active, cx))
+        })
+    };
+
+    // A steady cursor isolates visibility changes from the regular blink.
+    harness.sink.output(b"\x1b[2 q\x1b[4;12H\x1b[?25h");
+    assert_eq!(frame(&mut window_cx, true), Some((11, 3)));
+    harness.sink.output(b"\x1b[?25l\x1b[2;1Hworking");
+    assert_eq!(frame(&mut window_cx, true), Some((11, 3)));
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_millis(33));
+    while clock.tick() {}
+    assert_eq!(frame(&mut window_cx, true), Some((11, 3)));
+
+    // Showing a new position cancels the first hide deadline.
+    harness.sink.output(b"\x1b[4;13H\x1b[?25h");
+    assert_eq!(frame(&mut window_cx, true), Some((12, 3)));
+    harness.sink.output(b"\x1b[?25l");
+    assert_eq!(frame(&mut window_cx, true), Some((12, 3)));
+    while clock.tick() {}
+    clock.advance_clock(Duration::from_millis(34));
+    while clock.tick() {}
+    assert_eq!(frame(&mut window_cx, true), Some((12, 3)));
+    clock.advance_clock(Duration::from_millis(34));
+    while clock.tick() {}
+    assert_eq!(frame(&mut window_cx, true), None);
+
+    harness.sink.output(b"\x1b[?25h");
+    assert_eq!(frame(&mut window_cx, true), Some((12, 3)));
+    harness.sink.output(b"\x1b[?25l");
+    assert_eq!(frame(&mut window_cx, false), None);
+}
+
+#[gpui_kit::test]
 fn clipboard_paste_writes_a_single_bracketed_payload(cx: &mut TestAppContext) {
     let (harness, mut cx) = harness(cx);
     harness.sink.output(b"\x1b[?2004h");
