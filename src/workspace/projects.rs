@@ -1,4 +1,5 @@
 use super::*;
+use crate::projects::Project;
 
 impl Workspace {
     pub(super) fn pick_project_folder(
@@ -110,6 +111,18 @@ impl Workspace {
         self.pick_repository(false, window, cx);
     }
 
+    pub(super) fn register_project_path(
+        path: &std::path::Path,
+        create_worktree: bool,
+    ) -> io::Result<(Project, Vec<Project>)> {
+        let project = if create_worktree {
+            crate::projects::register(path)?
+        } else {
+            crate::projects::register_folder(path)?
+        };
+        Ok((project, crate::projects::list()?))
+    }
+
     pub(crate) fn pick_repository(
         &mut self,
         create: bool,
@@ -128,15 +141,7 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let result = match picker.await {
                 Ok(Some(path)) => cx
-                    .background_spawn(async move {
-                        let project = if create {
-                            crate::projects::register(&path)?
-                        } else {
-                            crate::projects::register_folder(&path)?
-                        };
-                        let projects = crate::projects::list()?;
-                        Ok::<_, io::Error>((project, projects))
-                    })
+                    .background_spawn(async move { Self::register_project_path(&path, create) })
                     .await
                     .map_err(UiError::from),
                 Ok(None) => return,

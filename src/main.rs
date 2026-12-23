@@ -13,6 +13,7 @@ mod i18n;
 mod live;
 mod local_profile;
 mod mcp;
+mod onboarding;
 mod platform;
 mod preview;
 mod project_dialog;
