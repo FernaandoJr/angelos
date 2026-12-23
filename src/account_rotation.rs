@@ -1,3 +1,5 @@
+use std::io;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{accounts::AccountId, usage::Limits};
@@ -81,8 +83,19 @@ impl Policy {
         windows: impl Iterator<Item = &'a crate::usage::LimitWindow>,
         now: u64,
     ) -> Option<(f64, u64)> {
-        let (remaining, reset) = short_window(windows, now)?;
-        (remaining > self.threshold()).then_some((remaining, reset))
+        let mut short = None;
+        for window in windows {
+            let Some(reset) = window.resets_at.filter(|reset| *reset > now) else {
+                continue;
+            };
+            let remaining = window.remaining_percent();
+            match window.window_duration_mins {
+                Some(300) if short.is_none() => short = Some((remaining, reset)),
+                Some(10080) if remaining <= 0.0 => return None,
+                _ => {}
+            }
+        }
+        short.filter(|(remaining, _)| *remaining > self.threshold())
     }
 }
 
@@ -95,6 +108,36 @@ fn short_window<'a>(
         (window.window_duration_mins == Some(300) && reset > now)
             .then(|| (window.remaining_percent(), reset))
     })
+}
+
+#[derive(Debug)]
+pub(crate) struct RotationAttempt {
+    pub(crate) account: AccountId,
+    pub(crate) observation: Option<u64>,
+    pub(crate) completed_turn: u64,
+}
+
+impl RotationAttempt {
+    pub(crate) fn blocks(&self, next: &Self) -> bool {
+        self.account == next.account
+            && match self.observation {
+                Some(_) => {
+                    self.observation == next.observation
+                        && self.completed_turn == next.completed_turn
+                }
+                None => self.completed_turn == next.completed_turn || next.completed_turn == 0,
+            }
+    }
+}
+
+pub(crate) fn reserve_profile(home: &std::path::Path) -> io::Result<std::fs::File> {
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(home.join("angelos-rotation-reserve.lock"))?;
+    lock.try_lock().map_err(io::Error::from)?;
+    Ok(lock)
 }
 
 pub(crate) mod desktop {
@@ -312,6 +355,74 @@ mod tests {
     use serde_json::json;
     use std::collections::HashMap;
 
+    #[test]
+    fn concurrent_handoffs_cannot_reserve_the_same_profile() -> std::io::Result<()> {
+        let candidate = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        let first = reserve_profile(candidate.path())?;
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    assert_eq!(
+                        reserve_profile(candidate.path()).unwrap_err().kind(),
+                        std::io::ErrorKind::WouldBlock
+                    );
+                    let _different_profile = reserve_profile(other.path()).unwrap();
+                })
+                .join()
+                .unwrap();
+        });
+        drop(first);
+        reserve_profile(candidate.path())?;
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_waits_for_new_work_even_if_the_source_reopens_and_quota_refreshes() {
+        let attempt = |account: &str, observation, completed_turn| RotationAttempt {
+            account: account.to_owned(),
+            observation,
+            completed_turn,
+        };
+        let recovered = attempt("source", None, 7);
+        assert!(recovered.blocks(&attempt("source", Some(30), 7)));
+        assert!(recovered.blocks(&attempt("source", Some(31), 0)));
+        assert!(!recovered.blocks(&attempt("source", Some(31), 8)));
+        assert!(!recovered.blocks(&attempt("different", Some(31), 0)));
+        let inspected = attempt("source", Some(30), 7);
+        assert!(inspected.blocks(&attempt("source", Some(30), 7)));
+        assert!(!inspected.blocks(&attempt("source", Some(31), 7)));
+    }
+
+    #[test]
+    fn expired_weekly_exhaustion_and_missing_weekly_data_do_not_block_a_reserve() {
+        let policy = Policy::default();
+        let window = |reset| crate::usage::LimitWindow {
+            used_percent: 100,
+            window_duration_mins: Some(10080),
+            resets_at: reset,
+            ..Default::default()
+        };
+        let short = crate::usage::LimitWindow {
+            used_percent: 20,
+            window_duration_mins: Some(300),
+            resets_at: Some(300),
+            ..Default::default()
+        };
+        assert_eq!(
+            policy.reserve_score([&short].into_iter(), 200),
+            Some((80., 300))
+        );
+        assert_eq!(
+            policy.reserve_score([&window(Some(200)), &short].into_iter(), 200),
+            Some((80., 300)),
+        );
+        assert_eq!(
+            policy.reserve_score([&short, &window(Some(201))].into_iter(), 200),
+            None
+        );
+    }
+
     fn limits(short: u8, weekly: u8, reset: u64, observed: u64) -> Limits {
         serde_json::from_value(json!({
             "observed_at": observed,
@@ -354,7 +465,8 @@ mod tests {
         };
         let readings = HashMap::from([
             ("earliest", limits(30, 20, 240, 200)),
-            ("roomiest", limits(10, 100, 400, 200)),
+            ("roomiest", limits(10, 10, 400, 200)),
+            ("weekly_exhausted", limits(1, 100, 210, 200)),
             ("tie", limits(10, 10, 400, 200)),
             ("at_threshold", limits(75, 20, 221, 200)),
             ("stale", limits(1, 1, 222, 20)),
@@ -363,6 +475,7 @@ mod tests {
         let ids = [
             "tie",
             "roomiest",
+            "weekly_exhausted",
             "at_threshold",
             "stale",
             "expired",
