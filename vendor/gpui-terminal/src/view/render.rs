@@ -29,20 +29,19 @@ impl<T: Transport> Render for TerminalView<T> {
         }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
-        // PTY visibility and scrollback affect painting, but do not restart the blink phase.
-        let blink = self.focus.is_focused(_window) && _window.is_window_active()
-            && self.terminal.with_grid(|grid| grid.cursor_blinks());
-        let show_cursor = self.show_cursor_phase(blink, cx);
+        let active = self.focus.is_focused(_window) && _window.is_window_active();
         let prompt_background = self.prompt_input
             .and_then(|input| input.bordered_prompt_background)
             .map(|background| self.style.light_prompt_background.unwrap_or(background));
         let history_background = self.prompt_input
             .and_then(|input| input.history_prompt_background)
             .zip(self.style.light_prompt_background);
-        let (background, rows) = self.terminal.with_grid(|grid| {
+        let terminal = self.terminal.clone();
+        let (background, rows) = terminal.with_grid(|grid| {
+            let cursor = self.cursor_for_frame(grid, active, cx);
             (
                 viewport_background(grid, &colors),
-                rows(grid, show_cursor, &colors, prompt_background, history_background, self.hover_link, &self.style),
+                rows(grid, cursor, &colors, prompt_background, history_background, self.hover_link, &self.style),
             )
         });
         let view = cx.weak_entity();
@@ -199,8 +198,7 @@ fn is_prompt_border(chars: impl Iterator<Item = char>) -> bool {
 
 /// Every visible row, in `colors`, the cursor drawn only while its row is
 /// in view.
-fn rows(grid: &Grid, show_cursor: bool, colors: &TerminalPalette, prompt_background: Option<u32>, history_background: Option<(u32, u32)>, hover: Option<(usize, usize)>, style: &super::TerminalStyle) -> Vec<Vec<Span>> {
-    let cursor = if show_cursor { grid.visible_cursor() } else { None };
+fn rows(grid: &Grid, cursor: Option<(usize, usize)>, colors: &TerminalPalette, prompt_background: Option<u32>, history_background: Option<(u32, u32)>, hover: Option<(usize, usize)>, style: &super::TerminalStyle) -> Vec<Vec<Span>> {
     let selection = grid.selection_range();
     let prompt = prompt_background.and_then(|background| {
         let (_, cursor_row) = grid.cursor_in_view()?;

@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::TerminalStyle;
 use super::metrics::CellMetrics;
-use crate::{ConnectionState, Result, Terminal, TerminalEvent, Transport};
+use crate::{ConnectionState, Grid, Result, Terminal, TerminalEvent, Transport};
 
 /// Input capabilities of a CLI prompt, supplied by the application.
 #[derive(Clone, Copy)]
@@ -68,6 +68,8 @@ pub struct TerminalView<T> {
     cursor_blink: Option<Task<()>>,
     cursor_on: bool,
     last_cursor_input: Option<Instant>,
+    last_visible_cursor: Option<(usize, usize)>,
+    cursor_hide: Option<Task<()>>,
     exit_reported:               bool,
     _pump:                       Task<()>,
     _keys:                       Subscription,
@@ -120,6 +122,8 @@ impl<T: Transport> TerminalView<T> {
                cursor_blink: None,
                cursor_on: true,
                last_cursor_input: None,
+               last_visible_cursor: None,
+               cursor_hide: None,
                exit_reported: false,
                _pump: pump,
                #[cfg(windows)]
@@ -177,7 +181,44 @@ impl<T: Transport> TerminalView<T> {
         &self.style
     }
 
-    pub(super) fn show_cursor_phase(&mut self, blink: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn cursor_for_frame(
+        &mut self,
+        grid: &Grid,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(usize, usize)> {
+        // A TUI can hide, redraw and show its cursor in separate PTY writes.
+        // Keep its last position across those writes, with a deadline for a sustained hide.
+        const HIDE_DELAY: Duration = Duration::from_millis(64);
+        let visible = grid.visible_cursor();
+        let size = grid.size();
+        if let Some(position) = visible.filter(|_| active && grid.display_offset() == 0) {
+            self.last_visible_cursor = Some(position);
+            self.cursor_hide = None;
+        } else if !active
+            || grid.display_offset() != 0
+            || self.last_visible_cursor.is_some_and(|(column, row)| {
+                column >= size.columns || row >= size.rows
+            })
+        {
+            self.last_visible_cursor = None;
+            self.cursor_hide = None;
+        } else if self.last_visible_cursor.is_some() && self.cursor_hide.is_none() {
+            self.cursor_hide = Some(cx.spawn(async move |view, cx| {
+                cx.background_executor().timer(HIDE_DELAY).await;
+                let _ = view.update(cx, |view, cx| {
+                    view.last_visible_cursor = None;
+                    view.cursor_hide = None;
+                    cx.notify();
+                });
+            }));
+        }
+
+        let show = self.show_cursor_phase(active && grid.cursor_blinks(), cx);
+        if show { visible.or(self.last_visible_cursor) } else { None }
+    }
+
+    fn show_cursor_phase(&mut self, blink: bool, cx: &mut Context<Self>) -> bool {
         const INTERVAL: Duration = Duration::from_millis(500);
         if !blink {
             self.cursor_blink = None;

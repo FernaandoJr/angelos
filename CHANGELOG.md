@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Preserve the terminal cursor's blink timing when an active chat redraws its prompt.
+- Preserve the terminal cursor across split redraws while an active chat streams output.
 
 ## v0.14.4
 
