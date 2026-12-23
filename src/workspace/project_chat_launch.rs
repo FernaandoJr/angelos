@@ -137,7 +137,7 @@ struct PreparedFallback {
     account: AccountId,
     thread: String,
     continuation: Option<live::AccountContinuation>,
-    _reservation: std::fs::File,
+    _reservation: Option<std::fs::File>,
 }
 
 struct ChatPreparation {
@@ -163,6 +163,44 @@ impl ChatPreparation {
             hosted,
             mut previous_live,
         } = self;
+        if let (
+            Some(scope),
+            ChatLaunch::Fallback {
+                accounts,
+                failure,
+                policy: Some(policy),
+            },
+        ) = (&hosted, &launch)
+            && previous_live.is_some()
+        {
+            let result = crate::terminal_host::PreparedAgent::rotate(
+                scope.clone(),
+                accounts.iter().map(|account| account.id.clone()).collect(),
+                failure.clone(),
+                policy.clone(),
+            );
+            return match result {
+                Ok(prepared) => {
+                    let account = prepared.account().to_owned();
+                    (
+                        Ok(PreparedChat {
+                            worktree: prepared.worktree,
+                            path: prepared.directory.clone(),
+                            live: prepared.runtime(),
+                            terminal: PreparedTerminal::Hosted(Box::new(prepared)),
+                            fallback: Some(PreparedFallback {
+                                account,
+                                thread: failure.thread.clone(),
+                                continuation: None,
+                                _reservation: None,
+                            }),
+                        }),
+                        None,
+                    )
+                }
+                Err((error, stopped)) => (Err(error), if stopped { None } else { previous_live }),
+            };
+        }
         let target = launch.target();
         let result = (|| {
             if let Some(hosted) = hosted
@@ -239,7 +277,7 @@ impl ChatPreparation {
                                 account: destination.id.clone(),
                                 thread: failure.thread.clone(),
                                 continuation: None,
-                                _reservation: reservation,
+                                _reservation: Some(reservation),
                             }),
                         )
                     } else {
@@ -290,7 +328,7 @@ impl ChatPreparation {
                                 account: account.id,
                                 thread: failure.thread,
                                 continuation,
-                                _reservation: reservation,
+                                _reservation: Some(reservation),
                             }),
                         )
                     }
@@ -376,8 +414,7 @@ impl Workspace {
         };
         // Every project chat is host-owned. The saved instance is used for
         // reattachment, while a fresh chat gets a new provider runtime.
-        let hosted = true;
-        if hosted && !matches!(&launch, ChatLaunch::Open) {
+        if matches!(&launch, ChatLaunch::Move(_)) {
             if target.is_some() {
                 self.error = Some(UiError::message("projectChatResumeUnsupported"));
                 cx.notify();
@@ -417,9 +454,12 @@ impl Workspace {
         };
         let previous_path = self.project_chat_paths.remove(&chat);
         let permissions = self.layout.agent_permission_mode;
-        let hosted = hosted.then(|| {
-            crate::terminal_host::OpenAgent::for_chat(project, chat, &binding, permissions)
-        });
+        let hosted = Some(crate::terminal_host::OpenAgent::for_chat(
+            project,
+            chat,
+            &binding,
+            permissions,
+        ));
         let account_id = account.id.clone();
         let expected_policy = match &launch {
             ChatLaunch::Fallback { policy, .. } => policy.clone(),
@@ -531,6 +571,19 @@ impl Workspace {
                             attempt.observation = None;
                         }
                         this.project_agents.remove(&chat);
+                        if is_fallback && binding.host_instance.is_some() {
+                            this.edit_project_sessions(|state| {
+                                if let Some(current) = state
+                                    .projects
+                                    .get_mut(&project)
+                                    .and_then(|session| session.chat_mut(&chat))
+                                    && current.account == binding.account
+                                    && current.host_instance == binding.host_instance
+                                {
+                                    current.host_instance = None;
+                                }
+                            });
+                        }
                         this.error = Some(UiError::context(key, error));
                         if this.tabs.contains(&tab) {
                             this.start_project_chat(project, chat, window, cx);

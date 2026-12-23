@@ -22,6 +22,7 @@ pub(super) struct AgentClient {
     directory: PathBuf,
     provider: ProviderId,
     status: Arc<Mutex<agent::AgentStatus>>,
+    delivered_quota_failure: Arc<Mutex<Option<crate::live::QuotaFailure>>>,
 }
 
 impl PreparedAgent {
@@ -34,9 +35,23 @@ impl PreparedAgent {
         };
         let mut connection = HostConnection::open(&endpoint)?;
         let (descriptor, worktree, instance) = connection.open_agent(&endpoint, &scope)?;
+        Ok(Self::from_opened(
+            endpoint, connection, scope, descriptor, worktree, instance, restored,
+        ))
+    }
+
+    fn from_opened(
+        endpoint: HostEndpoint,
+        connection: HostConnection,
+        scope: OpenAgent,
+        descriptor: SessionDescriptor,
+        worktree: Option<Uuid>,
+        instance: Uuid,
+        restored: bool,
+    ) -> Self {
         let directory = PathBuf::from(descriptor.working_directory);
         let status = Arc::new(Mutex::new(agent::AgentStatus::default()));
-        Ok(Self {
+        Self {
             endpoint,
             connection: Some(connection),
             client: AgentClient {
@@ -45,12 +60,88 @@ impl PreparedAgent {
                 directory: directory.clone(),
                 provider: ProviderId::new(descriptor.shell),
                 status,
+                delivered_quota_failure: Arc::default(),
             },
             directory,
             worktree,
             instance,
             restored,
-        })
+        }
+    }
+
+    pub(crate) fn rotate(
+        scope: OpenAgent,
+        candidates: Vec<String>,
+        failure: crate::live::QuotaFailure,
+        policy: crate::account_rotation::Policy,
+    ) -> Result<Self, (io::Error, bool)> {
+        let instance = scope
+            .expected_instance
+            .ok_or((io::ErrorKind::InvalidInput.into(), false))?;
+        let endpoint = read_endpoint_file().map_err(|error| (error, false))?;
+        let mut connection = HostConnection::open(&endpoint).map_err(|error| (error, false))?;
+        let thread = failure.thread.clone();
+        send_request(
+            &connection.writer,
+            &endpoint.capability,
+            Request::RotateAgent {
+                source: scope.clone(),
+                instance,
+                candidates: candidates.clone(),
+                failure,
+                policy,
+            },
+        )
+        .map_err(|error| (error, false))?;
+        match read_event(&mut connection.reader).map_err(|error| (error, true))? {
+            Event::AgentOpened {
+                descriptor,
+                worktree,
+                instance: Some(instance),
+            } if descriptor.host_generation == endpoint.generation
+                && descriptor.session_id == scope.chat
+                && descriptor.chat_id == Some(scope.chat)
+                && descriptor.project_id == Some(scope.project)
+                && candidates.contains(&descriptor.profile_id) =>
+            {
+                let destination = OpenAgent {
+                    thread: Some(thread),
+                    account: descriptor.profile_id.clone(),
+                    worktree,
+                    expected_instance: Some(instance),
+                    ..scope
+                };
+                Ok(Self::from_opened(
+                    endpoint,
+                    connection,
+                    destination,
+                    descriptor,
+                    worktree,
+                    instance,
+                    false,
+                ))
+            }
+            Event::AgentRotationFailed {
+                source_stopped,
+                conflict,
+            } => Err((
+                io::Error::new(
+                    if conflict {
+                        io::ErrorKind::AlreadyExists
+                    } else {
+                        io::ErrorKind::Other
+                    },
+                    "Codex host could not switch profiles",
+                ),
+                source_stopped,
+            )),
+            Event::Error { detail, .. } => Err((io::Error::other(detail), false)),
+            _ => Err((io::ErrorKind::InvalidData.into(), true)),
+        }
+    }
+
+    pub(crate) fn account(&self) -> &str {
+        &self.client.scope.account
     }
 
     pub(crate) fn runtime(&self) -> Box<dyn AgentRuntime> {
@@ -186,6 +277,20 @@ impl AgentRuntime for AgentClient {
 
     fn prompt_input(&self) -> Option<gpui_terminal::PromptInput> {
         (self.provider == ProviderId::CODEX).then_some(crate::provider::codex::PROMPT_INPUT)
+    }
+
+    fn take_quota_failure(&self) -> Option<crate::live::QuotaFailure> {
+        let failure = self.status.lock().ok()?.quota_failure.clone()?;
+        let mut delivered = self.delivered_quota_failure.lock().ok()?;
+        if delivered.as_ref() == Some(&failure) {
+            return None;
+        }
+        *delivered = Some(failure.clone());
+        Some(failure)
+    }
+
+    fn quota_witness(&self) -> Option<crate::live::QuotaFailure> {
+        self.status.lock().ok()?.rotation.clone()
     }
 
     fn turn_status(&self) -> TurnStatus {

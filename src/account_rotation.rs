@@ -13,7 +13,7 @@ pub(crate) enum Criterion {
     Reset,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(default)]
 pub(crate) struct Policy {
     pub enabled: bool,

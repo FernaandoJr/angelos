@@ -86,6 +86,13 @@ pub(crate) enum Request {
         agent: agent::OpenAgent,
         instance: Uuid,
     },
+    RotateAgent {
+        source: agent::OpenAgent,
+        instance: Uuid,
+        candidates: Vec<String>,
+        failure: crate::live::QuotaFailure,
+        policy: crate::account_rotation::Policy,
+    },
     AgentStatus {
         session_id: SessionId,
     },
@@ -138,6 +145,10 @@ pub(crate) enum Event {
         worktree: Option<Uuid>,
         #[serde(default)]
         instance: Option<Uuid>,
+    },
+    AgentRotationFailed {
+        source_stopped: bool,
+        conflict: bool,
     },
     AgentStatus(agent::AgentStatus),
     AgentStoppedForSignIn {
@@ -1054,6 +1065,44 @@ fn handle_request(
                 verified_agent,
                 events,
             )
+        }
+        Request::RotateAgent {
+            mut source,
+            instance,
+            candidates,
+            failure,
+            policy,
+        } => {
+            source.expected_instance = Some(instance);
+            *verified_agent = None;
+            match agent::rotate_session(
+                sessions, data, generation, &source, stopping, candidates, failure, policy,
+            ) {
+                Ok((descriptor, worktree, instance)) => {
+                    *verified_agent = Some((source.chat, instance));
+                    events
+                        .try_send(Event::AgentOpened {
+                            descriptor,
+                            worktree,
+                            instance: Some(instance),
+                        })
+                        .map_err(channel_error)
+                }
+                Err((error, source_stopped)) => {
+                    crate::diagnostics::event(
+                        "codex.account_handoff.failed",
+                        serde_json::json!({
+                            "chat": source.chat, "source_stopped": source_stopped, "error_kind": format!("{:?}", error.kind())
+                        }),
+                    );
+                    events
+                        .try_send(Event::AgentRotationFailed {
+                            source_stopped,
+                            conflict: error.kind() == io::ErrorKind::AlreadyExists,
+                        })
+                        .map_err(channel_error)
+                }
+            }
         }
         Request::AgentStatus { session_id } => {
             let table = sessions.lock().map_err(lock_error)?;

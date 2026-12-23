@@ -176,6 +176,10 @@ impl AgentRuntime for live::LiveSession {
         live::LiveSession::take_quota_failure(self)
     }
 
+    fn current_quota_failure(&self) -> Option<crate::live::QuotaFailure> {
+        live::LiveSession::current_quota_failure(self)
+    }
+
     fn quota_witness(&self) -> Option<live::QuotaFailure> {
         live::LiveSession::quota_witness(self)
     }

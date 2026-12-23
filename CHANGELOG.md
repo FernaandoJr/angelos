@@ -5,6 +5,9 @@
 ### Fixed
 
 - Preserve the terminal cursor across split redraws while an active chat streams output.
+- Restore Codex account rotation for background project chats. A successful switch keeps the same conversation and checkout, and unfinished work gets one continuation request.
+
+An existing v0.14.5 terminal host stays active through an update. To enable the fix for those sessions, finish running work, choose **Stop background terminals** from the app menu, and reopen the chats.
 
 ## v0.14.5
 
