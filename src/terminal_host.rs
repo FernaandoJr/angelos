@@ -36,6 +36,7 @@ const MAX_MESSAGE: u64 = 9 * 1024 * 1024;
 const HOST_RUNNING: u8 = 0;
 const HOST_STOPPING: u8 = 1;
 const HOST_STOPPED: u8 = 2;
+const EXITED_SESSION_RETENTION: Duration = Duration::from_secs(60);
 
 pub(crate) type SessionId = Uuid;
 
@@ -82,6 +83,11 @@ pub(crate) enum Request {
     AttachSession {
         session_id: SessionId,
     },
+    ResumeSession {
+        session_id: SessionId,
+        instance: Uuid,
+        next_sequence: u64,
+    },
     Input {
         session_id: SessionId,
         bytes: Vec<u8>,
@@ -121,6 +127,8 @@ pub(crate) enum Event {
         bytes: Vec<u8>,
     },
     Replay {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<Uuid>,
         chunks: Vec<OutputChunk>,
     },
     SessionExit {
@@ -141,6 +149,7 @@ pub(crate) enum ErrorCode {
     UnsupportedVersion,
     InvalidRequest,
     UnknownSession,
+    SessionBusy,
     StaleGeneration,
     ReplayUnavailable,
     HostUnavailable,
@@ -167,6 +176,7 @@ struct HostSession {
     terminal: Terminal<PtyTransport>,
     replay: ReplayBuffer,
     subscriber: Option<Subscriber>,
+    exited_at: Option<Instant>,
     _activity: Option<crate::projects::ActivityGuard>,
     agent: Option<agent::HostedAgent>,
 }
@@ -260,8 +270,8 @@ impl HostTransport {
                 "terminal directory is not UTF-8",
             )
         })?;
-        let stream = LocalSocketStream::connect(socket_name(&endpoint.address)?)?;
-        let writer = Arc::new(Mutex::new(stream.try_clone()?));
+        let mut connection = HostConnection::open(&endpoint)?;
+        let HostConnection { reader, writer } = &mut connection;
         let descriptor = SessionDescriptor {
             session_id: launch.id,
             profile_id: "desktop".into(),
@@ -273,10 +283,9 @@ impl HostTransport {
             columns: sink.size().columns as u16,
             host_generation: endpoint.generation,
         };
-        let mut reader = BufReader::new(stream);
         if launch.restore {
-            send_request(&writer, &endpoint.capability, Request::ListSessions)?;
-            let Event::Sessions { sessions } = read_event(&mut reader)? else {
+            send_request(writer, &endpoint.capability, Request::ListSessions)?;
+            let Event::Sessions { sessions } = read_event(reader)? else {
                 return Err(io::Error::other(
                     "terminal host did not return its session catalog",
                 ));
@@ -292,7 +301,7 @@ impl HostTransport {
             }
         } else {
             send_request(
-                &writer,
+                writer,
                 &endpoint.capability,
                 Request::CreateSession {
                     descriptor,
@@ -303,75 +312,241 @@ impl HostTransport {
                     },
                 },
             )?;
-            match read_event(&mut reader)? {
+            match read_event(reader)? {
                 Event::SessionCreated { .. } => {}
                 Event::Error { detail, .. } => return Err(io::Error::other(detail)),
                 _ => return Err(io::Error::other("terminal host rejected session creation")),
             }
         }
-        send_request(
-            &writer,
-            &endpoint.capability,
-            Request::AttachSession {
-                session_id: launch.id,
-            },
-        )?;
-        let reader_exited = Arc::clone(exited);
-        let disconnected = Arc::new(AtomicBool::new(false));
-        let reader_disconnected = Arc::clone(&disconnected);
-        let sink = sink.clone();
+        connection.run(&endpoint, launch.id, sink, exited, closing, &pending)
+    }
+}
+
+impl HostConnection {
+    fn run(
+        mut self,
+        endpoint: &HostEndpoint,
+        session_id: SessionId,
+        sink: &TerminalSink,
+        exited: &AtomicBool,
+        closing: &AtomicBool,
+        pending: &mpsc::Receiver<Request>,
+    ) -> io::Result<()> {
+        let mut request = Request::AttachSession { session_id };
+        loop {
+            let attachment = self.attach(endpoint, request)?;
+            let instance = attachment.instance;
+            let outcome = self.forward(endpoint, session_id, sink, closing, pending, attachment)?;
+            match outcome {
+                AttachmentEnd::Detached => return Ok(()),
+                AttachmentEnd::Exited(code) => {
+                    exited.store(true, Ordering::Release);
+                    sink.exited(gpui_terminal::ExitReport::new(code));
+                    return Ok(());
+                }
+                AttachmentEnd::Lost {
+                    next_sequence,
+                    error,
+                } => {
+                    let instance = instance.ok_or(error)?;
+                    // Reuse the original endpoint. A new host or PTY must not receive queued input.
+                    self = Self::open(endpoint)?;
+                    request = Request::ResumeSession {
+                        session_id,
+                        instance,
+                        next_sequence,
+                    };
+                }
+            }
+        }
+    }
+}
+
+struct HostConnection {
+    reader: BufReader<LocalSocketStream>,
+    writer: Arc<Mutex<LocalSocketStream>>,
+}
+
+struct Attachment {
+    instance: Option<Uuid>,
+    chunks: Vec<OutputChunk>,
+    requested_sequence: Option<u64>,
+}
+
+enum AttachmentEnd {
+    Detached,
+    Exited(Option<i32>),
+    Lost {
+        next_sequence: u64,
+        error: io::Error,
+    },
+}
+
+impl HostConnection {
+    fn open(endpoint: &HostEndpoint) -> io::Result<Self> {
+        let stream = LocalSocketStream::connect(socket_name(&endpoint.address)?)?;
+        Ok(Self {
+            writer: Arc::new(Mutex::new(stream.try_clone()?)),
+            reader: BufReader::new(stream),
+        })
+    }
+
+    fn attach(&mut self, endpoint: &HostEndpoint, request: Request) -> io::Result<Attachment> {
+        let resume = match &request {
+            Request::ResumeSession {
+                instance,
+                next_sequence,
+                ..
+            } => Some((*instance, *next_sequence)),
+            _ => None,
+        };
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let event = loop {
+            send_request(&self.writer, &endpoint.capability, request.clone())?;
+            let event = read_event(&mut self.reader)?;
+            if !matches!(
+                event,
+                Event::Error {
+                    code: ErrorCode::SessionBusy,
+                    ..
+                }
+            ) || Instant::now() >= deadline
+            {
+                break event;
+            }
+            thread::sleep(Duration::from_millis(25));
+        };
+        match event {
+            Event::Replay { instance, chunks }
+                if resume.is_none_or(|(id, _)| instance == Some(id)) =>
+            {
+                Ok(Attachment {
+                    instance,
+                    chunks,
+                    requested_sequence: resume.map(|(_, next)| next),
+                })
+            }
+            Event::Error { detail, .. } => Err(io::Error::other(detail)),
+            _ => Err(io::Error::other(
+                "terminal host did not acknowledge attachment",
+            )),
+        }
+    }
+
+    fn forward(
+        self,
+        endpoint: &HostEndpoint,
+        session_id: SessionId,
+        sink: &TerminalSink,
+        closing: &AtomicBool,
+        pending: &mpsc::Receiver<Request>,
+        attachment: Attachment,
+    ) -> io::Result<AttachmentEnd> {
+        let Self { writer, mut reader } = self;
+        let (finished, completion) = mpsc::sync_channel(1);
+        let output_sink = sink.clone();
         thread::Builder::new()
             .name("angelos-terminal-host-reader".into())
             .spawn(move || {
-                while let Ok(event) = read_event(&mut reader) {
-                    match event {
-                        Event::SessionOutput { bytes, .. } => sink.output(&bytes),
-                        Event::Replay { chunks } => {
-                            for chunk in chunks {
-                                sink.output(&chunk.bytes);
-                            }
-                        }
-                        Event::SessionExit { code, .. } => {
-                            reader_exited.store(true, std::sync::atomic::Ordering::Release);
-                            sink.exited(gpui_terminal::ExitReport::new(code));
-                            return;
-                        }
-                        Event::Error { detail, .. } => {
-                            sink.input_failed(io::Error::other(detail).into());
-                            reader_disconnected.store(true, Ordering::Release);
-                            reader_exited.store(true, Ordering::Release);
-                            sink.exited(gpui_terminal::ExitReport::new(None));
-                            return;
-                        }
-                        _ => {}
-                    }
-                }
-                reader_exited.store(true, std::sync::atomic::Ordering::Release);
-                reader_disconnected.store(true, Ordering::Release);
-                sink.input_failed(
-                    io::Error::new(io::ErrorKind::BrokenPipe, "terminal host disconnected").into(),
-                );
-                sink.exited(gpui_terminal::ExitReport::new(None));
+                let outcome = read_attachment(&mut reader, &output_sink, session_id, attachment);
+                let _ = finished.send(outcome);
             })?;
-        while !closing.load(Ordering::Acquire) && !disconnected.load(Ordering::Acquire) {
-            match pending.recv_timeout(Duration::from_millis(250)) {
+        let capability = &endpoint.capability;
+        let mut outcome = None;
+        let mut write_error = None;
+        while !closing.load(Ordering::Acquire) {
+            match completion.try_recv() {
+                Ok(result) => {
+                    outcome = Some(result);
+                    break;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => break,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            match pending.recv_timeout(Duration::from_millis(50)) {
                 Ok(request) if !closing.load(Ordering::Acquire) => {
-                    send_request(&writer, &endpoint.capability, request)?;
+                    if let Err(error) = send_request(&writer, capability, request) {
+                        write_error = Some(error);
+                        break;
+                    }
                 }
                 Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
         if closing.load(Ordering::Acquire) {
-            send_request(
-                &writer,
-                &endpoint.capability,
-                Request::CloseSession {
-                    session_id: launch.id,
-                },
-            )?;
+            send_request(&writer, capability, Request::CloseSession { session_id })?;
         }
-        send_request(&writer, &endpoint.capability, Request::Detach)
+        let detaching = send_request(&writer, capability, Request::Detach);
+        drop(writer);
+        if let Some(outcome) = outcome {
+            return outcome;
+        }
+        if let Some(error) = write_error {
+            return Err(error);
+        }
+        detaching?;
+        Ok(AttachmentEnd::Detached)
+    }
+}
+
+fn read_attachment(
+    reader: &mut BufReader<LocalSocketStream>,
+    sink: &TerminalSink,
+    session_id: SessionId,
+    attachment: Attachment,
+) -> io::Result<AttachmentEnd> {
+    let mut next_sequence = attachment
+        .requested_sequence
+        .or_else(|| attachment.chunks.first().map(|chunk| chunk.sequence))
+        .unwrap_or(0);
+    for chunk in attachment.chunks {
+        if chunk.sequence != next_sequence {
+            return Err(io::Error::other(
+                "terminal host returned discontinuous replay",
+            ));
+        }
+        sink.output(&chunk.bytes);
+        next_sequence += 1;
+    }
+    loop {
+        match read_event(reader) {
+            Ok(Event::SessionOutput {
+                session_id: id,
+                sequence,
+                bytes,
+            }) if id == session_id => {
+                if sequence != next_sequence {
+                    return Ok(AttachmentEnd::Lost {
+                        next_sequence,
+                        error: io::Error::other("terminal output sequence was interrupted"),
+                    });
+                }
+                sink.output(&bytes);
+                next_sequence += 1;
+            }
+            Ok(Event::SessionExit {
+                session_id: id,
+                code,
+            }) if id == session_id => return Ok(AttachmentEnd::Exited(code)),
+            Ok(Event::Error {
+                code: ErrorCode::ReplayUnavailable,
+                detail,
+            }) => {
+                return Ok(AttachmentEnd::Lost {
+                    next_sequence,
+                    error: io::Error::other(detail),
+                });
+            }
+            Ok(Event::Error { detail, .. }) => return Err(io::Error::other(detail)),
+            Ok(_) => return Err(io::Error::other("unexpected terminal host event")),
+            Err(error) => {
+                return Ok(AttachmentEnd::Lost {
+                    next_sequence,
+                    error,
+                });
+            }
+        }
     }
 }
 
@@ -472,9 +647,14 @@ pub(crate) fn run_host_at(data: PathBuf) -> io::Result<()> {
     let sessions: Sessions = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let data = Arc::new(data);
     let stopping = Arc::new(AtomicU8::new(HOST_RUNNING));
+    let mut last_reap = Instant::now();
     for stream in listener.incoming() {
         if stopping.load(Ordering::Acquire) == HOST_STOPPED {
             break;
+        }
+        if last_reap.elapsed() >= Duration::from_secs(5) {
+            last_reap = Instant::now();
+            reap_exited(&sessions, last_reap)?;
         }
         let stream = match stream {
             Ok(stream) => stream,
@@ -495,6 +675,23 @@ pub(crate) fn run_host_at(data: PathBuf) -> io::Result<()> {
             })?;
     }
     fs::remove_file(data.join(ENDPOINT_FILE))
+}
+
+fn reap_exited(sessions: &Sessions, now: Instant) -> io::Result<()> {
+    let expired: Vec<_> = sessions
+        .lock()
+        .map_err(lock_error)?
+        .extract_if(|_, session| {
+            session.subscriber.is_none()
+                && session.exited_at.is_some_and(|exited| {
+                    now.saturating_duration_since(exited) >= EXITED_SESSION_RETENTION
+                })
+        })
+        .map(|(_, session)| session)
+        .collect();
+    // Runtime teardown can wait on child processes. Release the catalog first.
+    drop(expired);
+    Ok(())
 }
 
 fn handle_client(
@@ -736,7 +933,7 @@ fn handle_request(
                 .try_send(Event::AgentStatus(status))
                 .map_err(channel_error)
         }
-        Request::AttachSession { session_id } => {
+        Request::AttachSession { session_id } | Request::ResumeSession { session_id, .. } => {
             let mut sessions = sessions.lock().map_err(lock_error)?;
             let session = sessions
                 .get_mut(&session_id)
@@ -746,14 +943,43 @@ fn handle_request(
                 })
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown session"))?;
             if session.subscriber.is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "terminal already attached",
-                ));
+                return events
+                    .try_send(Event::Error {
+                        code: ErrorCode::SessionBusy,
+                        detail: "terminal already attached".into(),
+                    })
+                    .map_err(channel_error);
             }
+            let chunks = if let Request::ResumeSession {
+                instance,
+                next_sequence,
+                ..
+            } = request
+            {
+                if instance != session.instance {
+                    return events
+                        .try_send(Event::Error {
+                            code: ErrorCode::StaleGeneration,
+                            detail: "the terminal process was replaced".into(),
+                        })
+                        .map_err(channel_error);
+                }
+                let Some(chunks) = session.replay.replay_from(next_sequence) else {
+                    return events
+                        .try_send(Event::Error {
+                            code: ErrorCode::ReplayUnavailable,
+                            detail: "requested terminal output is outside the replay window".into(),
+                        })
+                        .map_err(channel_error);
+                };
+                chunks
+            } else {
+                session.replay.chunks.iter().cloned().collect()
+            };
             events
                 .try_send(Event::Replay {
-                    chunks: session.replay.chunks.iter().cloned().collect(),
+                    instance: Some(session.instance),
+                    chunks,
                 })
                 .map_err(channel_error)?;
             if let Some(report) = session.terminal.exit_report() {
@@ -851,6 +1077,7 @@ fn install_session(
                 && let Some(session) = sessions.get_mut(&id)
                 && session.instance == instance
             {
+                session.exited_at = Some(Instant::now());
                 session.publish(Event::SessionExit {
                     session_id: id,
                     code: report.code,
@@ -867,6 +1094,7 @@ fn install_session(
             terminal,
             replay: ReplayBuffer::new(2 * 1024 * 1024, 20_000)?,
             subscriber: None,
+            exited_at: None,
             _activity: activity,
             agent,
         },
@@ -1006,14 +1234,35 @@ fn listen(
     #[cfg(unix)]
     let options = {
         use interprocess::os::unix::local_socket::ListenerOptionsExt;
-        match fs::remove_file(address) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
+        remove_stale_socket(address)?;
         options.mode(0o600)
     };
     options.create_sync()
+}
+
+#[cfg(unix)]
+fn remove_stale_socket(address: &str) -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+
+    match fs::symlink_metadata(address) {
+        Ok(metadata) if metadata.file_type().is_socket() => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "terminal host socket path is occupied by another file",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    }
+    match LocalSocketStream::connect(socket_name(address)?) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "terminal host socket is already live",
+        )),
+        Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(address),
+        Err(error) => Err(error),
+    }
 }
 
 fn socket_name(address: &str) -> io::Result<interprocess::local_socket::Name<'static>> {
@@ -1167,18 +1416,18 @@ impl ReplayBuffer {
         Some(chunk)
     }
 
-    #[cfg(test)]
-    pub(crate) fn after(&self, sequence: u64) -> Option<Vec<OutputChunk>> {
-        let Some(first) = self.chunks.front().map(|chunk| chunk.sequence) else {
-            return Some(Vec::new());
-        };
-        if sequence.saturating_add(1) < first {
+    fn replay_from(&self, next: u64) -> Option<Vec<OutputChunk>> {
+        let first = self
+            .chunks
+            .front()
+            .map_or(self.next_sequence, |chunk| chunk.sequence);
+        if next < first || next > self.next_sequence {
             return None;
         }
         Some(
             self.chunks
                 .iter()
-                .filter(|chunk| chunk.sequence > sequence)
+                .skip((next - first) as usize)
                 .cloned()
                 .collect(),
         )
