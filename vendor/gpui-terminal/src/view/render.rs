@@ -19,6 +19,7 @@ impl<T: Transport> Render for TerminalView<T> {
         #[cfg(windows)]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            self.paint_window_pending = false;
             self.paint_window = HasWindowHandle::window_handle(_window).ok().and_then(|handle| {
                 match handle.as_raw() {
                     RawWindowHandle::Win32(handle) => Some(handle),
@@ -28,6 +29,7 @@ impl<T: Transport> Render for TerminalView<T> {
         }
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
+        // PTY visibility and scrollback affect painting, but do not restart the blink phase.
         let blink = self.focus.is_focused(_window) && _window.is_window_active()
             && self.terminal.with_grid(|grid| grid.cursor_blinks());
         let show_cursor = self.show_cursor_phase(blink, cx);

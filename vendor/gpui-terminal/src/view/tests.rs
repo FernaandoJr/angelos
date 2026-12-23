@@ -114,6 +114,54 @@ fn typing_in_the_focused_view_writes_to_the_transport(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn redraws_that_hide_the_cursor_preserve_its_blink_phase(cx: &mut TestAppContext) {
+    use gpui_kit::Render as _;
+    use std::time::Duration;
+
+    let (harness, mut window_cx) = harness(cx);
+    let clock = cx.executor();
+    window_cx.update(|window, cx| {
+        window.activate_window();
+        harness.view.focus_handle(cx).focus(window, cx);
+    });
+    let advance = |millis| {
+        while clock.tick() {}
+        clock.advance_clock(Duration::from_millis(millis));
+        while clock.tick() {}
+    };
+    advance(0);
+    let render_phase = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            harness.view.update(cx, |view, cx| {
+                let _ = view.render(window, cx);
+                view.cursor_phase_is_on()
+            })
+        })
+    };
+    assert!(render_phase(&mut window_cx));
+    advance(500);
+    assert!(!render_phase(&mut window_cx));
+
+    for output in [
+        b"\x1b[?25l\rworking".as_slice(),
+        b"\x1b[?25h",
+        b"\x1b[?25l\rworking.",
+        b"\x1b[?25h",
+    ] {
+        harness.sink.output(output);
+        assert!(!render_phase(&mut window_cx));
+        advance(16);
+    }
+
+    advance(500);
+    assert!(render_phase(&mut window_cx));
+    advance(500);
+    assert!(!render_phase(&mut window_cx));
+    harness.sink.output(b"\x1b[2 q");
+    assert!(render_phase(&mut window_cx));
+}
+
+#[gpui_kit::test]
 fn clipboard_paste_writes_a_single_bracketed_payload(cx: &mut TestAppContext) {
     let (harness, mut cx) = harness(cx);
     harness.sink.output(b"\x1b[?2004h");

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Preserve the terminal cursor's blink timing when an active chat redraws its prompt.
+
 ## v0.14.4
 
 Angelos 0.14.4 fixes repeated Codex account switches and makes recovery more reliable.
