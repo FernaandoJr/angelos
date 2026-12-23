@@ -504,6 +504,16 @@ fn envelope_rejects_wrong_version_and_capability() {
         envelope.validate("secret").unwrap_err().kind(),
         io::ErrorKind::InvalidData
     );
+    assert_eq!(
+        envelope.rejection_code(&envelope.validate("secret").unwrap_err()),
+        ErrorCode::UnsupportedVersion
+    );
+    envelope.version = PROTOCOL_VERSION;
+    envelope.capability = "other".into();
+    assert_eq!(
+        envelope.rejection_code(&envelope.validate("secret").unwrap_err()),
+        ErrorCode::Unauthorized
+    );
 }
 
 #[test]

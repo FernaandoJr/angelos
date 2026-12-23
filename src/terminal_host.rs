@@ -880,11 +880,7 @@ fn handle_client(
         };
         if let Err(error) = envelope.validate(&endpoint.capability) {
             let _ = events.try_send(Event::Error {
-                code: if error.kind() == io::ErrorKind::PermissionDenied {
-                    ErrorCode::Unauthorized
-                } else {
-                    ErrorCode::UnsupportedVersion
-                },
+                code: envelope.rejection_code(&error),
                 detail: error.to_string(),
             });
             continue;
@@ -1543,6 +1539,16 @@ impl<T> Envelope<T> {
             ));
         }
         Ok(())
+    }
+
+    fn rejection_code(&self, error: &io::Error) -> ErrorCode {
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            ErrorCode::Unauthorized
+        } else if self.version != PROTOCOL_VERSION {
+            ErrorCode::UnsupportedVersion
+        } else {
+            ErrorCode::InvalidRequest
+        }
     }
 }
 
