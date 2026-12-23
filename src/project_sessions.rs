@@ -18,6 +18,8 @@ use crate::accounts::AccountId;
 pub(crate) struct ProjectSessions {
     pub selected_project: Option<Uuid>,
     pub projects: BTreeMap<Uuid, ProjectSession>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub standalone: Vec<StandaloneTerminal>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -33,12 +35,41 @@ pub(crate) struct ProjectChat {
     pub enabled: bool,
     pub worktree: Option<Uuid>,
     pub thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_instance: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ProjectTab {
     pub id: Uuid,
     pub content: ProjectTabContent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<ProjectSplit>,
+    #[serde(default)]
+    pub terminal_hosted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct StandaloneTerminal {
+    pub id: Uuid,
+    pub directory: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<ProjectSplit>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SplitDirection {
+    Right,
+    Down,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ProjectSplit {
+    pub id: Uuid,
+    pub directory: PathBuf,
+    pub direction: SplitDirection,
+    pub ratio: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +140,7 @@ impl ProjectSession {
                 enabled: true,
                 worktree,
                 thread: None,
+                host_instance: None,
             },
         );
         id
@@ -148,12 +180,19 @@ impl ProjectSession {
         self.tabs.push(ProjectTab {
             id,
             content: ProjectTabContent::Terminal { worktree, checkout },
+            split: None,
+            terminal_hosted: true,
         });
     }
 
     fn open_tab(&mut self, content: ProjectTabContent) -> Uuid {
         let id = Uuid::new_v4();
-        self.tabs.push(ProjectTab { id, content });
+        self.tabs.push(ProjectTab {
+            id,
+            content,
+            split: None,
+            terminal_hosted: false,
+        });
         self.active_tab = Some(id);
         id
     }
@@ -307,7 +346,20 @@ mod tests {
         let session = state.projects.entry(project).or_default();
         session.record_terminal(first, None, Some(checkout.clone()));
         session.record_terminal(second, None, None);
+        let split_id = Uuid::new_v4();
+        session.tabs[0].split = Some(ProjectSplit {
+            id: split_id,
+            directory: checkout.clone(),
+            direction: SplitDirection::Down,
+            ratio: 0.65,
+        });
         session.active_tab = Some(first);
+        let standalone = Uuid::new_v4();
+        state.standalone.push(StandaloneTerminal {
+            id: standalone,
+            directory: checkout.clone(),
+            split: None,
+        });
         state.save(data.path())?;
 
         let restored = ProjectSessions::load(data.path())?;
@@ -324,6 +376,34 @@ mod tests {
                 checkout: Some(checkout),
             }
         );
+        let split = session.tabs[0].split.as_ref().expect("persisted split");
+        assert_eq!(split.id, split_id);
+        assert_eq!(split.direction, SplitDirection::Down);
+        assert_eq!(split.ratio, 0.65);
+        assert_eq!(split.directory, data.path().join("feature checkout"));
+        assert!(session.tabs[1].split.is_none());
+        assert!(session.tabs[0].terminal_hosted);
+        assert_eq!(restored.standalone[0].id, standalone);
+        assert_eq!(restored.standalone[0].directory, split.directory);
+        Ok(())
+    }
+
+    #[test]
+    fn project_terminal_records_without_a_host_flag_decode_as_legacy() -> io::Result<()> {
+        let id = Uuid::new_v4();
+        let legacy = serde_json::json!({
+            "id": id,
+            "content": { "kind": "terminal", "worktree": null, "checkout": "workspace" },
+        });
+        let mut record: ProjectTab = serde_json::from_value(legacy)?;
+        assert!(!record.terminal_hosted);
+        assert_eq!(record.id, id);
+        record.terminal_hosted = true;
+        let persisted = serde_json::to_vec(&record)?;
+        let restored: ProjectTab = serde_json::from_slice(&persisted)?;
+        assert!(restored.terminal_hosted);
+        assert_eq!(restored.id, id);
+        assert_eq!(restored.content, record.content);
         Ok(())
     }
 

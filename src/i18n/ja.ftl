@@ -651,7 +651,9 @@ updateInstalling = インストールを準備中…
 updateDownloadFailed = アップデートのダウンロードまたは検証に失敗しました。もう一度お試しください。
 updateInstallFailed = アップデートをインストールできませんでした。診断ログを確認してください。
 updateInstalled = Angelos を更新しました。
-updateActiveAgents = エージェントが作業中です。今すぐインストールして再起動しますか？
+updateLocalSessions = ローカル端末とエージェントセッションが終了します。今すぐインストールして再起動しますか？
+updateStopAndInstall = ローカルセッションを終了してインストール
+updatePostpone = 後で
 
 projectChatPrivateWorktree = 専用ワークツリー
 projectChatMoveWorktree = チャットをワークツリーに移動
@@ -776,3 +778,12 @@ terminalCursorText = カーソル下のテキスト
 
 addLocalFolder = ローカルフォルダーを追加
 selectProjectFolder = プロジェクトフォルダーを選択
+terminalHostConnecting = 端末ホストに接続中…
+terminalHostConnected = バックグラウンド端末
+terminalHostReconnecting = 端末に再接続中…
+terminalHostRestored = 端末を復元しました
+terminalHostUnavailable = 端末ホストを利用できません
+terminalHostExited = 端末は終了しました
+retryTerminalConnection = 端末への再接続を試す
+stopBackgroundTerminals = バックグラウンド端末を終了
+confirmStopBackgroundTerminals = これらの端末で実行中のコマンドが終了します。

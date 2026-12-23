@@ -39,7 +39,9 @@ impl Workspace {
                     return;
                 }
                 match result {
-                    Ok((path, guard, worktree)) if !this.archive_busy => {
+                    Ok((path, guard, worktree))
+                        if !this.archive_busy && !this.installing_update() =>
+                    {
                         let take_focus = this.selected_project == previous_project
                             || this.selected_project == Some(project_id);
                         if reuse
@@ -62,6 +64,7 @@ impl Workspace {
                             project_id,
                             checkout.clone(),
                             Ok((path, guard)),
+                            false,
                             cx,
                         );
                         if let Some(state) = this.project_sessions.as_mut() {
@@ -92,6 +95,7 @@ impl Workspace {
         project: Uuid,
         checkout: PathBuf,
         result: io::Result<(PathBuf, crate::projects::ActivityGuard)>,
+        restore: bool,
         cx: &mut Context<Self>,
     ) {
         let (key, command) = self.shell_command();
@@ -107,7 +111,17 @@ impl Workspace {
         let (directory, guard) = match result {
             Ok((path, guard)) => {
                 let command = command.cwd(crate::platform::terminal_directory(&path));
-                self.add_terminal(id, title, command, cx);
+                self.add_terminal(
+                    id,
+                    title,
+                    command,
+                    Some(crate::terminal_host::Launch {
+                        project: Some(project),
+                        id,
+                        restore,
+                    }),
+                    cx,
+                );
                 (path, Some(guard))
             }
             Err(error) => {
@@ -204,11 +218,15 @@ impl Workspace {
                     else {
                         continue;
                     };
-                    if !this.projects.iter().any(|entry| entry.id == project)
-                        || !session.tabs.iter().any(|tab| tab.id == descriptor.id)
-                    {
+                    if !this.projects.iter().any(|entry| entry.id == project) {
                         continue;
                     }
+                    let Some(current) = session.tabs.iter().find(|tab| tab.id == descriptor.id)
+                    else {
+                        continue;
+                    };
+                    let split = current.split.clone();
+                    let restore = current.terminal_hosted;
                     let selected =
                         session.active_tab == Some(descriptor.id) || session.active_tab.is_none();
                     let tab = match descriptor.content {
@@ -231,11 +249,36 @@ impl Workspace {
                                 project,
                                 checkout,
                                 result,
+                                restore,
                                 cx,
                             );
+                            if !restore
+                                && let Some(record) = this
+                                    .project_sessions
+                                    .as_mut()
+                                    .and_then(|state| state.projects.get_mut(&project))
+                                    .and_then(|session| {
+                                        session.tabs.iter_mut().find(|tab| tab.id == descriptor.id)
+                                    })
+                            {
+                                record.terminal_hosted = true;
+                                this.queue_navigation_save(true, cx);
+                            }
                             Tab::Terminal(descriptor.id)
                         }
                     };
+                    if let Some(saved) = split
+                        && !this.split_terminals.iter().any(|split| split.owner == tab)
+                        && let Err(error) = this.install_split(
+                            tab.clone(),
+                            Some((Some(project), &saved)),
+                            saved.direction,
+                            true,
+                            cx,
+                        )
+                    {
+                        this.error = Some(error);
+                    }
                     if selected {
                         this.navigation
                             .remembered

@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::TerminalStyle;
 use super::metrics::CellMetrics;
-use crate::{Result, Terminal, TerminalEvent, Transport};
+use crate::{ConnectionState, Result, Terminal, TerminalEvent, Transport};
 
 /// Input capabilities of a CLI prompt, supplied by the application.
 #[derive(Clone, Copy)]
@@ -76,6 +76,7 @@ pub struct TerminalView<T> {
     pub(super) attachment_pending: bool,
     pub(super) attachments: Vec<tempfile::TempPath>,
     host_shortcut:               Option<fn(&gpui_kit::Keystroke) -> bool>,
+    connection_reported: Option<ConnectionState>,
 }
 
 impl<T: Transport> TerminalView<T> {
@@ -124,6 +125,7 @@ impl<T: Transport> TerminalView<T> {
                attachment_pending: false,
                attachments: Vec::new(),
                host_shortcut: None,
+               connection_reported: None,
                _keys: keys }
     }
 
@@ -263,6 +265,11 @@ impl<T: Transport> TerminalView<T> {
                 cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.clone()));
             }
             cx.emit(event);
+        }
+        if let Some(state) = self.terminal.connection_state()
+            && self.connection_reported.replace(state) != Some(state)
+        {
+            cx.emit(TerminalEvent::ConnectionChanged(state));
         }
         if !self.exit_reported
            && let Some(report) = self.terminal.exit_report()

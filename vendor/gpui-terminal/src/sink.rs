@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 
-use crate::{ExitReport, Grid, GridSize};
+use crate::{ConnectionState, ExitReport, Grid, GridSize};
 
 /// Sees every chunk of output before the grid parses it. Runs on the
 /// transport's reader thread, so it must not block.
@@ -26,7 +26,9 @@ struct Shared {
     on_output: Option<OutputHook>,
     on_exit:   Option<ExitHook>,
     exit:      Mutex<Option<ExitReport>>,
+    connection: Mutex<Option<ConnectionState>>,
     input_error: Mutex<Option<Arc<crate::Error>>>,
+    parse_output: bool,
     /// Bounded to one: a wake already queued covers every report after it,
     /// since the pump drains everything each time it runs.
     wake:      async_channel::Sender<()>,
@@ -34,13 +36,15 @@ struct Shared {
 
 impl TerminalSink {
     pub(crate) fn new(grid: Arc<Mutex<Grid>>, on_output: Option<OutputHook>,
-                      on_exit: Option<ExitHook>, wake: async_channel::Sender<()>)
+                      on_exit: Option<ExitHook>, wake: async_channel::Sender<()>, parse_output: bool)
                       -> Self {
         Self { shared: Arc::new(Shared { grid,
                                          on_output,
                                          on_exit,
                                          exit: Mutex::new(None),
+                                         connection: Mutex::new(None),
                                          input_error: Mutex::new(None),
+                                         parse_output,
                                          wake }), }
     }
 
@@ -52,8 +56,10 @@ impl TerminalSink {
         if let Some(on_output) = &self.shared.on_output {
             on_output(bytes);
         }
-        self.shared.grid.lock().feed(bytes);
-        self.wake();
+        if self.shared.parse_output {
+            self.shared.grid.lock().feed(bytes);
+            self.wake();
+        }
     }
 
     /// Reports that the far end ended. Only the first report counts.
@@ -85,7 +91,18 @@ impl TerminalSink {
         *self.shared.exit.lock()
     }
 
-    pub(crate) fn input_failed(&self, error: crate::Error) {
+    /// Reports a connection transition to the view independently of terminal output.
+    pub fn set_connection_state(&self, state: ConnectionState) {
+        *self.shared.connection.lock() = Some(state);
+        self.wake();
+    }
+
+    pub(crate) fn connection_state(&self) -> Option<ConnectionState> {
+        *self.shared.connection.lock()
+    }
+
+    /// Reports an asynchronous transport failure to the terminal view.
+    pub fn input_failed(&self, error: crate::Error) {
         *self.shared.input_error.lock() = Some(Arc::new(error));
         self.wake();
     }

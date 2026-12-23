@@ -223,6 +223,8 @@ mod fake_provider {
 
     struct FakeSession(PathBuf);
 
+    impl AgentRuntime for FakeSession {}
+
     impl AgentSession for FakeSession {
         fn terminal(&self) -> gpui_terminal::PtyCommand {
             gpui_terminal::PtyCommand::new("fake-cli").env("FAKE_HOME", self.0.as_os_str())

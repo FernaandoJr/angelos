@@ -123,8 +123,14 @@ impl ChatLaunch {
 struct PreparedChat {
     worktree: Option<Uuid>,
     path: PathBuf,
-    live: Box<dyn AgentSession>,
+    live: Box<dyn AgentRuntime>,
+    terminal: PreparedTerminal,
     fallback: Option<PreparedFallback>,
+}
+
+enum PreparedTerminal {
+    Local(PtyCommand),
+    Hosted(Box<crate::terminal_host::PreparedAgent>),
 }
 
 struct PreparedFallback {
@@ -141,11 +147,12 @@ struct ChatPreparation {
     saved_worktree: Option<Uuid>,
     permissions: accounts::AgentPermissionMode,
     launch: ChatLaunch,
-    previous_live: Option<Box<dyn AgentSession>>,
+    hosted: Option<crate::terminal_host::OpenAgent>,
+    previous_live: Option<Box<dyn AgentRuntime>>,
 }
 
 impl ChatPreparation {
-    fn prepare(self) -> (io::Result<PreparedChat>, Option<Box<dyn AgentSession>>) {
+    fn prepare(self) -> (io::Result<PreparedChat>, Option<Box<dyn AgentRuntime>>) {
         let Self {
             repository,
             account,
@@ -153,11 +160,39 @@ impl ChatPreparation {
             saved_worktree,
             permissions,
             launch,
+            hosted,
             mut previous_live,
         } = self;
         let target = launch.target();
         let result = (|| {
+            if let Some(hosted) = hosted
+                && matches!(&launch, ChatLaunch::Open)
+            {
+                let prepared = crate::terminal_host::PreparedAgent::open(hosted)?;
+                return Ok(PreparedChat {
+                    worktree: prepared.worktree,
+                    path: prepared.directory.clone(),
+                    live: prepared.runtime(),
+                    terminal: PreparedTerminal::Hosted(Box::new(prepared)),
+                    fallback: None,
+                });
+            }
             let data = crate::platform::data_dir()?;
+            if !matches!(&launch, ChatLaunch::Open)
+                && let Some(binding) = crate::project_sessions::ProjectSessions::load(&data)?
+                    .projects
+                    .get(&repository.id)
+                    .and_then(|project| project.chats().get(&chat))
+                    .filter(|binding| binding.host_instance.is_some())
+            {
+                let scope = crate::terminal_host::OpenAgent::for_chat(
+                    repository.id,
+                    chat,
+                    binding,
+                    permissions,
+                );
+                crate::terminal_host::PreparedAgent::stop_saved(scope)?;
+            }
             let guard = repository.session_guard(&data)?;
             let (path, worktree) = if repository.folder_backed
                 && target.or(saved_worktree).is_none()
@@ -192,51 +227,73 @@ impl ChatPreparation {
                     failure,
                     policy,
                 } => {
-                    let source = previous_live.as_mut().ok_or(io::ErrorKind::NotFound)?;
-                    let mut destination = None;
-                    let mut last_error =
-                        io::Error::other(UiError::message("projectChatFallbackUnavailable"));
-                    for account in accounts {
+                    if previous_live.is_none() {
+                        let destination = accounts.first().ok_or(io::ErrorKind::NotFound)?;
                         let reservation =
-                            match crate::account_rotation::reserve_profile(&account.home) {
-                                Ok(reservation) => reservation,
-                                Err(error) => {
-                                    last_error = error;
-                                    continue;
+                            crate::account_rotation::reserve_profile(&destination.home)?;
+                        let live =
+                            start_agent(destination, Some(&failure.thread), checkout, permissions)?;
+                        (
+                            live,
+                            Some(PreparedFallback {
+                                account: destination.id.clone(),
+                                thread: failure.thread.clone(),
+                                continuation: None,
+                                _reservation: reservation,
+                            }),
+                        )
+                    } else {
+                        let source = previous_live.as_mut().ok_or(io::ErrorKind::NotFound)?;
+                        let mut destination = None;
+                        let mut last_error =
+                            io::Error::other(UiError::message("projectChatFallbackUnavailable"));
+                        for account in accounts {
+                            let reservation =
+                                match crate::account_rotation::reserve_profile(&account.home) {
+                                    Ok(reservation) => reservation,
+                                    Err(error) => {
+                                        last_error = error;
+                                        continue;
+                                    }
+                                };
+                            match source.prepare_account_fallback(
+                                &account.home,
+                                &failure,
+                                policy.as_ref(),
+                            ) {
+                                Ok(handoff) => {
+                                    destination = Some((account, handoff, reservation));
+                                    break;
                                 }
-                            };
-                        match source.prepare_account_fallback(
-                            &account.home,
-                            &failure,
-                            policy.as_ref(),
-                        ) {
-                            Ok(handoff) => {
-                                destination = Some((account, handoff, reservation));
-                                break;
+                                Err(error) if !source.account_fallback_stopped() => {
+                                    last_error = error
+                                }
+                                Err(error) => return Err(error),
                             }
-                            Err(error) if !source.account_fallback_stopped() => last_error = error,
-                            Err(error) => return Err(error),
                         }
+                        let (account, handoff, reservation) = destination.ok_or_else(|| {
+                            rotation_stage("preflight", &last_error);
+                            last_error
+                        })?;
+                        drop(previous_live.take());
+                        let live =
+                            start_agent(&account, Some(&failure.thread), checkout, permissions)
+                                .inspect_err(|error| rotation_stage("destination_start", error))?;
+                        let continuation = live
+                            .confirm_account_fallback(&handoff.identity, handoff.unfinished)
+                            .inspect_err(|error| {
+                                rotation_stage("destination_confirmation", error)
+                            })?;
+                        (
+                            live,
+                            Some(PreparedFallback {
+                                account: account.id,
+                                thread: failure.thread,
+                                continuation,
+                                _reservation: reservation,
+                            }),
+                        )
                     }
-                    let (account, handoff, reservation) = destination.ok_or_else(|| {
-                        rotation_stage("preflight", &last_error);
-                        last_error
-                    })?;
-                    drop(previous_live.take());
-                    let live = start_agent(&account, Some(&failure.thread), checkout, permissions)
-                        .inspect_err(|error| rotation_stage("destination_start", error))?;
-                    let continuation = live
-                        .confirm_account_fallback(&handoff.identity, handoff.unfinished)
-                        .inspect_err(|error| rotation_stage("destination_confirmation", error))?;
-                    (
-                        live,
-                        Some(PreparedFallback {
-                            account: account.id,
-                            thread: failure.thread,
-                            continuation,
-                            _reservation: reservation,
-                        }),
-                    )
                 }
                 ordinary => {
                     drop(previous_live.take());
@@ -248,10 +305,15 @@ impl ChatPreparation {
                 }
             };
             live.hold_checkout(guard);
+            let terminal = PreparedTerminal::Local(
+                live.terminal()
+                    .env("ANGELOS_PROJECT_CHAT", chat.to_string()),
+            );
             Ok::<_, io::Error>(PreparedChat {
                 worktree,
                 path,
                 live,
+                terminal,
                 fallback,
             })
         })();
@@ -284,7 +346,11 @@ impl Workspace {
             }
             _ => false,
         };
-        if self.archive_busy || busy {
+        if self.archive_busy
+            || busy
+            || self.installing_update()
+            || self.stopping_hosted_chats.contains(&chat)
+        {
             if target.is_some() {
                 self.error = Some(UiError::message("projectChatWaitForIdle"));
                 cx.notify();
@@ -308,6 +374,16 @@ impl Workspace {
         let Some(binding) = self.project_chat_binding(project, chat).cloned() else {
             return;
         };
+        // Every project chat is host-owned. The saved instance is used for
+        // reattachment, while a fresh chat gets a new provider runtime.
+        let hosted = true;
+        if hosted && !matches!(&launch, ChatLaunch::Open) {
+            if target.is_some() {
+                self.error = Some(UiError::message("projectChatResumeUnsupported"));
+                cx.notify();
+            }
+            return;
+        }
         if target.is_some() && target == binding.worktree {
             return;
         }
@@ -341,6 +417,9 @@ impl Workspace {
         };
         let previous_path = self.project_chat_paths.remove(&chat);
         let permissions = self.layout.agent_permission_mode;
+        let hosted = hosted.then(|| {
+            crate::terminal_host::OpenAgent::for_chat(project, chat, &binding, permissions)
+        });
         let account_id = account.id.clone();
         let expected_policy = match &launch {
             ChatLaunch::Fallback { policy, .. } => policy.clone(),
@@ -355,6 +434,7 @@ impl Workspace {
                 saved_worktree: binding.worktree,
                 permissions,
                 launch,
+                hosted,
                 previous_live,
             };
             let (result, recoverable) = cx
@@ -366,6 +446,16 @@ impl Workspace {
                     || this
                         .project_chat_account(project, chat)
                         .is_none_or(|account| account.id != account_id)
+                    || result
+                        .as_ref()
+                        .is_ok_and(|prepared| prepared.live.is_hosted())
+                        && this
+                            .project_chat_binding(project, chat)
+                            .is_none_or(|current| {
+                                current.thread != binding.thread
+                                    || current.worktree != binding.worktree
+                                    || current.host_instance != binding.host_instance
+                            })
                 {
                     this.stop_project_chat(chat, cx);
                     cx.background_spawn(async move { drop((result, recoverable)) })
@@ -471,32 +561,52 @@ impl Workspace {
             worktree,
             path,
             live,
+            terminal: prepared_terminal,
             fallback,
         } = prepared;
-        let view = terminal(
-            live.terminal()
-                .env("ANGELOS_PROJECT_CHAT", chat.to_string()),
-            self.terminal_view_style(cx),
-            live.prompt_input(),
-            cx,
-        )
+        let instance = match &prepared_terminal {
+            PreparedTerminal::Local(_) => None,
+            PreparedTerminal::Hosted(agent) => Some(agent.instance),
+        };
+        let style = self.terminal_view_style(cx);
+        let prompt = live.prompt_input();
+        let view = match prepared_terminal {
+            PreparedTerminal::Local(command) => terminal(None, command, style, prompt, cx),
+            PreparedTerminal::Hosted(agent) => connect_terminal(
+                |sink| agent.attach(sink).map(TerminalTransport::Host),
+                style,
+                prompt,
+                cx,
+            ),
+        }
         .and_then(|terminal| {
-            let saved = self.edit_project_sessions(|state| {
-                let binding = state
-                    .projects
-                    .get_mut(&project)
-                    .unwrap()
-                    .chat_mut(&chat)
-                    .unwrap();
-                binding.worktree = worktree;
-                if let Some(fallback) = &fallback {
-                    binding.account = fallback.account.clone();
-                    binding.thread = Some(fallback.thread.clone());
-                }
-            });
+            let unchanged = instance.is_some()
+                && self
+                    .project_chat_binding(project, chat)
+                    .is_some_and(|binding| {
+                        binding.worktree == worktree && binding.host_instance == instance
+                    });
+            let saved = unchanged
+                || self.edit_project_sessions(|state| {
+                    let binding = state
+                        .projects
+                        .get_mut(&project)
+                        .unwrap()
+                        .chat_mut(&chat)
+                        .unwrap();
+                    binding.worktree = worktree;
+                    binding.host_instance = instance;
+                    if let Some(fallback) = &fallback {
+                        binding.account = fallback.account.clone();
+                        binding.thread = Some(fallback.thread.clone());
+                    }
+                });
             if saved {
                 Ok(terminal)
             } else {
+                if instance.is_some() {
+                    let _ = terminal.read(cx).terminal().terminate();
+                }
                 if fallback.is_some() {
                     diagnostics::event(
                         "codex.account_handoff.failed",
@@ -533,10 +643,17 @@ impl Workspace {
             terminal.focus_handle(cx).focus(window, cx);
         }
         let subscription = cx.subscribe_in(&terminal, window, move |this, terminal, event, _, cx| {
+            if matches!(event, TerminalEvent::ConnectionChanged(_)) {
+                cx.notify();
+            }
             if matches!(event, TerminalEvent::Exited(_))
                 && matches!(this.project_agents.get(&chat), Some(AgentState::Ready { terminal: active, .. }) if active.entity_id() == terminal.entity_id())
+                && terminal.read(cx).terminal().connection_state() != Some(gpui_terminal::ConnectionState::Unavailable)
             {
                 this.stop_project_chat(chat, cx);
+                if let Some(instance) = instance {
+                    this.clear_hosted_chat(project, chat, instance);
+                }
                 let name = crate::i18n::message!(crate::i18n::Language::resolve(this.layout.language), "genericAgent");
                 this.project_agents.insert(chat, AgentState::Failed(UiError::with_arg("agentSessionEnded", "name", name)));
                 cx.notify();

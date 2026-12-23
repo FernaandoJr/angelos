@@ -129,7 +129,13 @@ impl<T: Transport> Render for TerminalView<T> {
                          super::entity::TerminalInputNotice::ImageFailed(detail) => {
                              format!("{} {detail}", self.style.image_failed).into()
                          }
-                         super::entity::TerminalInputNotice::External(detail) => format!("{} {detail}", self.style.input_failed).into(),
+                         super::entity::TerminalInputNotice::External(detail) => {
+                             if self.terminal.connection_state() == Some(crate::ConnectionState::Unavailable) {
+                                 detail.clone().into()
+                             } else {
+                                 format!("{} {detail}", self.style.input_failed).into()
+                             }
+                         },
                      })
              }))
     }

@@ -11,6 +11,7 @@ whatsapp = ["dep:qrcode", "dep:tokio", "dep:whatsapp-rust"]
 [dependencies]
 chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
 fontdb = "=0.23.0"
+interprocess = "2.4.11"
 gpui-kit = "=0.12.0"
 gpui-icons = "=0.8.0"
 gpui-pre-reqwest = { version = "=0.12.15", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
@@ -44,6 +45,7 @@ raw-window-handle = "=0.6.2"
 tray-icon = { version = "=0.28.0", default-features = false }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_UI_Shell"] }
 zip = { version = "4", default-features = false, features = ["deflate"] }
+widestring = "1.2.1"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "=3.0.12"

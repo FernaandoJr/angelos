@@ -34,13 +34,48 @@ use crate::{
     automatic_window::CheckRecord,
     i18n::UiError,
     live,
-    provider::{self, AgentSession, Capability, ProviderId},
+    provider::{self, AgentRuntime, AgentSession, Capability, ProviderId},
     settings::SettingsPage,
     updates::{self, UpdateCheck, UpdateCheckSource},
     usage::{self, ProfileUsage},
 };
 
-pub(crate) type Terminal = TerminalView<PtyTransport>;
+pub(crate) type Terminal = TerminalView<TerminalTransport>;
+
+pub(crate) enum TerminalTransport {
+    Local(PtyTransport),
+    Host(crate::terminal_host::HostTransport),
+}
+
+impl gpui_terminal::Transport for TerminalTransport {
+    fn write(&mut self, bytes: &[u8]) -> gpui_terminal::Result<()> {
+        match self {
+            Self::Local(transport) => transport.write(bytes),
+            Self::Host(transport) => transport.write(bytes),
+        }
+    }
+
+    fn resize(&mut self, size: gpui_terminal::GridSize) -> gpui_terminal::Result<()> {
+        match self {
+            Self::Local(transport) => transport.resize(size),
+            Self::Host(transport) => transport.resize(size),
+        }
+    }
+
+    fn terminate(&mut self) -> gpui_terminal::Result<()> {
+        match self {
+            Self::Local(transport) => transport.terminate(),
+            Self::Host(transport) => transport.terminate(),
+        }
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        match self {
+            Self::Local(transport) => transport.process_id(),
+            Self::Host(transport) => transport.process_id(),
+        }
+    }
+}
 
 pub(crate) enum TerminalTitle {
     Named(String),
@@ -103,11 +138,7 @@ pub(crate) enum Tab {
     Terminal(Uuid),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SplitDirection {
-    Right,
-    Down,
-}
+pub(crate) use crate::project_sessions::SplitDirection;
 
 pub(crate) struct TerminalSplit {
     pub(crate) owner: Tab,
@@ -115,7 +146,7 @@ pub(crate) struct TerminalSplit {
     pub(crate) direction: SplitDirection,
     pub(crate) ratio: f32,
     pub(crate) expanded: Option<bool>,
-    _guard: Option<crate::projects::ActivityGuard>,
+    hosted: Option<(Option<Uuid>, Uuid)>,
 }
 
 pub(crate) enum AgentState {
@@ -124,7 +155,7 @@ pub(crate) enum AgentState {
     },
     Ready {
         terminal: Entity<Terminal>,
-        live: Box<dyn AgentSession>,
+        live: Box<dyn AgentRuntime>,
         conversation_title: Option<String>,
         turn_status: live::TurnStatus,
         _subscription: Subscription,
@@ -154,6 +185,7 @@ pub(crate) struct Workspace {
     pub(crate) git_panel: git_panel::GitPanelState,
     pub(crate) projects: Vec<crate::projects::Project>,
     pub(crate) project_agents: std::collections::HashMap<Uuid, AgentState>,
+    stopping_hosted_chats: std::collections::HashSet<Uuid>,
     project_chat_paths: std::collections::HashMap<Uuid, PathBuf>,
     pub(crate) project_sessions: Option<crate::project_sessions::ProjectSessions>,
     pub(crate) worktree_branch: Entity<InputState>,
@@ -382,6 +414,7 @@ impl Workspace {
         })
     }
 
+    #[cfg(windows)]
     pub(crate) fn has_active_agent_turns(&self) -> bool {
         self.project_agents.values().any(|state| {
             matches!(
@@ -674,6 +707,71 @@ impl Workspace {
         }
     }
 
+    fn clear_hosted_chat(&mut self, project: Uuid, chat: Uuid, instance: Uuid) -> bool {
+        if self
+            .project_chat_binding(project, chat)
+            .and_then(|binding| binding.host_instance)
+            != Some(instance)
+        {
+            return true;
+        }
+        self.edit_project_sessions(|state| {
+            if let Some(binding) = state
+                .projects
+                .get_mut(&project)
+                .and_then(|session| session.chat_mut(&chat))
+            {
+                binding.host_instance = None;
+            }
+        })
+    }
+
+    fn close_hosted_chat(
+        &mut self,
+        project: Uuid,
+        chat: Uuid,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(binding) = self.project_chat_binding(project, chat) else {
+            return;
+        };
+        let Some(instance) = binding.host_instance else {
+            return;
+        };
+        let scope = crate::terminal_host::OpenAgent::for_chat(
+            project,
+            chat,
+            binding,
+            self.layout.agent_permission_mode,
+        );
+        if !self.stopping_hosted_chats.insert(chat) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(
+                    async move { crate::terminal_host::PreparedAgent::stop_saved(scope) },
+                )
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.stopping_hosted_chats.remove(&chat);
+                match result {
+                    Ok(()) => {
+                        if this.clear_hosted_chat(project, chat, instance)
+                            && this.tabs.contains(&Tab::ProjectChat { project, chat })
+                        {
+                            this.start_project_chat(project, chat, window, cx);
+                        }
+                    }
+                    Err(error) => this.set_io_error(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn focus_account_chat(
         &mut self,
         account: &AccountId,
@@ -920,13 +1018,37 @@ fn start_agent(
     })
 }
 fn terminal(
+    hosted: Option<crate::terminal_host::Launch>,
     command: PtyCommand,
     style: gpui_terminal::TerminalStyle,
     prompt_input: Option<gpui_terminal::PromptInput>,
     cx: &mut App,
 ) -> Result<Entity<Terminal>, UiError> {
+    connect_terminal(
+        |sink| {
+            if let Some(launch) = hosted {
+                crate::terminal_host::HostTransport::spawn(launch, command, sink)
+                    .map(TerminalTransport::Host)
+            } else {
+                PtyTransport::spawn(&command, sink)
+                    .map(TerminalTransport::Local)
+                    .map_err(|error| io::Error::other(error.to_string()))
+            }
+        },
+        style,
+        prompt_input,
+        cx,
+    )
+}
+
+fn connect_terminal(
+    transport: impl FnOnce(gpui_terminal::TerminalSink) -> io::Result<TerminalTransport>,
+    style: gpui_terminal::TerminalStyle,
+    prompt_input: Option<gpui_terminal::PromptInput>,
+    cx: &mut App,
+) -> Result<Entity<Terminal>, UiError> {
     TerminalBuilder::new()
-        .connect(|sink| PtyTransport::spawn(&command, sink))
+        .connect(transport)
         .map(|terminal| {
             cx.new(|cx| {
                 let view = TerminalView::new(terminal, style, cx)

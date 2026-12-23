@@ -189,14 +189,15 @@ impl Workspace {
         self.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let live = loop {
+            let (live, hosted) = loop {
                 let Ok(ready) = this.update_in(cx, |this, _, _| {
                     if this.usage_poll_running
                         || chats.iter().any(|(_, chat)| {
-                            matches!(
-                                this.project_agents.get(chat),
-                                Some(AgentState::Starting { .. })
-                            )
+                            this.stopping_hosted_chats.contains(chat)
+                                || matches!(
+                                    this.project_agents.get(chat),
+                                    Some(AgentState::Starting { .. })
+                                )
                         })
                         || this.browser_logins.get(&id) == Some(&None)
                         || this.profile_checks.get(&id).is_some_and(Option::is_none)
@@ -212,7 +213,21 @@ impl Workspace {
                             sessions.push(live);
                         }
                     }
-                    Some(sessions)
+                    let hosted = chats
+                        .iter()
+                        .filter_map(|(project, chat)| {
+                            let binding = this.project_chat_binding(*project, *chat)?;
+                            let instance = binding.host_instance?;
+                            let scope = crate::terminal_host::OpenAgent::for_chat(
+                                *project,
+                                *chat,
+                                binding,
+                                this.layout.agent_permission_mode,
+                            );
+                            Some((scope, instance))
+                        })
+                        .collect::<Vec<_>>();
+                    Some((sessions, hosted))
                 }) else {
                     return;
                 };
@@ -223,15 +238,28 @@ impl Workspace {
                     .timer(std::time::Duration::from_millis(100))
                     .await;
             };
-            let result = cx
+            let (result, stopped) = cx
                 .background_spawn(async move {
                     drop(live);
-                    accounts::delete_account(&account)
+                    let mut stopped = Vec::new();
+                    let result = (|| {
+                        for (scope, instance) in hosted {
+                            let project = scope.project;
+                            let chat = scope.chat;
+                            crate::terminal_host::PreparedAgent::stop_saved(scope)?;
+                            stopped.push((project, chat, instance));
+                        }
+                        accounts::delete_account(&account)
+                    })();
+                    (result, stopped)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.deleting_provider_account = None;
                 if let Err(error) = result {
+                    for (project, chat, instance) in stopped {
+                        this.clear_hosted_chat(project, chat, instance);
+                    }
                     this.error = Some(UiError::with_arg(
                         "accountDeletionFailed",
                         "detail",

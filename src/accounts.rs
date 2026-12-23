@@ -162,7 +162,7 @@ fn read_workspace_state(root: &Path) -> io::Result<WorkspaceState> {
     }
 }
 
-fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<WorkspaceState> {
+pub(crate) fn load_workspace_from(root: &Path, accounts: &[Account]) -> io::Result<WorkspaceState> {
     let mut state = read_workspace_state(root)?;
     state.custom_themes.migrate_selection();
     if state.appearance == crate::theme::Appearance::HighContrast {

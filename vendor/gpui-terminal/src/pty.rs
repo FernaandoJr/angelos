@@ -51,6 +51,15 @@ impl PtyCommand {
         self
     }
 
+    pub fn args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<OsString>,
+    {
+        self.args.extend(args.into_iter().map(Into::into));
+        self
+    }
+
     pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cwd = Some(dir.into());
         self
@@ -66,6 +75,23 @@ impl PtyCommand {
     pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
         self.env_remove.push(key.into());
         self
+    }
+
+    /// Returns the command components for an external terminal host.
+    /// Environment overrides remain owned by the local transport until the
+    /// host protocol gains a typed environment policy.
+    pub fn host_components(&self) -> Option<(String, Vec<String>, PathBuf)> {
+        if !self.env.is_empty() || !self.env_remove.is_empty() {
+            return None;
+        }
+        let program = self.program.to_str()?.to_owned();
+        let args = self
+            .args
+            .iter()
+            .map(|arg| arg.to_str().map(ToOwned::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        let cwd = self.cwd.clone()?;
+        Some((program, args, cwd))
     }
 
     fn to_builder(&self) -> CommandBuilder {
@@ -119,7 +145,10 @@ pub struct PtyTransport {
     killer: Box<dyn ChildKiller + Send + Sync>,
     /// The child's PID, read once at spawn.
     pid:    Option<u32>,
+    #[cfg(unix)]
     master: Box<dyn MasterPty + Send>,
+    #[cfg(windows)]
+    master: Arc<parking_lot::Mutex<Option<Box<dyn MasterPty + Send>>>>,
     /// Set once the reader thread has reaped the child.
     ///
     /// `portable_pty` goes on reporting the PID it spawned after the process
@@ -146,11 +175,33 @@ impl PtyTransport {
         let reader = pair.master.try_clone_reader().map_err(Error::transport)?;
         let writer = pair.master.take_writer().map_err(Error::transport)?;
         let exited = Arc::new(AtomicBool::new(false));
+        #[cfg(unix)]
+        let master = pair.master;
+        #[cfg(unix)]
+        let wait_for_exit = move || wait_for_child(child);
+        #[cfg(windows)]
+        let master = Arc::new(parking_lot::Mutex::new(Some(pair.master)));
+        #[cfg(windows)]
+        let wait_for_exit = {
+            let (finished, status) = mpsc::sync_channel(1);
+            let master = Arc::clone(&master);
+            let exited = Arc::clone(&exited);
+            // ConPTY owns the output pipe until the pseudoconsole closes. Wait
+            // for the child concurrently and close it while output still drains.
+            thread::Builder::new().name("gpui-terminal-conpty-wait".into()).spawn(move || {
+                let code = wait_for_child(child);
+                exited.store(true, Ordering::Release);
+                let master = master.lock().take();
+                drop(master);
+                let _ = finished.send(code);
+            })?;
+            move || status.recv().ok().flatten()
+        };
         thread::Builder::new().name("gpui-terminal-pty".into())
                               .spawn({
                                   let exited = Arc::clone(&exited);
                                   let sink = sink.clone();
-                                  move || read_until_exit(reader, child, &exited, &sink)
+                                  move || read_until_exit(reader, wait_for_exit, &exited, &sink)
                               })?;
         let (input, requests) = mpsc::sync_channel::<Vec<u8>>(32);
         let input_stopped = Arc::new(AtomicBool::new(false));
@@ -175,7 +226,7 @@ impl PtyTransport {
                   input_stopped,
                   killer,
                   pid,
-                  master: pair.master,
+                  master,
                   exited })
     }
 }
@@ -183,7 +234,7 @@ impl PtyTransport {
 /// The reader thread: forward output until end-of-file, then reap the child
 /// and report how it ended. It owns the child outright - no lock that
 /// teardown would wait on while `wait` blocks.
-fn read_until_exit(mut reader: Box<dyn Read + Send>, mut child: Box<dyn Child + Send + Sync>,
+fn read_until_exit(mut reader: Box<dyn Read + Send>, wait_for_exit: impl FnOnce() -> Option<i32>,
                    exited: &AtomicBool, sink: &TerminalSink) {
     let mut buffer = [0_u8; PTY_READ_BUFFER];
     loop {
@@ -192,11 +243,14 @@ fn read_until_exit(mut reader: Box<dyn Read + Send>, mut child: Box<dyn Child + 
             Ok(size) => sink.output(&buffer[..size]),
         }
     }
-    let code = wait(&mut *child).ok()
-                                .map(|status| status.exit_code() as i32);
+    let code = wait_for_exit();
     // Before the report, so anything it wakes already sees no live process.
     exited.store(true, Ordering::Release);
     sink.exited(ExitReport::new(code));
+}
+
+fn wait_for_child(mut child: Box<dyn Child + Send + Sync>) -> Option<i32> {
+    wait(&mut *child).ok().map(|status| status.exit_code() as i32)
 }
 
 /// `child.wait()`, retried when a signal interrupts it rather than reporting
@@ -281,7 +335,16 @@ impl Transport for PtyTransport {
     }
 
     fn resize(&mut self, size: GridSize) -> Result<()> {
-        self.master.resize(pty_size(size)).map_err(Error::transport)
+        #[cfg(unix)]
+        {
+            self.master.resize(pty_size(size)).map_err(Error::transport)
+        }
+        #[cfg(windows)]
+        {
+            self.master.lock().as_ref().map_or(Ok(()), |master| {
+                master.resize(pty_size(size)).map_err(Error::transport)
+            })
+        }
     }
 
     fn terminate(&mut self) -> Result<()> {

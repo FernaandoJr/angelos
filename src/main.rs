@@ -21,6 +21,7 @@ mod project_sessions;
 mod projects;
 mod provider;
 mod settings;
+mod terminal_host;
 #[cfg(test)]
 mod test_support;
 mod theme;
@@ -47,8 +48,20 @@ use workspace::Workspace;
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
     match args.peek().and_then(|arg| arg.to_str()) {
+        Some("--terminal-host") => return terminal_host::run_host(),
+        Some("--stop-terminal-host") => return terminal_host::stop_host(),
+        Some("--terminal-host-data") => {
+            preview::init_child_data()?;
+            args.next();
+            let data = args
+                .next()
+                .map(PathBuf::from)
+                .ok_or_else(|| io::Error::other("missing terminal host data directory"))?;
+            return terminal_host::run_host_at(data);
+        }
         Some("--update-version") => return io::stdout().write_all(updates::INSTALLED.as_bytes()),
         Some("--apply-update") => {
+            preview::init_child_data()?;
             args.next();
             let plan = args
                 .next()
@@ -223,9 +236,6 @@ fn run_desktop(
                 });
                 #[cfg(windows)]
                 tray::install(&workspace, window, cx, &title);
-                if preview::data().is_some() {
-                    return workspace;
-                }
                 let weak = workspace.downgrade();
                 window.on_next_frame(move |window, cx| {
                     if let Some(marker) = update_marker {
