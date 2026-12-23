@@ -215,7 +215,7 @@ pub(crate) struct Workspace {
     pub(crate) settings_page: Option<SettingsPage>,
     onboarding: Option<onboarding::Onboarding>,
     onboarding_handoff: Option<std::time::Instant>,
-    onboarding_system_reduce_motion: Option<bool>,
+    onboarding_system_preferences: Option<crate::onboarding::SystemPreferences>,
     #[cfg(feature = "whatsapp")]
     pub(crate) whatsapp: Option<crate::whatsapp::Bridge>,
     #[cfg(feature = "whatsapp")]

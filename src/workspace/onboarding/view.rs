@@ -77,10 +77,23 @@ impl Workspace {
             ),
         );
         let palette = colors(cx);
-        let decorated = welcome && self.onboarding_system_reduce_motion == Some(false);
+        let decorated = welcome
+            && self
+                .onboarding_system_preferences
+                .is_some_and(|p| !p.high_contrast);
+        let title = match flow.step {
+            Step::Welcome => "onboardingWelcome",
+            Step::Appearance => "onboardingAppearance",
+            Step::Workspace => "onboardingWorkspace",
+            Step::Agent { .. } => "onboardingAgent",
+            Step::Completed | Step::Skipped => return None,
+        };
         Some(
             div()
                 .id("onboarding")
+                .accessibility_id("onboarding")
+                .role(Role::Group)
+                .aria_label(translate(language, title, None))
                 .key_context("Onboarding")
                 .track_focus(&flow.focus)
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
@@ -106,7 +119,10 @@ impl Workspace {
                 .overflow_hidden()
                 .bg(rgb(palette.canvas))
                 .when(decorated, |stage| {
-                    stage.child(welcome_light(motion, palette.primary))
+                    stage.child(welcome_light(
+                        motion,
+                        crate::theme::appearance(cx) == Appearance::Light,
+                    ))
                 })
                 .child(
                     div()
@@ -139,7 +155,10 @@ impl Workspace {
                                                 .text_center()
                                                 .text_sm()
                                                 .text_color(rgb(palette.error))
-                                                .child(error.localized(language))
+                                                .child(Text::new(
+                                                    "onboarding-error".into(),
+                                                    error.localized(language).into(),
+                                                ))
                                         }))
                                         .child(
                                             div()
@@ -258,7 +277,14 @@ impl Workspace {
                 lang,
                 cx,
             ))
-            .child(appearance_sample(lang, cx))
+            .child(appearance_sample(
+                lang,
+                crate::theme::resolved_terminal_palette(
+                    !self.layout.terminal_independent_palette,
+                    cx,
+                ),
+                cx,
+            ))
             .child(div().flex().flex_wrap().justify_center().gap_2().children(
                 APPEARANCE_CHOICES.map(|appearance| {
                     let base = appearance.resolve(window.appearance());
@@ -333,9 +359,10 @@ impl Workspace {
                             .outline()
                             .label(message!(lang, "onboardingOpenTerminal"))
                             .disabled(flow.folder_request.is_some())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.terminal_tab(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.finish_onboarding(Step::Completed, window, cx);
+                                this.terminal_tab(window, cx);
+                            })),
                     ),
             )
     }
@@ -373,6 +400,31 @@ impl Workspace {
                     .text_sm()
                     .child(name.to_owned())
             }))
+            .when(self.accounts.is_empty(), |panel| {
+                panel.child(div().flex().flex_wrap().justify_center().gap_2().children(
+                    crate::provider::registry().adapters().map(|adapter| {
+                        let id = adapter.id();
+                        let name = adapter.metadata().name;
+                        action_button(format!("onboarding-provider-{id}"))
+                            .outline()
+                            .accessibility_label(name)
+                            .child(crate::ui::provider_mark(
+                                cx,
+                                Some(&id),
+                                ui_rem(16.),
+                                LucideIcon::Bot,
+                            ))
+                            .child(name)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let detected = this.provider_cli_detected(&id);
+                                this.show_settings_page(SettingsPage::Providers, window, cx);
+                                if detected {
+                                    this.begin_account(id.clone(), window, cx);
+                                }
+                            }))
+                    }),
+                ))
+            })
             .when(!self.accounts.is_empty(), |panel| {
                 panel.child(div().flex().flex_wrap().justify_center().gap_2().children(
                     self.accounts.iter().map(|account| {
@@ -468,6 +520,7 @@ fn flow_step(workspace: &Workspace) -> Option<Step> {
 
 fn primary(id: &'static str, key: &'static str, icon: LucideIcon, lang: Language) -> Button {
     action_button(id)
+        .accessibility_id(id)
         .primary()
         .h(ui_rem(40.))
         .px_4()
@@ -490,6 +543,7 @@ fn stage_icon(icon: LucideIcon, cx: &App) -> Div {
 }
 
 fn onboarding_heading(title: &'static str, detail: &'static str, lang: Language, cx: &App) -> Div {
+    let heading: SharedString = translate(lang, title, None).into();
     div()
         .w_full()
         .flex()
@@ -499,10 +553,13 @@ fn onboarding_heading(title: &'static str, detail: &'static str, lang: Language,
         .text_center()
         .child(
             div()
+                .id(title)
+                .role(Role::Heading)
+                .aria_label(heading.clone())
                 .text_size(ui_rem(36.))
                 .line_height(ui_rem(41.))
                 .font_weight(FontWeight::BOLD)
-                .child(translate(lang, title, None)),
+                .child(heading),
         )
         .child(
             div()
@@ -510,11 +567,14 @@ fn onboarding_heading(title: &'static str, detail: &'static str, lang: Language,
                 .text_size(ui_rem(14.))
                 .line_height(ui_rem(21.))
                 .text_color(rgb(colors(cx).muted))
-                .child(translate(lang, detail, None)),
+                .child(Text::new(
+                    detail.into(),
+                    translate(lang, detail, None).into(),
+                )),
         )
 }
 
-fn appearance_sample(lang: Language, cx: &App) -> Div {
+fn appearance_sample(lang: Language, terminal: gpui_terminal::TerminalPalette, cx: &App) -> Div {
     let palette = colors(cx);
     div()
         .w_full()
@@ -569,7 +629,7 @@ fn appearance_sample(lang: Language, cx: &App) -> Div {
                 .child(
                     div()
                         .flex_1()
-                        .bg(rgb(palette.canvas))
+                        .bg(rgb(terminal.background))
                         .px_4()
                         .py_3()
                         .font_family("monospace")
@@ -577,16 +637,22 @@ fn appearance_sample(lang: Language, cx: &App) -> Div {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_color(rgb(palette.primary)).child("~/workspace"))
-                        .child(div().child("❯ ")),
+                        .child(
+                            div()
+                                .text_color(rgb(terminal.foreground))
+                                .child("~/workspace"),
+                        )
+                        .child(div().text_color(rgb(terminal.ansi[2])).child("❯ ")),
                 ),
         )
 }
 
-fn welcome_light(motion: Entrance, accent: u32) -> Div {
-    let stage: Hsla = rgb(0x151b23).into();
-    let light: Hsla = rgb(accent).into();
-    let ice: Hsla = rgb(0xadcfda).into();
+fn welcome_light(motion: Entrance, light_theme: bool) -> Div {
+    let strength = if light_theme { 0.58 } else { 1. };
+    let ink: Hsla = rgb(0x0b2831).into();
+    let teal: Hsla = rgb(0x409f9c).into();
+    let violet: Hsla = rgb(0x555396).into();
+    let pearl: Hsla = rgb(0xb9dfce).into();
     div()
         .absolute()
         .inset_0()
@@ -596,27 +662,33 @@ fn welcome_light(motion: Entrance, accent: u32) -> Div {
         .overflow_hidden()
         .child(div().absolute().inset_0().bg(linear_gradient(
             154.,
-            linear_color_stop(stage.opacity(0.23), 0.),
-            linear_color_stop(light.opacity(0.08), 1.),
+            linear_color_stop(ink.opacity(0.25 * strength), 0.),
+            linear_color_stop(violet.opacity(0.14 * strength), 1.),
         )))
         .child(
             div()
                 .absolute()
-                .top(relative(0.18 + motion.light * 0.08))
-                .left(relative(0.28))
-                .w(relative(0.44))
-                .h(relative(0.35))
+                .top(relative(0.26 + motion.light * 0.065))
+                .left(relative(0.38 - motion.aperture * 0.23))
+                .w(relative(0.24 + motion.aperture * 0.35))
+                .h(relative(0.18 + motion.aperture * 0.13))
                 .rounded_full()
                 .shadow(vec![
                     BoxShadow::new(
-                        px(0.),
-                        px(24.),
-                        light.opacity(0.12 + 0.14 * (1. - motion.aperture)),
+                        px(-60.),
+                        px(35.),
+                        teal.opacity(strength * (0.22 + 0.16 * (1. - motion.aperture))),
                     )
                     .blur_radius(px(120.))
-                    .spread_radius(px(18. + motion.aperture * 35.)),
-                    BoxShadow::new(px(68.), px(-46.), ice.opacity(0.09 * motion.light))
-                        .blur_radius(px(90.)),
+                    .spread_radius(px(14. + motion.aperture * 30.)),
+                    BoxShadow::new(px(237.), px(85.), violet.opacity(0.24 * strength))
+                        .blur_radius(px(148.)),
+                    BoxShadow::new(
+                        px(78.),
+                        px(-100.),
+                        pearl.opacity(0.15 * motion.light * strength),
+                    )
+                    .blur_radius(px(119.)),
                 ]),
         )
 }

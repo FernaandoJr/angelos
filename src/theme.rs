@@ -358,11 +358,7 @@ pub(crate) fn terminal_style(
         ),
         theme.mono_font_size * (f32::from(zoom) / 100.),
     )
-    .palette(if follow_appearance {
-        resolved(cx).terminal
-    } else {
-        terminal_palette(None)
-    });
+    .palette(resolved_terminal_palette(follow_appearance, cx));
     let active = resolved(cx);
     style.ensure_text_contrast = true;
     if follow_appearance && active.base == Appearance::HighContrast {
@@ -373,6 +369,14 @@ pub(crate) fn terminal_style(
     }
     style.proportional_font = family.is_some_and(|name| !is_monospace(name, cx));
     style
+}
+
+pub(crate) fn resolved_terminal_palette(follow_appearance: bool, cx: &App) -> TerminalPalette {
+    if follow_appearance {
+        resolved(cx).terminal
+    } else {
+        terminal_palette(None)
+    }
 }
 
 fn terminal_palette(appearance: Option<Appearance>) -> TerminalPalette {

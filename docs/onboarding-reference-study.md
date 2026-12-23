@@ -34,7 +34,7 @@ The Rex clip achieves the effect with a short reveal and an immediate interactiv
 | 03.250–05.000 | The Arc Dock icon is isolated near the right of the enlarged Dock and visibly lifts around 04.000. The framing then starts to pull back. |
 | 05.000–05.750 | Framing returns to the full desktop. The scene darkens behind a small blue light near the horizontal center, slightly above vertical center. |
 | 05.750–08.500 | A compact, soft-edged blue-violet light hangs over the darkened scene. The highlight changes position and color within its silhouette. |
-| 08.500–09.250 | The glow becomes a wide, rounded window rather than filling the entire desktop. The same soft color treatment runs behind the emerging window chrome. The photosensitive peak to check in our version is this change in surface area. |
+| 08.500–09.250 | The glow becomes a wide, rounded window. The same soft color treatment runs behind the emerging window chrome. The expansion creates the largest change in lit surface area. |
 | 09.250–11.250 | A faint central trace resolves into the white outlined Arc symbol. The symbol becomes crisp over the slow gradient. Desktop dimming lifts by degrees. |
 | 11.250–12.000 | The symbol softens and fades. The moving color field carries the scene across a short gap with no copy. |
 | 12.000–13.500 | The headline starts faint, then resolves across the line from left to right. A soft trailing edge gives way to a stable, crisp headline. |

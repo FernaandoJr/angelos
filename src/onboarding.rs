@@ -104,8 +104,14 @@ pub(super) fn ease_out(seconds: f32, start: f32, end: f32) -> f32 {
     1. - (1. - t).powi(3)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SystemPreferences {
+    pub(crate) reduce_motion: bool,
+    pub(crate) high_contrast: bool,
+}
+
 #[cfg(windows)]
-pub(crate) fn system_reduce_motion() -> bool {
+pub(crate) fn system_preferences() -> SystemPreferences {
     use std::{ffi::c_void, mem::size_of};
     use windows_sys::Win32::UI::{
         Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
@@ -119,27 +125,32 @@ pub(crate) fn system_reduce_motion() -> bool {
         cbSize: size_of::<HIGHCONTRASTW>() as u32,
         ..HIGHCONTRASTW::default()
     };
-    // SAFETY: each SPI query receives an initialized, writable value of the documented type.
-    unsafe {
+    // SAFETY: the SPI query receives an initialized, writable BOOL.
+    let animation_read = unsafe {
         SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
             0,
             (&mut animations as *mut i32).cast::<c_void>(),
             0,
-        ) == 0
-            || animations == 0
-            || (SystemParametersInfoW(
-                SPI_GETHIGHCONTRAST,
-                contrast.cbSize,
-                (&mut contrast as *mut HIGHCONTRASTW).cast::<c_void>(),
-                0,
-            ) != 0
-                && contrast.dwFlags & HCF_HIGHCONTRASTON != 0)
+        )
+    };
+    // SAFETY: the structure is initialized with its size and writable for the call.
+    let contrast_read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            contrast.cbSize,
+            (&mut contrast as *mut HIGHCONTRASTW).cast::<c_void>(),
+            0,
+        )
+    };
+    SystemPreferences {
+        reduce_motion: animation_read == 0 || animations == 0,
+        high_contrast: contrast_read != 0 && contrast.dwFlags & HCF_HIGHCONTRASTON != 0,
     }
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn system_reduce_motion() -> bool {
+pub(crate) fn system_preferences() -> SystemPreferences {
     use std::process::Command;
     let read_bool = |schema, key| {
         Command::new("gsettings")
@@ -153,13 +164,19 @@ pub(crate) fn system_reduce_motion() -> bool {
                 _ => None,
             })
     };
-    read_bool("org.gnome.desktop.interface", "enable-animations") == Some(false)
-        || read_bool("org.gnome.desktop.a11y.interface", "high-contrast") == Some(true)
+    SystemPreferences {
+        reduce_motion: read_bool("org.gnome.desktop.interface", "enable-animations") == Some(false),
+        high_contrast: read_bool("org.gnome.desktop.a11y.interface", "high-contrast") == Some(true)
+            || std::env::var("GTK_THEME").is_ok_and(|theme| theme.starts_with("HighContrast")),
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub(crate) fn system_reduce_motion() -> bool {
-    true
+pub(crate) fn system_preferences() -> SystemPreferences {
+    SystemPreferences {
+        reduce_motion: true,
+        high_contrast: false,
+    }
 }
 
 #[cfg(test)]

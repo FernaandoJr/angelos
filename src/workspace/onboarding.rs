@@ -69,26 +69,34 @@ impl Workspace {
         self.settings_page = None;
         flow.focus.focus(window, cx);
         self.onboarding = Some(flow);
-        self.prepare_onboarding_motion(cx);
+        self.prepare_onboarding_preferences(window, cx);
         cx.notify();
     }
 
-    fn prepare_onboarding_motion(&mut self, cx: &mut Context<Self>) {
+    fn prepare_onboarding_preferences(&mut self, window: &Window, cx: &mut Context<Self>) {
         #[cfg(not(target_os = "linux"))]
         {
-            self.onboarding_system_reduce_motion = Some(crate::onboarding::system_reduce_motion());
-            let _ = cx;
+            self.onboarding_system_preferences = Some(crate::onboarding::system_preferences());
+            self.refresh_theme(window, cx);
         }
         #[cfg(target_os = "linux")]
         {
             // The first usable frame is static while the desktop preference is read.
-            self.onboarding_system_reduce_motion = None;
-            cx.spawn(async |this, cx| {
-                let reduced = cx
-                    .background_spawn(async { crate::onboarding::system_reduce_motion() })
+            cx.spawn_in(window, async |this, cx| {
+                let preferences = cx
+                    .background_spawn(async { crate::onboarding::system_preferences() })
                     .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.onboarding_system_reduce_motion = Some(reduced);
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.onboarding_system_preferences.is_none()
+                        && let Some(flow) = &mut this.onboarding
+                        && flow
+                            .started
+                            .is_some_and(|started| started.elapsed().as_millis() > 150)
+                    {
+                        flow.started = None;
+                    }
+                    this.onboarding_system_preferences = Some(preferences);
+                    this.refresh_theme(window, cx);
                     cx.notify();
                 });
             })
@@ -139,6 +147,7 @@ impl Workspace {
         flow.step = step;
         flow.folder_request = None;
         flow.started = Some(Instant::now());
+        flow.focus = cx.focus_handle();
         flow.focus.focus(window, cx);
         if !flow.replay {
             self.save_onboarding_step(step, cx);
@@ -179,7 +188,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.onboarding_open() {
+        if self.onboarding.as_ref().is_some_and(|flow| flow.replay) {
+            self.onboarding = None;
+            self.refresh_theme(window, cx);
+        } else if self.onboarding_open() {
             self.finish_onboarding(Step::Completed, window, cx);
         }
     }
@@ -216,7 +228,18 @@ impl Workspace {
         let picker = self.pick_project_folder("selectProjectFolder", cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = match picker.await {
+            let choice = picker.await;
+            if !this
+                .update_in(cx, |this, _, _| {
+                    this.onboarding
+                        .as_ref()
+                        .is_some_and(|flow| flow.folder_request == Some(request))
+                })
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let result = match choice {
                 Ok(Some(path)) => cx
                     .background_spawn(async move { Self::register_project_path(&path, false) })
                     .await
@@ -233,6 +256,13 @@ impl Workspace {
                     return;
                 }
                 flow.folder_request = None;
+                if this.settings_page.is_some() {
+                    if let Ok(Some((_, projects))) = result {
+                        this.publish_projects(projects, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(Some((project, projects))) => {
                         let id = project.id;
@@ -300,9 +330,19 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn onboarding_motion_enabled(&self) -> bool {
+    fn onboarding_motion_enabled(&self) -> bool {
         self.layout.onboarding_motion.unwrap_or(true)
-            && self.onboarding_system_reduce_motion == Some(false)
+            && self
+                .onboarding_system_preferences
+                .is_some_and(|p| !p.reduce_motion && !p.high_contrast)
+    }
+
+    pub(crate) fn onboarding_high_contrast(&self) -> bool {
+        self.onboarding_open()
+            && self.settings_page.is_none()
+            && self
+                .onboarding_system_preferences
+                .is_some_and(|p| p.high_contrast)
     }
 
     pub(crate) fn set_onboarding_motion(&mut self, enabled: bool, cx: &mut Context<Self>) {

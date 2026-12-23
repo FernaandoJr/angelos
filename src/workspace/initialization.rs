@@ -203,7 +203,7 @@ impl Workspace {
                 settings_page: None,
                 onboarding: None,
                 onboarding_handoff: None,
-                onboarding_system_reduce_motion: None,
+                onboarding_system_preferences: None,
                 #[cfg(feature = "whatsapp")]
                 whatsapp: None,
                 #[cfg(feature = "whatsapp")]
