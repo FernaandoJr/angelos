@@ -2,12 +2,17 @@ use super::*;
 
 impl Workspace {
     pub(crate) fn refresh_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let resolved = self
-            .layout
-            .custom_themes
-            .resolve(self.layout.appearance, window.appearance());
+        let resolved = if self.onboarding_high_contrast() {
+            theme::ResolvedTheme::builtin(Appearance::HighContrast)
+        } else {
+            self.layout
+                .custom_themes
+                .resolve(self.displayed_appearance(), window.appearance())
+        };
         theme::install(resolved, cx);
-        self.refresh_terminal_styles(cx);
+        if !self.onboarding_open() || self.settings_page.is_some() {
+            self.refresh_terminal_styles(cx);
+        }
     }
 
     pub(crate) fn apply_theme_choice(&mut self, window: &Window, cx: &mut Context<Self>) {

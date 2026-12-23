@@ -2,6 +2,9 @@ use super::*;
 
 impl Workspace {
     pub(crate) fn new(homes: Vec<PathBuf>, window: &mut Window, cx: &mut App) -> Entity<Self> {
+        let fresh = crate::platform::data_dir()
+            .and_then(|data| crate::onboarding::is_fresh(&data))
+            .unwrap_or(false);
         let (accounts, mut layout, error) = match accounts::accounts() {
             Ok(accounts) => match accounts::load_workspace(&accounts) {
                 Ok(layout) => (accounts, layout, None),
@@ -98,12 +101,11 @@ impl Workspace {
         });
         let tabs = Vec::new();
         let active = None;
-        let projects = crate::projects::list().unwrap_or_else(|error| {
+        let projects = crate::projects::list().inspect_err(|error| {
             diagnostics::event(
                 "projects.load.failed",
                 json!({"kind": format!("{:?}", error.kind())}),
             );
-            Vec::new()
         });
         let project_sessions = crate::platform::data_dir()
             .and_then(|data| crate::project_sessions::ProjectSessions::load(&data))
@@ -114,6 +116,18 @@ impl Workspace {
                 );
             })
             .ok();
+        let first_step = crate::onboarding::first_step(
+            layout.onboarding,
+            fresh && accounts.is_empty(),
+            homes.is_empty() && error.is_none() && projects.is_ok() && project_sessions.is_some(),
+            |id| {
+                projects
+                    .as_ref()
+                    .is_ok_and(|projects| projects.iter().any(|project| project.id == id))
+            },
+        );
+        let resumed = layout.onboarding.is_some();
+        let projects = projects.unwrap_or_default();
         let selected_project = project_sessions
             .as_ref()
             .and_then(|state| state.selected_project)
@@ -121,8 +135,14 @@ impl Workspace {
             .filter(|id| projects.iter().any(|project| project.id == *id));
         let entity = cx.new(|cx| {
             cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
-                if this.layout.appearance == crate::theme::Appearance::System {
+                if this.displayed_appearance() == crate::theme::Appearance::System {
                     this.refresh_theme(window, cx);
+                }
+            })
+            .detach();
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                if !window.is_window_active() {
+                    this.suspend_onboarding(window, cx);
                 }
             })
             .detach();
@@ -181,6 +201,9 @@ impl Workspace {
                 project_chat_paths: Default::default(),
                 focus: cx.focus_handle(),
                 settings_page: None,
+                onboarding: None,
+                onboarding_handoff: None,
+                onboarding_system_preferences: None,
                 #[cfg(feature = "whatsapp")]
                 whatsapp: None,
                 #[cfg(feature = "whatsapp")]
@@ -258,6 +281,11 @@ impl Workspace {
             this.observe_inputs(window, cx);
             this.start_watchers(window, cx);
             this.restore_initial_views(&homes, window, cx);
+            if this.active.is_none()
+                && let Some(step) = first_step
+            {
+                this.start_onboarding(step, resumed, window, cx);
+            }
         });
         entity
     }

@@ -97,6 +97,37 @@ impl Workspace {
     pub(super) fn general_settings(&self, cx: &Context<Self>) -> AnyElement {
         let language = Language::resolve(self.layout.language);
         section(crate::i18n::message!(language, "startupAndProjects"))
+            .child(
+                setting_row(
+                    cx,
+                    translate(language, "onboardingReplay", None),
+                    translate(language, "onboardingReplayDetail", None),
+                )
+                .child(
+                    crate::ui::action_button("replay-welcome")
+                        .outline()
+                        .label(translate(language, "onboardingReplay", None))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.replay_onboarding(window, cx)),
+                        ),
+                ),
+            )
+            .child(
+                setting_row(
+                    cx,
+                    translate(language, "onboardingReduceMotion", None),
+                    translate(language, "onboardingReduceMotionDetail", None),
+                )
+                .child(
+                    gpui_kit::component::switch::Switch::new("onboarding-reduce-motion")
+                        .small()
+                        .accessibility_label(translate(language, "onboardingReduceMotion", None))
+                        .checked(self.layout.onboarding_motion == Some(false))
+                        .on_change(cx.listener(|this, reduced: &bool, _, cx| {
+                            this.set_onboarding_motion(!*reduced, cx)
+                        })),
+                ),
+            )
             .when(cfg!(windows), |page| {
                 page.child(
                     setting_row(

@@ -30,6 +30,12 @@ enum AccountEdit {
 }
 
 impl Workspace {
+    pub(super) fn provider_cli_detected(&self, id: &ProviderId) -> bool {
+        self.provider_cli.get(id).is_some_and(|cli| {
+            cli.request.is_none() && cli.result.as_ref().is_some_and(Result::is_ok)
+        })
+    }
+
     pub(crate) fn provider_cli_status(&self, id: &ProviderId) -> (bool, bool) {
         self.provider_cli.get(id).map_or((false, false), |cli| {
             (

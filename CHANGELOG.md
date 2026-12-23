@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- Set up Angelos on first launch with an interactive welcome, live appearance previews, and a direct path to a local folder, terminal, or agent chat. Resume unfinished setup or revisit the welcome from Settings.
+
+### Fixed
+
+- Align the agent setup actions and prevent empty projects from shifting the sidebar when expanded.
+
 ## v0.14.6
 
 ### Restore Codex account rotation in background chats
@@ -15,7 +23,7 @@ After updating, finish any work running in background terminals. In the profile 
 
 #### Downloads
 
-[Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/SHA256SUMS.txt)
+[Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Setup.exe) Â· [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Windows-x64.zip) Â· [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/Angelos-0.14.6-Linux-x64.tar.gz) Â· [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.6/SHA256SUMS.txt)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.14.5...v0.14.6)
 

@@ -4,7 +4,8 @@ impl Workspace {
     pub(super) fn title_bar(&self, window: &Window, compact: bool, cx: &Context<Self>) -> Div {
         let language = Language::resolve(self.layout.language);
         let sidebar_width = crate::theme::ui_rem(self.layout.sidebar_width.unwrap_or(248.));
-        let tab_start = if compact || self.settings_page.is_some() {
+        let show_tabs = self.settings_page.is_none() && !self.onboarding_open();
+        let tab_start = if compact || !show_tabs {
             RAIL_WIDTH
         } else {
             rems(RAIL_WIDTH.0 + sidebar_width.0) + crate::theme::ui_rem(4.)
@@ -45,7 +46,7 @@ impl Workspace {
                                 crate::theme::ui_rem(24.),
                             )),
                     )
-                    .when(self.settings_page.is_none(), |bar| {
+                    .when(show_tabs, |bar| {
                         bar.when(!compact, |bar| {
                             bar.child(
                                 div()
@@ -225,10 +226,14 @@ impl Workspace {
                 let updates = target.clone();
                 let restart = target.clone();
                 let stop_terminals = target.clone();
+                let onboarding = target.clone();
                 let menu = menu.item(
                     PopupMenuItem::new(crate::i18n::message!(language, "onboarding"))
                         .icon(Icon::default().path(LucideIcon::Map.asset_path()))
-                        .disabled(true),
+                        .on_click(move |_, window, cx| {
+                            let _ = onboarding
+                                .update(cx, |this, cx| this.replay_onboarding(window, cx));
+                        }),
                 );
                 let menu = [
                     (
