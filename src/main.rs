@@ -51,6 +51,7 @@ fn main() -> io::Result<()> {
         Some("--terminal-host") => return terminal_host::run_host(),
         Some("--stop-terminal-host") => return terminal_host::stop_host(),
         Some("--terminal-host-data") => {
+            preview::init_child_data()?;
             args.next();
             let data = args
                 .next()

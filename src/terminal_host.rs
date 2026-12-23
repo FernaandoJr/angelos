@@ -1,5 +1,7 @@
 //! Local host and client transport for persistent project terminals.
 
+mod agent;
+
 use std::{
     collections::VecDeque,
     fs,
@@ -73,6 +75,10 @@ pub(crate) enum Request {
         descriptor: SessionDescriptor,
         command: CommandSpec,
     },
+    OpenAgent(agent::OpenAgent),
+    AgentStatus {
+        session_id: SessionId,
+    },
     AttachSession {
         session_id: SessionId,
     },
@@ -101,6 +107,11 @@ pub(crate) enum Event {
     Sessions {
         sessions: Vec<SessionDescriptor>,
     },
+    AgentOpened {
+        descriptor: SessionDescriptor,
+        worktree: Option<Uuid>,
+    },
+    AgentStatus(agent::AgentStatus),
     SessionCreated {
         descriptor: SessionDescriptor,
     },
@@ -151,11 +162,13 @@ struct HostEndpoint {
 }
 
 struct HostSession {
+    instance: Uuid,
     descriptor: SessionDescriptor,
     terminal: Terminal<PtyTransport>,
     replay: ReplayBuffer,
     subscriber: Option<Subscriber>,
     _activity: Option<crate::projects::ActivityGuard>,
+    agent: Option<agent::HostedAgent>,
 }
 
 type Sessions = Arc<Mutex<std::collections::HashMap<SessionId, HostSession>>>;
@@ -522,6 +535,7 @@ fn handle_client(
     };
     let mut reader = BufReader::new(stream);
     let mut shutdown_requested = false;
+    let mut verified_agent = None;
     loop {
         let mut frame = Vec::new();
         if !matches!(reader.by_ref().take(MAX_MESSAGE).read_until(b'\n', &mut frame), Ok(size) if size > 0)
@@ -571,6 +585,7 @@ fn handle_client(
             sessions,
             data,
             stopping,
+            &mut verified_agent,
         ) {
             let _ = events.try_send(Event::Error {
                 code: ErrorCode::InvalidRequest,
@@ -586,6 +601,7 @@ fn handle_client(
         }
     }
     if shutdown_requested {
+        let _launch = agent::LAUNCH.lock().map_err(lock_error)?;
         let closed = std::mem::take(&mut *sessions.lock().map_err(lock_error)?);
         drop(closed);
         let _ = events.try_send(Event::ShutdownAccepted);
@@ -605,6 +621,7 @@ fn handle_request(
     sessions: &Sessions,
     data: &Path,
     stopping: &AtomicU8,
+    verified_agent: &mut Option<(Uuid, Uuid)>,
 ) -> io::Result<()> {
     let events = &client.events;
     match request {
@@ -681,65 +698,52 @@ fn handle_request(
                     "terminal directory unavailable",
                 ));
             }
-            let output_sessions = Arc::downgrade(sessions);
-            let exit_sessions = Arc::downgrade(sessions);
-            let terminal = TerminalBuilder::new()
-                .without_grid_output()
-                .size(GridSize {
-                    rows: descriptor.rows as usize,
-                    columns: descriptor.columns as usize,
-                })
-                .on_output(move |bytes| {
-                    if let Some(table) = output_sessions.upgrade()
-                        && let Ok(mut sessions) = table.lock()
-                        && let Some(session) = sessions.get_mut(&id)
-                        && let Some(chunk) = session.replay.append(bytes)
-                    {
-                        session.publish(Event::SessionOutput {
-                            session_id: id,
-                            sequence: chunk.sequence,
-                            bytes: chunk.bytes,
-                        });
-                    }
-                })
-                .on_exit(move |report| {
-                    if let Some(table) = exit_sessions.upgrade()
-                        && let Ok(mut sessions) = table.lock()
-                        && let Some(session) = sessions.get_mut(&id)
-                    {
-                        session.publish(Event::SessionExit {
-                            session_id: id,
-                            code: report.code,
-                        });
-                    }
-                })
-                .connect(|sink| {
-                    PtyTransport::spawn(
-                        &PtyCommand::new(command.program)
-                            .args(command.args)
-                            .cwd(PathBuf::from(command.working_directory)),
-                        sink,
-                    )
-                })
-                .map_err(|error| io::Error::other(error.to_string()))?;
-            table.insert(
-                id,
-                HostSession {
-                    descriptor: descriptor.clone(),
-                    terminal,
-                    replay: ReplayBuffer::new(2 * 1024 * 1024, 20_000)?,
-                    subscriber: None,
-                    _activity: activity,
-                },
-            );
+            let command = PtyCommand::new(command.program)
+                .args(command.args)
+                .cwd(crate::platform::terminal_directory(&directory));
+            install_session(&mut table, sessions, &descriptor, command, activity, None)?;
             events
                 .try_send(Event::SessionCreated { descriptor })
+                .map_err(channel_error)
+        }
+        Request::OpenAgent(open) => {
+            *verified_agent = None;
+            let (descriptor, worktree, instance) =
+                agent::open_session(sessions, data, generation, &open, stopping)?;
+            *verified_agent = Some((open.chat, instance));
+            events
+                .try_send(Event::AgentOpened {
+                    descriptor,
+                    worktree,
+                })
+                .map_err(channel_error)
+        }
+        Request::AgentStatus { session_id } => {
+            let table = sessions.lock().map_err(lock_error)?;
+            let session = table
+                .get(&session_id)
+                .filter(|session| *verified_agent == Some((session_id, session.instance)))
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "agent session unavailable")
+                })?;
+            let (mut status, identity) = agent::status(session)?;
+            drop(table);
+            status.thread = identity
+                .map(|identity| identity.read())
+                .transpose()?
+                .flatten();
+            events
+                .try_send(Event::AgentStatus(status))
                 .map_err(channel_error)
         }
         Request::AttachSession { session_id } => {
             let mut sessions = sessions.lock().map_err(lock_error)?;
             let session = sessions
                 .get_mut(&session_id)
+                .filter(|session| {
+                    session.agent.is_none()
+                        || *verified_agent == Some((session_id, session.instance))
+                })
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unknown session"))?;
             if session.subscriber.is_some() {
                 return Err(io::Error::new(
@@ -807,6 +811,67 @@ fn handle_request(
         Request::Detach => Ok(()),
         Request::ShutdownHost => Ok(()),
     }
+}
+
+fn install_session(
+    table: &mut std::collections::HashMap<SessionId, HostSession>,
+    sessions: &Sessions,
+    descriptor: &SessionDescriptor,
+    command: PtyCommand,
+    activity: Option<crate::projects::ActivityGuard>,
+    agent: Option<agent::HostedAgent>,
+) -> io::Result<Uuid> {
+    let id = descriptor.session_id;
+    let instance = Uuid::new_v4();
+    let output_sessions = Arc::downgrade(sessions);
+    let exit_sessions = Arc::downgrade(sessions);
+    let terminal = TerminalBuilder::new()
+        .without_grid_output()
+        .size(GridSize {
+            rows: descriptor.rows as usize,
+            columns: descriptor.columns as usize,
+        })
+        .on_output(move |bytes| {
+            if let Some(table) = output_sessions.upgrade()
+                && let Ok(mut sessions) = table.lock()
+                && let Some(session) = sessions.get_mut(&id)
+                && session.instance == instance
+                && let Some(chunk) = session.replay.append(bytes)
+            {
+                session.publish(Event::SessionOutput {
+                    session_id: id,
+                    sequence: chunk.sequence,
+                    bytes: chunk.bytes,
+                });
+            }
+        })
+        .on_exit(move |report| {
+            if let Some(table) = exit_sessions.upgrade()
+                && let Ok(mut sessions) = table.lock()
+                && let Some(session) = sessions.get_mut(&id)
+                && session.instance == instance
+            {
+                session.publish(Event::SessionExit {
+                    session_id: id,
+                    code: report.code,
+                });
+            }
+        })
+        .connect(|sink| PtyTransport::spawn(&command, sink))
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    table.insert(
+        id,
+        HostSession {
+            instance,
+            descriptor: descriptor.clone(),
+            terminal,
+            replay: ReplayBuffer::new(2 * 1024 * 1024, 20_000)?,
+            subscriber: None,
+            _activity: activity,
+            agent,
+        },
+    );
+    Ok(instance)
 }
 
 fn channel_error<T>(error: mpsc::TrySendError<T>) -> io::Error {
@@ -983,6 +1048,9 @@ fn connect_or_start_host() -> io::Result<HostEndpoint> {
     ));
     fs::copy(&executable, &host_executable)?;
     let mut command = Command::new(&host_executable);
+    if let Some(data) = crate::preview::data() {
+        command.env(crate::preview::CHILD_DATA_ENV, data);
+    }
     command
         .arg("--terminal-host-data")
         .arg(data)

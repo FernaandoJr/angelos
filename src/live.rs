@@ -164,7 +164,7 @@ impl CheckoutIdentity {
 type Approvals = Mutex<HashMap<String, Option<&'static str>>>;
 static COMPLETED_TURN_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TurnStatus {
     #[default]
