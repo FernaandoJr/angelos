@@ -2,13 +2,37 @@
 
 ## Unreleased
 
-### Added
+## v0.14.7
 
-- Set up Angelos on first launch with an interactive welcome, live appearance previews, and a direct path to a local folder, terminal, or agent chat. Resume unfinished setup or revisit the welcome from Settings.
+### Get started with a workspace of your own
 
-### Fixed
+First launch now guides you from a native welcome to a workspace you can use. Try an appearance, open any local folder or launch a terminal, and connect an agent whenever you are ready.
 
-- Align the agent setup actions and prevent empty projects from shifting the sidebar when expanded.
+#### New in this release
+
+- **Interactive welcome.** A short, native animation introduces Angelos. Start right away, skip setup, or resume where you left off.
+- **Live appearance preview.** Try System, Light, or Dark and see the difference in a sample workspace and terminal before saving your choice.
+- **Open a folder or terminal.** Start with any local folder, including folders without Git, or open a local shell directly. Agent setup is optional.
+- **Replay and reduced motion.** Revisit the welcome from Settings or the profile menu. Settings also lets you reduce motion in the welcome.
+
+#### Bug fixes
+
+- Expanding a project with no visible chats keeps the next row in place.
+- The agent setup and workspace actions are aligned in the onboarding flow.
+
+#### Upgrade notes
+
+Existing workspaces open as usual after the update. To try the welcome, choose **Replay welcome** in Settings.
+
+#### Downloads
+
+[Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.7/Angelos-0.14.7-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.7/Angelos-0.14.7-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.7/Angelos-0.14.7-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.7/SHA256SUMS.txt)
+
+#### Credits
+
+- @FernaandoJr in [#59](https://github.com/FernaandoJr/angelos/pull/59)
+
+[Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.14.6...v0.14.7)
 
 ## v0.14.6
 
