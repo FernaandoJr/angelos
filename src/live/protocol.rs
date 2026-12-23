@@ -8,6 +8,17 @@ enum RpcTransport<'a> {
     },
 }
 
+#[derive(Debug)]
+pub(super) struct RpcRejection(String);
+
+impl std::fmt::Display for RpcRejection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RpcRejection {}
+
 pub(super) struct Rpc<'a> {
     transport: RpcTransport<'a>,
     next_id: u64,
@@ -206,7 +217,9 @@ impl<'a> Rpc<'a> {
                 continue;
             }
             if let Some(error) = message.get("error") {
-                return Err(io::Error::other(format!("Codex {method}: {error}")));
+                return Err(io::Error::other(RpcRejection(format!(
+                    "Codex {method}: {error}"
+                ))));
             }
             return Ok(message["result"].take());
         }
