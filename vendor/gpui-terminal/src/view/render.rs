@@ -29,7 +29,7 @@ impl<T: Transport> Render for TerminalView<T> {
         let metrics = self.cell_metrics(cx);
         let colors = self.style.palette;
         let blink = self.focus.is_focused(_window) && _window.is_window_active()
-            && self.terminal.with_grid(|grid| grid.cursor_blinks() && grid.visible_cursor().is_some());
+            && self.terminal.with_grid(|grid| grid.cursor_blinks());
         let show_cursor = self.show_cursor_phase(blink, cx);
         let prompt_background = self.prompt_input
             .and_then(|input| input.bordered_prompt_background)

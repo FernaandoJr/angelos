@@ -41,6 +41,22 @@ fn tracks_cursor_position_after_writes() {
 }
 
 #[test]
+fn hiding_the_cursor_does_not_change_its_blink_style() {
+    let mut grid = grid(20, 5);
+    grid.feed(b"\x1b[1 q\x1b[?25h");
+    assert!(grid.cursor_blinks());
+    assert!(grid.visible_cursor().is_some());
+
+    grid.feed(b"\x1b[?25l");
+    assert!(grid.cursor_blinks());
+    assert!(grid.visible_cursor().is_none());
+
+    grid.feed(b"\x1b[?25h");
+    assert!(grid.cursor_blinks());
+    assert!(grid.visible_cursor().is_some());
+}
+
+#[test]
 fn newline_and_carriage_return_move_to_the_next_line() {
     let mut grid = grid(20, 5);
     grid.feed(b"one\r\ntwo");

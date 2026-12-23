@@ -64,6 +64,7 @@ pub struct TerminalView<T> {
     pub(super) link_menu: Option<(Point<Pixels>, String)>,
     pub(super) hover_link: Option<(usize, usize)>,
     cursor_blink: Option<Task<()>>,
+    cursor_blinking: bool,
     cursor_on: bool,
     last_cursor_input: Option<Instant>,
     exit_reported:               bool,
@@ -71,6 +72,10 @@ pub struct TerminalView<T> {
     _keys:                       Subscription,
     #[cfg(windows)]
     pub(super) preedit: Option<(gpui_kit::SharedString, std::ops::Range<usize>)>,
+    #[cfg(windows)]
+    paint_pending: bool,
+    #[cfg(windows)]
+    paint_reset: Option<Task<()>>,
     pub(super) input_error: Option<TerminalInputNotice>,
     pub(super) prompt_input: Option<PromptInput>,
     pub(super) attachment_pending: bool,
@@ -114,12 +119,17 @@ impl<T: Transport> TerminalView<T> {
                link_menu: None,
                hover_link: None,
                cursor_blink: None,
+               cursor_blinking: false,
                cursor_on: true,
                last_cursor_input: None,
                exit_reported: false,
                _pump: pump,
                #[cfg(windows)]
                preedit: None,
+               #[cfg(windows)]
+               paint_pending: false,
+               #[cfg(windows)]
+               paint_reset: None,
                input_error: None,
                prompt_input: None,
                attachment_pending: false,
@@ -176,12 +186,21 @@ impl<T: Transport> TerminalView<T> {
     pub(super) fn show_cursor_phase(&mut self, blink: bool, cx: &mut Context<Self>) -> bool {
         const INTERVAL: Duration = Duration::from_millis(500);
         if !blink {
-            self.cursor_blink = None;
-            self.cursor_on = true;
-        } else if self.cursor_blink.is_none() {
+            if self.cursor_blinking || self.cursor_blink.is_some() {
+                self.cursor_blinking = false;
+                self.cursor_blink = None;
+                self.cursor_on = true;
+            }
+        } else {
+            self.cursor_blinking = true;
+        }
+        if blink && self.cursor_blink.is_none() {
             self.cursor_blink = Some(cx.spawn(async move |view, cx| {
                 cx.background_executor().timer(INTERVAL).await;
                 let _ = view.update(cx, |view, cx| {
+                    if !view.cursor_blinking {
+                        return;
+                    }
                     let recently_typed = view.last_cursor_input
                         .is_some_and(|input| input.elapsed() < INTERVAL);
                     view.cursor_on = recently_typed || !view.cursor_on;
@@ -242,13 +261,21 @@ impl<T: Transport> TerminalView<T> {
         if self.terminal.take_dirty() {
             cx.notify();
             #[cfg(windows)]
-            if let Some(window) = self.paint_window {
+            if let Some(window) = self.paint_window && !self.paint_pending {
                 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_PAINT};
                 // A synthesized WM_PAINT is dispatched only when the Windows
                 // message queue is idle. Post one after invalidating so
                 // keyboard and PTY traffic cannot starve presentation.
-                unsafe {
-                    PostMessageW(window.hwnd.get() as _, WM_PAINT, 0, 0);
+                let posted = unsafe { PostMessageW(window.hwnd.get() as _, WM_PAINT, 0, 0) };
+                if posted != 0 {
+                    self.paint_pending = true;
+                    self.paint_reset = Some(cx.spawn(async move |view, cx| {
+                        cx.background_executor().timer(Duration::from_millis(16)).await;
+                        let _ = view.update(cx, |view, _| {
+                            view.paint_pending = false;
+                            view.paint_reset = None;
+                        });
+                    }));
                 }
             }
         }
