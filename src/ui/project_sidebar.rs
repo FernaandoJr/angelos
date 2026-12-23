@@ -489,6 +489,9 @@ impl Workspace {
                     .flat_map(|session| session.chats().keys().copied())
                     .filter_map(|chat| Some((chat, self.project_chat_account(id, chat)?)))
                     .collect();
+                if chats.is_empty() {
+                    return row;
+                }
                 let guide = rgb(palette.border);
                 row.child(
                     div()
