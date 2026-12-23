@@ -30,9 +30,9 @@ Close and reopen Angelos while a background terminal is running a command. When 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.5/Angelos-0.14.5-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.5/Angelos-0.14.5-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.5/Angelos-0.14.5-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.5/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#55](https://github.com/FernaandoJr/angelos/pull/55)
+- @FernaandoJr · [#55](https://github.com/FernaandoJr/angelos/pull/55)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.14.4...v0.14.5)
 
@@ -57,9 +57,9 @@ Codex rotation handles previously used accounts and failed handoffs more safely,
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.4/Angelos-0.14.4-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.4/Angelos-0.14.4-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.4/Angelos-0.14.4-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.4/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#53](https://github.com/FernaandoJr/angelos/pull/53), [#56](https://github.com/FernaandoJr/angelos/pull/56), [#57](https://github.com/FernaandoJr/angelos/pull/57), [#58](https://github.com/FernaandoJr/angelos/pull/58)
+- @FernaandoJr · [#53](https://github.com/FernaandoJr/angelos/pull/53), [#56](https://github.com/FernaandoJr/angelos/pull/56), [#57](https://github.com/FernaandoJr/angelos/pull/57), [#58](https://github.com/FernaandoJr/angelos/pull/58)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.14.3...v0.14.4)
 
@@ -78,9 +78,9 @@ Release packaging reuses compiled Rust artifacts and avoids running the same ful
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.3/Angelos-0.14.3-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.3/Angelos-0.14.3-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.3/Angelos-0.14.3-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.3/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#53](https://github.com/FernaandoJr/angelos/pull/53), [#54](https://github.com/FernaandoJr/angelos/pull/54)
+- @FernaandoJr · [#53](https://github.com/FernaandoJr/angelos/pull/53), [#54](https://github.com/FernaandoJr/angelos/pull/54)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.14.2...v0.14.3)
 
@@ -103,9 +103,9 @@ Add the directory you want to work in, including an ordinary folder or a subdire
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.2/Angelos-0.14.2-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.2/Angelos-0.14.2-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.2/Angelos-0.14.2-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.2/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#51](https://github.com/FernaandoJr/angelos/pull/51), [#52](https://github.com/FernaandoJr/angelos/pull/52)
+- @FernaandoJr · [#51](https://github.com/FernaandoJr/angelos/pull/51), [#52](https://github.com/FernaandoJr/angelos/pull/52)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.14.1...v0.14.2)
 
@@ -125,9 +125,9 @@ Terminal glyphs share a consistent baseline, keeping letters such as g and y vis
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.1/Angelos-0.14.1-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.1/Angelos-0.14.1-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.1/Angelos-0.14.1-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.1/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#49](https://github.com/FernaandoJr/angelos/pull/49), [#50](https://github.com/FernaandoJr/angelos/pull/50)
+- @FernaandoJr · [#49](https://github.com/FernaandoJr/angelos/pull/49), [#50](https://github.com/FernaandoJr/angelos/pull/50)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.14.0...v0.14.1)
 
@@ -150,9 +150,9 @@ Adjust how the terminal displays regular, dim, bold, selected, and cursor text, 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.14.0/Angelos-0.14.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.14.0/Angelos-0.14.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.14.0/Angelos-0.14.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.14.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#47](https://github.com/FernaandoJr/angelos/pull/47), [#48](https://github.com/FernaandoJr/angelos/pull/48)
+- @FernaandoJr · [#47](https://github.com/FernaandoJr/angelos/pull/47), [#48](https://github.com/FernaandoJr/angelos/pull/48)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.13.0...v0.14.0)
 
@@ -171,9 +171,9 @@ Test a local Angelos build in a separate window while keeping the installed app 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.13.0/Angelos-0.13.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.13.0/Angelos-0.13.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.13.0/Angelos-0.13.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.13.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#45](https://github.com/FernaandoJr/angelos/pull/45), [#46](https://github.com/FernaandoJr/angelos/pull/46)
+- @FernaandoJr · [#45](https://github.com/FernaandoJr/angelos/pull/45), [#46](https://github.com/FernaandoJr/angelos/pull/46)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.12.1...v0.13.0)
 
@@ -193,9 +193,9 @@ Set one Codex rotation policy in provider settings, using the available quota or
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.12.1/Angelos-0.12.1-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.12.1/Angelos-0.12.1-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.12.1/Angelos-0.12.1-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.12.1/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#43](https://github.com/FernaandoJr/angelos/pull/43), [#44](https://github.com/FernaandoJr/angelos/pull/44)
+- @FernaandoJr · [#43](https://github.com/FernaandoJr/angelos/pull/43), [#44](https://github.com/FernaandoJr/angelos/pull/44)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.12.0...v0.12.1)
 
@@ -218,9 +218,9 @@ When a Codex account runs out of quota, the chat can resume its pending work on 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.12.0/Angelos-0.12.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.12.0/Angelos-0.12.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.12.0/Angelos-0.12.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.12.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#42](https://github.com/FernaandoJr/angelos/pull/42)
+- @FernaandoJr · [#42](https://github.com/FernaandoJr/angelos/pull/42)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.11.0...v0.12.0)
 
@@ -247,10 +247,10 @@ A source build with the optional WhatsApp feature can forward an explicit self-c
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.11.0/Angelos-0.11.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.11.0/Angelos-0.11.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.11.0/Angelos-0.11.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.11.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@Linslk](https://github.com/Linslk) · [#28](https://github.com/FernaandoJr/angelos/pull/28)
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#41](https://github.com/FernaandoJr/angelos/pull/41)
+- @Linslk · [#28](https://github.com/FernaandoJr/angelos/pull/28)
+- @FernaandoJr · [#41](https://github.com/FernaandoJr/angelos/pull/41)
 - Recorded AI co-authorship · [Claude Sonnet 5.5](https://github.com/FernaandoJr/angelos/commit/7ddb03d419d123b29906db013ce0cc47374b9985)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.10.0...v0.11.0)
@@ -278,9 +278,9 @@ Profile changes and workspace navigation are less disruptive, and Git filters an
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.10.0/Angelos-0.10.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.10.0/Angelos-0.10.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.10.0/Angelos-0.10.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.10.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#37](https://github.com/FernaandoJr/angelos/pull/37), [#39](https://github.com/FernaandoJr/angelos/pull/39), [#40](https://github.com/FernaandoJr/angelos/pull/40)
+- @FernaandoJr · [#37](https://github.com/FernaandoJr/angelos/pull/37), [#39](https://github.com/FernaandoJr/angelos/pull/39), [#40](https://github.com/FernaandoJr/angelos/pull/40)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.8.0...v0.10.0)
 
@@ -304,9 +304,9 @@ This tagged build improves large local histories, batch archive reviews, and nav
 - Move routine navigation saves off the desktop thread and reduce copying when staging tab changes.
 - Wake idle usage polling on demand and refresh up to four profiles concurrently.
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#37](https://github.com/FernaandoJr/angelos/pull/37), [#38](https://github.com/FernaandoJr/angelos/pull/38)
+- @FernaandoJr · [#37](https://github.com/FernaandoJr/angelos/pull/37), [#38](https://github.com/FernaandoJr/angelos/pull/38)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.8.0...v0.9.0)
 
@@ -335,9 +335,9 @@ Configure reserve profiles for Codex project chats and sign in again to a saved 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.8.0/Angelos-0.8.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.8.0/Angelos-0.8.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.8.0/Angelos-0.8.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.8.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#35](https://github.com/FernaandoJr/angelos/pull/35), [#36](https://github.com/FernaandoJr/angelos/pull/36)
+- @FernaandoJr · [#35](https://github.com/FernaandoJr/angelos/pull/35), [#36](https://github.com/FernaandoJr/angelos/pull/36)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.7.1...v0.8.0)
 
@@ -363,9 +363,9 @@ New managed worktrees are easier to identify on disk, and delegated work can reo
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.7.1/Angelos-0.7.1-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.7.1/Angelos-0.7.1-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.7.1/Angelos-0.7.1-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.7.1/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#34](https://github.com/FernaandoJr/angelos/pull/34)
+- @FernaandoJr · [#34](https://github.com/FernaandoJr/angelos/pull/34)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.7.0...v0.7.1)
 
@@ -397,9 +397,9 @@ Give each project its own agents and tabs, then choose private or shared Git wor
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.7.0/Angelos-0.7.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.7.0/Angelos-0.7.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.7.0/Angelos-0.7.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.7.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#32](https://github.com/FernaandoJr/angelos/pull/32), [#33](https://github.com/FernaandoJr/angelos/pull/33)
+- @FernaandoJr · [#32](https://github.com/FernaandoJr/angelos/pull/32), [#33](https://github.com/FernaandoJr/angelos/pull/33)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.6.1...v0.7.0)
 
@@ -418,9 +418,9 @@ This maintenance release provides a stable update target for the updater introdu
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.6.1/Angelos-0.6.1-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.6.1/Angelos-0.6.1-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.6.1/Angelos-0.6.1-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.6.1/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#31](https://github.com/FernaandoJr/angelos/pull/31)
+- @FernaandoJr · [#31](https://github.com/FernaandoJr/angelos/pull/31)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.6.0...v0.6.1)
 
@@ -444,9 +444,9 @@ Download, verify, and install stable Windows and Linux updates from the desktop 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.6.0/Angelos-0.6.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.6.0/Angelos-0.6.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.6.0/Angelos-0.6.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.6.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#29](https://github.com/FernaandoJr/angelos/pull/29), [#30](https://github.com/FernaandoJr/angelos/pull/30)
+- @FernaandoJr · [#29](https://github.com/FernaandoJr/angelos/pull/29), [#30](https://github.com/FernaandoJr/angelos/pull/30)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.5.4...v0.6.0)
 
@@ -464,9 +464,9 @@ Grok Build tabs use the native conversation title and follow title changes while
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.5.4/Angelos-0.5.4-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.5.4/Angelos-0.5.4-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.5.4/Angelos-0.5.4-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.5.4/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#25](https://github.com/FernaandoJr/angelos/pull/25), [#26](https://github.com/FernaandoJr/angelos/pull/26)
+- @FernaandoJr · [#25](https://github.com/FernaandoJr/angelos/pull/25), [#26](https://github.com/FernaandoJr/angelos/pull/26)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.5.3...v0.5.4)
 
@@ -484,9 +484,9 @@ Starting the Windows desktop app now opens only the workspace window.
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.5.3/Angelos-0.5.3-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.5.3/Angelos-0.5.3-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.5.3/Angelos-0.5.3-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.5.3/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#24](https://github.com/FernaandoJr/angelos/pull/24)
+- @FernaandoJr · [#24](https://github.com/FernaandoJr/angelos/pull/24)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.5.2...v0.5.3)
 
@@ -510,9 +510,9 @@ Refresh the provider you want to inspect and install the official Grok Build CLI
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.5.2/Angelos-0.5.2-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.5.2/Angelos-0.5.2-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.5.2/Angelos-0.5.2-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.5.2/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#22](https://github.com/FernaandoJr/angelos/pull/22), [#23](https://github.com/FernaandoJr/angelos/pull/23)
+- @FernaandoJr · [#22](https://github.com/FernaandoJr/angelos/pull/22), [#23](https://github.com/FernaandoJr/angelos/pull/23)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.5.1...v0.5.2)
 
@@ -534,9 +534,9 @@ Open the usage footer and pick a provider to see its accounts together. Windows 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.5.1/Angelos-0.5.1-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.5.1/Angelos-0.5.1-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.5.1/Angelos-0.5.1-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.5.1/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#20](https://github.com/FernaandoJr/angelos/pull/20), [#21](https://github.com/FernaandoJr/angelos/pull/21)
+- @FernaandoJr · [#20](https://github.com/FernaandoJr/angelos/pull/20), [#21](https://github.com/FernaandoJr/angelos/pull/21)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.5.0...v0.5.1)
 
@@ -558,9 +558,9 @@ Angelos has a redesigned logo and a picker for choosing the icon you see in the 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.5.0/Angelos-0.5.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.5.0/Angelos-0.5.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.5.0/Angelos-0.5.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.5.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#18](https://github.com/FernaandoJr/angelos/pull/18), [#19](https://github.com/FernaandoJr/angelos/pull/19)
+- @FernaandoJr · [#18](https://github.com/FernaandoJr/angelos/pull/18), [#19](https://github.com/FernaandoJr/angelos/pull/19)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.4.0...v0.5.0)
 
@@ -587,9 +587,9 @@ Close the window and return from the tray to the same workspace while its agents
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.4.0/Angelos-0.4.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.4.0/Angelos-0.4.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.4.0/Angelos-0.4.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.4.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#17](https://github.com/FernaandoJr/angelos/pull/17)
+- @FernaandoJr · [#17](https://github.com/FernaandoJr/angelos/pull/17)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.3.0...v0.4.0)
 
@@ -620,9 +620,9 @@ Build a palette in the theme editor, select separate light and dark themes, or a
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.3.0/Angelos-0.3.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.3.0/Angelos-0.3.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.3.0/Angelos-0.3.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.3.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#15](https://github.com/FernaandoJr/angelos/pull/15), [#16](https://github.com/FernaandoJr/angelos/pull/16)
+- @FernaandoJr · [#15](https://github.com/FernaandoJr/angelos/pull/15), [#16](https://github.com/FernaandoJr/angelos/pull/16)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.2.1...v0.3.0)
 
@@ -651,9 +651,9 @@ Choose a desktop theme and set a shared approval preference for managed agent se
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.2.1/Angelos-0.2.1-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.2.1/Angelos-0.2.1-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.2.1/Angelos-0.2.1-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.2.1/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [7c5ef4a](https://github.com/FernaandoJr/angelos/commit/7c5ef4a5746c63a38f8f406101fdb63d38267983)
+- @FernaandoJr · [7c5ef4a](https://github.com/FernaandoJr/angelos/commit/7c5ef4a5746c63a38f8f406101fdb63d38267983)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.2.0...v0.2.1)
 
@@ -689,9 +689,9 @@ Change the desktop language from the sidebar and keep working in your open termi
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.2.0/Angelos-0.2.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.2.0/Angelos-0.2.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.2.0/Angelos-0.2.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.2.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#13](https://github.com/FernaandoJr/angelos/pull/13), [#14](https://github.com/FernaandoJr/angelos/pull/14)
+- @FernaandoJr · [#13](https://github.com/FernaandoJr/angelos/pull/13), [#14](https://github.com/FernaandoJr/angelos/pull/14)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.1.0...v0.2.0)
 
@@ -731,10 +731,10 @@ Codex and OpenCode can receive delegations in an open conversation. Claude Code,
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.1.0/Angelos-0.1.0-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.1.0/Angelos-0.1.0-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.1.0/Angelos-0.1.0-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.1.0/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#10](https://github.com/FernaandoJr/angelos/pull/10), [#12](https://github.com/FernaandoJr/angelos/pull/12)
-- [@eduardo-alves-neto](https://github.com/eduardo-alves-neto) · [#9](https://github.com/FernaandoJr/angelos/pull/9)
+- @FernaandoJr · [#10](https://github.com/FernaandoJr/angelos/pull/10), [#12](https://github.com/FernaandoJr/angelos/pull/12)
+- @eduardo-alves-neto · [#9](https://github.com/FernaandoJr/angelos/pull/9)
 - Recorded AI co-authorship · [Claude Opus 5.5](https://github.com/FernaandoJr/angelos/commit/8e3d78d3b46c48b507848c60aff044b99c1a8481)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.0.5...v0.1.0)
@@ -770,9 +770,9 @@ The new profile menu brings common actions together, while the footer shows Code
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.0.5/Angelos-0.0.5-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.0.5/Angelos-0.0.5-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.0.5/Angelos-0.0.5-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.0.5/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#8](https://github.com/FernaandoJr/angelos/pull/8)
+- @FernaandoJr · [#8](https://github.com/FernaandoJr/angelos/pull/8)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.0.4...v0.0.5)
 
@@ -809,9 +809,9 @@ The embedded terminal gains search, split panes, font controls, and more reliabl
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.0.4/Angelos-0.0.4-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.0.4/Angelos-0.0.4-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.0.4/Angelos-0.0.4-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.0.4/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#6](https://github.com/FernaandoJr/angelos/pull/6)
+- @FernaandoJr · [#6](https://github.com/FernaandoJr/angelos/pull/6)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.0.3...v0.0.4)
 
@@ -856,9 +856,9 @@ Use the sidebar to open a project, work in a separate checkout, and see Git chan
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.0.3/Angelos-0.0.3-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.0.3/Angelos-0.0.3-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.0.3/Angelos-0.0.3-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.0.3/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [#1](https://github.com/FernaandoJr/angelos/pull/1)
+- @FernaandoJr · [#1](https://github.com/FernaandoJr/angelos/pull/1)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.0.2...v0.0.3)
 
@@ -895,9 +895,9 @@ Angelos comes to Linux x64 and makes it easier to find a conversation, check an 
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.0.2/Angelos-0.0.2-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.0.2/Angelos-0.0.2-Windows-x64.zip) · [Linux x64 archive](https://github.com/FernaandoJr/angelos/releases/download/v0.0.2/Angelos-0.0.2-Linux-x64.tar.gz) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.0.2/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [4401145](https://github.com/FernaandoJr/angelos/commit/4401145f01be3ada0f7260a934c1952d1033c8f5)
+- @FernaandoJr · [4401145](https://github.com/FernaandoJr/angelos/commit/4401145f01be3ada0f7260a934c1952d1033c8f5)
 
 [Full changelog](https://github.com/FernaandoJr/angelos/compare/v0.0.1...v0.0.2)
 
@@ -916,8 +916,8 @@ The first Angelos release brings Codex profiles and their conversations together
 
 [Windows x64 installer](https://github.com/FernaandoJr/angelos/releases/download/v0.0.1/Angelos-0.0.1-Setup.exe) · [Windows x64 portable ZIP](https://github.com/FernaandoJr/angelos/releases/download/v0.0.1/Angelos-0.0.1-Windows-x64.zip) · [SHA-256 checksums](https://github.com/FernaandoJr/angelos/releases/download/v0.0.1/SHA256SUMS.txt)
 
-#### Contributors
+#### Credits
 
-- [@FernaandoJr](https://github.com/FernaandoJr) · [0d88b9d](https://github.com/FernaandoJr/angelos/commit/0d88b9d8a3a688d1aa1e428461138ae95004074f)
+- @FernaandoJr · [0d88b9d](https://github.com/FernaandoJr/angelos/commit/0d88b9d8a3a688d1aa1e428461138ae95004074f)
 
 [Commit history](https://github.com/FernaandoJr/angelos/commits/v0.0.1)
